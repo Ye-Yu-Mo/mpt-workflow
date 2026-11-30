@@ -58,6 +58,16 @@ test('dashboard renders from a live API', async () => {
     subject: 'relay-render-check',
     body: 'relay body',
   });
+  const approvalId = wf.approvals()[0]?.id;
+  assert.ok(approvalId);
+  wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'commit-notice-check',
+    body: 'docs: done',
+    refs: { repo: 'repo-a', approval_id: approvalId },
+  });
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -134,6 +144,17 @@ test('dashboard renders from a live API', async () => {
     assert.ok(approvalRow, 'approval notification rendered');
     assert.match(approvalRow?.textContent || '', /审批详情和操作在右侧/);
     assert.doesNotMatch(approvalRow?.textContent || '', /files=/, 'no duplicate file list');
+
+    const commitRow = Array.from(doc.querySelectorAll('#messages .row-item')).find((n) =>
+      (n.textContent || '').includes('commit-notice-check'),
+    );
+    assert.ok(commitRow, 'commit event rendered');
+    assert.equal(
+      commitRow.querySelector('[data-approval]'),
+      null,
+      'a post-commit event is not an approval',
+    );
+    assert.doesNotMatch(commitRow.textContent || '', /approval_id=/);
 
     // clicking a milestone opens the detail panel
     const ms = doc.querySelectorAll('#repos .ms');
