@@ -198,9 +198,11 @@ function guardBash(
   }
   if (
     lease.role !== 'user' &&
-    /\b(?:mpt-workflow|mpt|workflow-mcp)\s+(?:approve|commit)\b/.test(cmd)
+    /\b(?:mpt-workflow|mpt|workflow-mcp)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+      cmd,
+    )
   ) {
-    return '[workflow] approve/commit 是用户操作；agent 不能自己批准或提交。\n';
+    return '[workflow] approve/commit/ops-* 是用户操作；agent 不能自己批准、提交或执行运维操作。\n';
   }
 
   // Outstanding blocking questions stop implementation.

@@ -16,6 +16,7 @@ import {
   workingTreeHash,
 } from '../core/git.js';
 import { type Actor, relayPrompt } from '../core/messages.js';
+import { opsApprovalState } from '../core/ops.js';
 import { logEvent, readEvents } from '../core/state.js';
 import type { Workflow } from '../core/workflow.js';
 import { VERSION } from '../version.js';
@@ -340,6 +341,23 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
             ok: true,
           });
           return json(res, { ok: true, id });
+        }
+        if (req.method === 'GET' && p === '/api/ops-approvals') {
+          return json(
+            res,
+            wf.opsApprovals().map((a) => ({ ...a, state: opsApprovalState(a) })),
+          );
+        }
+        if (req.method === 'POST' && p === '/api/ops/approve') {
+          const body = await readBody(req);
+          const a = wf.approveOps(String(body.id));
+          return json(res, a);
+        }
+        if (req.method === 'POST' && p === '/api/ops/cancel') {
+          const body = await readBody(req);
+          const reason = body.reason ? String(body.reason) : undefined;
+          const a = wf.cancelOps(String(body.id), 'user', reason);
+          return json(res, a);
         }
         if (req.method === 'POST' && p === '/api/approve') {
           const body = await readBody(req);

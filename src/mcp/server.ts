@@ -12,6 +12,7 @@ import {
   formatMessage,
   type MessageKind,
 } from '../core/messages.js';
+import { opsApprovalState } from '../core/ops.js';
 import {
   appendQuestion,
   nextQuestionId,
@@ -869,6 +870,94 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
     },
     {
+      name: 'ops_request',
+      description:
+        '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。返回 op id；用户批准后用 ops_apply 执行。',
+      roles: ['todo', 'main'],
+      schema: {
+        target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
+        command: z.string().describe('要执行的完整 shell 命令（用户会在看板 review）'),
+        reason: z.string().describe('为什么现在执行；用户批准的依据'),
+        artifact: z.string().optional().describe('artifact 路径和/或 SHA256'),
+        rollback: z.string().optional().describe('回滚命令/方案'),
+        repo: repoParam,
+        timeout_ms: z.number().optional().describe('超时，默认 10 分钟，最大 1 小时'),
+      },
+      handler: (args, ctx) => {
+        const repo = requireRepo(args, ctx);
+        const a = ctx.wf.requestOps({
+          repoId: repo,
+          target: String(args.target),
+          command: String(args.command),
+          reason: String(args.reason),
+          role: ctx.role,
+          artifact: args.artifact as string | undefined,
+          rollback: args.rollback as string | undefined,
+          timeoutMs: args.timeout_ms as number | undefined,
+        });
+        return [
+          `运维审批已创建: ${a.id}`,
+          `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
+          a.artifact ? `artifact: ${a.artifact}` : '',
+          '',
+          `请用户执行: mpt-workflow ops-approve ${a.id}`,
+          '（或在前端看板点“批准运维操作”）批准后再调用 ops_apply。',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      },
+    },
+    {
+      name: 'ops_apply',
+      description:
+        '执行已批准、未过期、未使用的一次性运维操作；自动记录证据到 docs/evidence/OPS.jsonl。',
+      roles: ['todo', 'main', 'user'],
+      schema: {
+        approval: z.string().describe('运维审批 id（可用唯一前缀）'),
+        repo: repoParam,
+      },
+      handler: async (args, ctx) => {
+        let repo: string | undefined;
+        if (ctx.role === 'todo') {
+          if (!ctx.repo) return err('todo 还没有绑定仓库；先 bootstrap(todo, repo)');
+          repo = ctx.repo;
+          if (args.repo && String(args.repo) !== ctx.repo) {
+            return err(`todo 绑定在 ${ctx.repo}，不能执行 ${String(args.repo)} 的运维操作`);
+          }
+        } else {
+          repo = (args.repo as string | undefined) || ctx.repo || undefined;
+        }
+        const r = await ctx.wf.applyOps({
+          id: String(args.approval),
+          role: ctx.role,
+          repo,
+        });
+        return [
+          `${r.approval.id} exit=${r.exitCode} head=${r.head} tree=${r.tree || '(clean)'} dirty=${r.dirty}`,
+          `目标: ${r.approval.target}`,
+          `证据: ${r.evidenceFile}`,
+          '',
+          r.output ? r.output.slice(-2000) : '(no output)',
+        ].join('\n');
+      },
+    },
+    {
+      name: 'ops_approvals',
+      description: '列出运维审批及其状态（pending/approved/expired/used/canceled）。',
+      roles: ['todo', 'main', 'user'],
+      schema: {},
+      handler: (_args, ctx) => {
+        const list = ctx.wf.opsApprovals();
+        if (!list.length) return '没有运维审批。';
+        return list
+          .map((a) => {
+            const state = opsApprovalState(a);
+            return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${a.command.split('\n')[0].slice(0, 120)}`;
+          })
+          .join('\n');
+      },
+    },
+    {
       name: 'phase_activate',
       description:
         '主 agent 激活一个仓（串行锁），可选激活阶段。默认不改其他阶段状态；接受旧 active 阶段需 accept_previous=true。',
@@ -1021,6 +1110,7 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
         '规则：不要手改 PLAN.md / TODO-*.md 里的状态（由工具维护）；有歧义用 ask 提问；',
         '问题状态：open → answered（提问方应用结论并回写 PLAN/TODO/decisions）→ closed；只 answer 不 close 会一直未闭合。',
         '实现完成必须用 evidence_run 记录证据；验收用 milestone_accept；提交必须先 commit_request，',
+        '部署/重启/回滚用 ops_request 请求用户批准，批准后再 ops_apply；永远不要 push。',
         '等用户批准后再 commit；永远不要 push。',
         '写文件仍用原生 Edit/Write，但会被角色 ACL 和 git pre-commit 检查。',
       ].join(''),

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { approvalsDir, eventsPath, evidenceDir, locksDir, runtimeDir } from './config.js';
 import { exists } from './fsutil.js';
+import { opsApprovalsDir } from './ops.js';
 
 export interface GcOptions {
   /** Processed messages/approvals older than this are eligible. Default 30. */
@@ -25,6 +26,7 @@ export interface GcReport {
   runtimeBytesAfter: number;
   messages: GcGroup & { total: number };
   approvals: GcGroup & { total: number };
+  opsApprovals: GcGroup & { total: number };
   presence: GcGroup;
   locks: GcGroup;
   evidence: GcGroup & { files: number; removableBytes: number };
@@ -107,6 +109,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
   const before = dirSize(runtime);
   const messages: GcReport['messages'] = { total: 0, removable: [], bytes: 0 };
   const approvals: GcReport['approvals'] = { total: 0, removable: [], bytes: 0 };
+  const opsApprovals: GcReport['opsApprovals'] = { total: 0, removable: [], bytes: 0 };
   const presence: GcGroup = { removable: [], bytes: 0 };
   const locks: GcGroup = { removable: [], bytes: 0 };
   const evidence: GcReport['evidence'] = { files: 0, removable: [], bytes: 0, removableBytes: 0 };
@@ -154,6 +157,27 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       if (olderThan(done, cutoffMs)) {
         approvals.removable.push(p);
         approvals.bytes += fileSize(p);
+      }
+    }
+  }
+
+  const oaDir = opsApprovalsDir(root);
+  if (exists(oaDir)) {
+    for (const name of fs.readdirSync(oaDir)) {
+      if (!name.endsWith('.json')) continue;
+      const p = path.join(oaDir, name);
+      const a = readJson<{
+        used_at?: string;
+        canceled_at?: string;
+        expires_at?: string;
+        created_at?: string;
+      }>(p);
+      if (!a) continue;
+      opsApprovals.total++;
+      const done = a.used_at || a.canceled_at || a.expires_at;
+      if (olderThan(done, cutoffMs)) {
+        opsApprovals.removable.push(p);
+        opsApprovals.bytes += fileSize(p);
       }
     }
   }
@@ -212,6 +236,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     for (const p of [
       ...messages.removable,
       ...approvals.removable,
+      ...opsApprovals.removable,
       ...presence.removable,
       ...locks.removable,
       ...evidence.removable,
@@ -232,6 +257,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     runtimeBytesAfter: apply ? dirSize(runtime) : before,
     messages,
     approvals,
+    opsApprovals,
     presence,
     locks,
     evidence,
@@ -247,6 +273,7 @@ export function formatGcReport(r: GcReport): string {
     `runtime: ${formatBytes(r.runtimeBytesBefore)}${r.apply ? ` -> ${formatBytes(r.runtimeBytesAfter)}` : ''}`,
     `消息: ${r.messages.removable.length}/${r.messages.total} 个可删除 (${formatBytes(r.messages.bytes)})`,
     `审批: ${r.approvals.removable.length}/${r.approvals.total} 个可删除 (${formatBytes(r.approvals.bytes)})`,
+    `运维审批: ${r.opsApprovals.removable.length}/${r.opsApprovals.total} 个可删除 (${formatBytes(r.opsApprovals.bytes)})`,
     `在线状态: ${r.presence.removable.length} 个 (${formatBytes(r.presence.bytes)})`,
     `锁: ${r.locks.removable.length} 个 (${formatBytes(r.locks.bytes)})`,
     `证据: ${r.evidence.files} 个文件, ${formatBytes(r.evidence.bytes)}` +

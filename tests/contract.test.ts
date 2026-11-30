@@ -64,6 +64,12 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     inputs: ['message', 'repo', 'milestone', 'files'],
   },
   commit: { roles: 'main,plan,todo,user', inputs: ['approval', 'repo', 'dry_run'] },
+  ops_request: {
+    roles: 'todo,main',
+    inputs: ['target', 'command', 'reason', 'artifact', 'rollback', 'repo', 'timeout_ms'],
+  },
+  ops_apply: { roles: 'todo,main,user', inputs: ['approval', 'repo'] },
+  ops_approvals: { roles: 'todo,main,user', inputs: [] },
   phase_activate: { roles: 'main,user', inputs: ['repo', 'phase', 'accept_previous'] },
 };
 
@@ -143,6 +149,10 @@ test('CLI help still lists every frozen command', { skip: !fs.existsSync(CLI) },
     'presence',
     'approve',
     'cancel',
+    'ops-list',
+    'ops-approve',
+    'ops-run',
+    'ops-cancel',
     'commit',
     'activate',
     'role',

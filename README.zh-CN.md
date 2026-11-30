@@ -98,6 +98,8 @@ plan: milestone_accept     → main, user  「已验收，待 review/提交」
 plan: milestone_reject     → todo@repo   「被打回」+ 原因
 any:  commit_request       → user        approval_request + approval id
 any:  commit               → main, user  「已提交 @ sha」
+ops:  ops_request          → user        approval_request + op id
+ops:  ops_apply            → main, user  「ops target exit=N」
 todo: ask(to=PLAN)         → plan@repo   question（blocking 时拦截对方推进）
 ```
 
@@ -245,6 +247,23 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 `.mcp.json`、`.claude/**`、`.git/**` 以及临时文件。审批同样绑定工作区 hash 和
 暂存区 hash，批准后再改动会失效。伞仓提交只在本地完成，`git push` 始终由用户执行。
 
+### 运维操作（部署/重启/回滚）
+
+不可逆命令走单独的一次性审批：
+
+```text
+ops_request(repo="ops", target="staging", command="...", reason="...",
+            artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
+# 用户：mpt-workflow ops-approve op-... （或看板）
+ops_apply(approval="op-...", repo="ops")
+```
+
+审批 60 分钟过期，可取消；`ops_apply` 只会按审批里保存的 target/artifact 执行
+保存的那条命令一次，批准后无法换命令。退出码和输出追加到
+`docs/evidence/OPS.jsonl`，完整日志在 `.workflow/runtime/ops/`。agent 不能用 Bash
+执行 `mpt-workflow ops-*`；用户批准后由 agent 执行（或用户自己跑）。详见
+[docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
+
 ## 状态存在哪
 
 **Markdown 是唯一事实源**（可 git diff、可 review）：
@@ -275,6 +294,9 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
+| `ops_request` | todo/main | 请求用户批准部署/重启/回滚 |
+| `ops_apply` | todo/main/user | 执行已批准、未过期的一次性运维操作 |
+| `ops_approvals` | 全部 | 列出运维审批状态 |
 | `phase_activate` | main/user | 激活仓（串行锁）；切阶段需显式 `accept_previous` |
 | `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | 定向消息 |
 | `wait_message` | 全部 | 长轮询等新消息（30–120s） |
@@ -302,7 +324,7 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
   新的 `commit_request` 会让同一仓的旧待批准请求失效；已失效的请求默认隐藏在“显示已失效”后。
 - 自动刷新不会抢输入焦点；写失败用固定 toast 提示；仓库卡片可直接“设为 active”。
 
-唯一写操作：回答问题、关闭问题、批准提交、ack / 标记已读消息、切换 active repo。
+唯一写操作：回答问题、关闭问题、批准提交、批准/取消运维操作、ack / 标记已读消息、切换 active repo。
 
 ## 运维
 

@@ -27,10 +27,10 @@
 - [ ] `evidence_run(command="<build/pack command>")`
 - [ ] 记录 artifact 路径与 SHA256 到 `docs/runs/M1.md`
 
-## 3. 部署（不可逆，先批准）
+## 3. 部署（不可逆，先审批）
 
-- [ ] `ask(to="user", blocking=true, context="部署 v1.2.3 到 staging；artifact=<path> sha256=<digest>；回滚=<command>")`
-- [ ] 用户回答批准后，`evidence_run(command="<deploy command>")`
+- [ ] `ops_request(repo="ops", target="staging", command="<deploy command>", reason="发布 v1.2.3", artifact="<path> sha256=<digest>", rollback="<rollback command>")`
+- [ ] 用户批准后：`ops_apply(approval="<op-id>")`（结果写入 `docs/evidence/OPS.jsonl`）
 - [ ] 记录部署开始/结束时间
 
 ## 4. 冒烟检查

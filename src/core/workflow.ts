@@ -58,10 +58,20 @@ import {
 import { matchGlob } from './glob.js';
 import { appendToSection } from './markdown.js';
 import { type Actor, actorFromRole, actorKey, MessageStore } from './messages.js';
+import {
+  appendOpsEvidence,
+  createOpsApproval,
+  listOpsApprovals,
+  type OpsApproval,
+  opsApprovalState,
+  resolveOpsApproval,
+  writeOpsApproval,
+} from './ops.js';
 import { parseQuestionsFile, questionsFile, updateQuestion } from './questions.js';
 import { readRoleLease, sessionDisplay } from './session.js';
 import {
   type Approval,
+  acquireLock,
   createApproval,
   listApprovals,
   logEvent,
@@ -1611,6 +1621,240 @@ export class Workflow {
     return listApprovals(this.root);
   }
 
+  /* ----------------------------- ops actions -------------------------- */
+
+  requestOps(input: {
+    repoId: string;
+    target: string;
+    command: string;
+    reason: string;
+    role: Role;
+    artifact?: string;
+    rollback?: string;
+    timeoutMs?: number;
+  }): OpsApproval {
+    if (input.role !== 'todo' && input.role !== 'main') {
+      throw new Error(`只有 ops agent(todo)/main 能请求运维操作；当前角色 ${input.role}`);
+    }
+    this.repoRef(input.repoId);
+    const target = input.target.trim();
+    const command = input.command.trim();
+    const reason = input.reason.trim();
+    if (!target) throw new Error('ops target 不能为空（例如 staging / prod / host）');
+    if (!command) throw new Error('ops command 不能为空');
+    if (!reason) throw new Error('ops reason 不能为空；用户需要知道为什么现在执行');
+    if (command.length > 8000) throw new Error('ops command 过长（上限 8000 字符）');
+    const a = createOpsApproval(this.root, {
+      repo: input.repoId,
+      target,
+      command,
+      reason,
+      artifact: input.artifact?.trim() || undefined,
+      rollback: input.rollback?.trim() || undefined,
+      timeout_ms: Math.min(Math.max(input.timeoutMs ?? 600_000, 1_000), 3_600_000),
+      requested_by: input.role,
+    });
+    logEvent(this.root, {
+      role: input.role,
+      tool: 'ops_request',
+      repo: input.repoId,
+      ok: true,
+      detail: { approval: a.id, target, artifact: a.artifact },
+    });
+    this.notifyEvent({
+      from: input.role,
+      repo: input.repoId,
+      to: [{ role: 'user' }],
+      kind: 'approval_request',
+      subject: `ops: ${target} — ${command.split('\n')[0].slice(0, 100)}`,
+      body: [
+        command,
+        a.artifact ? `artifact: ${a.artifact}` : '',
+        a.rollback ? `rollback: ${a.rollback}` : '',
+        `reason: ${reason}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      refs: { repo: input.repoId, ops_approval_id: a.id, target },
+      key: `ops:request:${a.id}`,
+    });
+    return a;
+  }
+
+  approveOps(id: string, by = 'user'): OpsApproval {
+    const a = resolveOpsApproval(this.root, id);
+    if (!a) throw new Error(`运维审批 ${id} 不存在`);
+    const state = opsApprovalState(a);
+    if (state === 'used') throw new Error(`运维审批 ${a.id} 已执行`);
+    if (state === 'canceled') throw new Error(`运维审批 ${a.id} 已取消`);
+    if (state === 'expired') throw new Error(`运维审批 ${a.id} 已过期；请重新 request`);
+    if (!a.approved_at) {
+      a.approved_at = isoNow();
+      a.approved_by = by;
+      writeOpsApproval(this.root, a);
+    }
+    try {
+      this.msgs.ackByRef({ role: 'user' }, 'ops_approval_id', a.id);
+    } catch {
+      /* best-effort */
+    }
+    logEvent(this.root, {
+      role: 'user',
+      tool: 'ops_approve',
+      repo: a.repo,
+      ok: true,
+      detail: { approval: a.id, target: a.target },
+    });
+    return a;
+  }
+
+  cancelOps(id: string, by = 'user', reason?: string): OpsApproval {
+    const a = resolveOpsApproval(this.root, id);
+    if (!a) throw new Error(`运维审批 ${id} 不存在`);
+    if (a.used_at) throw new Error(`运维审批 ${a.id} 已执行，不能取消`);
+    if (!a.canceled_at) {
+      a.canceled_at = isoNow();
+      a.cancel_reason = reason;
+      writeOpsApproval(this.root, a);
+    }
+    try {
+      this.msgs.ackByRef({ role: 'user' }, 'ops_approval_id', a.id);
+    } catch {
+      /* best-effort */
+    }
+    logEvent(this.root, {
+      role: by as Role,
+      tool: 'ops_cancel',
+      repo: a.repo,
+      ok: true,
+      detail: { approval: a.id, reason },
+    });
+    return a;
+  }
+
+  opsApprovals(): OpsApproval[] {
+    return listOpsApprovals(this.root);
+  }
+
+  async applyOps(input: { id: string; role: Role; repo?: string }) {
+    const initial = resolveOpsApproval(this.root, input.id);
+    if (!initial) throw new Error(`运维审批 ${input.id} 不存在`);
+    // One execution per approval, even with two sessions polling at once.
+    const lock = acquireLock(this.root, `ops-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`运维审批 ${initial.id} 正在由另一个进程执行`);
+    try {
+      return await this.applyOpsLocked({ ...input, id: initial.id });
+    } finally {
+      lock.release();
+    }
+  }
+
+  private async applyOpsLocked(input: { id: string; role: Role; repo?: string }): Promise<{
+    approval: OpsApproval;
+    exitCode: number;
+    output: string;
+    head: string;
+    tree: string;
+    dirty: boolean;
+    evidenceFile: string;
+  }> {
+    if (!['todo', 'main', 'user'].includes(input.role)) {
+      throw new Error(`角色 ${input.role} 不能执行运维操作`);
+    }
+    const a = resolveOpsApproval(this.root, input.id);
+    if (!a) throw new Error(`运维审批 ${input.id} 不存在`);
+    if (input.repo && input.repo !== a.repo) {
+      throw new Error(`运维审批属于 ${a.repo}，不是 ${input.repo}`);
+    }
+    const state = opsApprovalState(a);
+    if (state === 'pending') throw new Error(`运维审批 ${a.id} 尚未由用户批准`);
+    if (state === 'used') throw new Error(`运维审批 ${a.id} 已执行`);
+    if (state === 'canceled') throw new Error(`运维审批 ${a.id} 已取消`);
+    if (state === 'expired') throw new Error(`运维审批 ${a.id} 已过期；请重新 request`);
+
+    const ref = this.repoRef(a.repo);
+    // Consume the one-shot approval before the command starts; a crash after
+    // this point must not allow a second execution.
+    a.started_at = isoNow();
+    writeOpsApproval(this.root, a);
+    const started = Date.now();
+    const result = await runCommand(a.command, ref.abs, a.timeout_ms ?? 600_000);
+    const gi = gitInfo(ref.abs);
+    const tree = workingTreeOid(ref.abs);
+    const fullOutput = [
+      `$ ${a.command}`,
+      `target: ${a.target}`,
+      a.artifact ? `artifact: ${a.artifact}` : '',
+      `exit: ${result.code}`,
+      `head: ${gi.head}`,
+      `tree: ${tree}`,
+      `dirty: ${gi.dirty}`,
+      '',
+      '--- stdout ---',
+      result.stdout,
+      '--- stderr ---',
+      result.stderr,
+    ]
+      .filter((l) => l !== '')
+      .join('\n');
+    const dir = path.join(runtimeDir(this.root), 'ops');
+    ensureDir(dir);
+    writeAtomic(path.join(dir, `${a.id}-${Date.now()}.log`), fullOutput);
+
+    const tail = truncate([result.stdout, result.stderr].filter(Boolean).join('\n'), 4000);
+    const evidenceFile = withLock(this.root, 'ops-evidence', () =>
+      appendOpsEvidence(ref.abs, {
+        id: a.id,
+        at: isoNow(),
+        target: a.target,
+        command: a.command,
+        artifact: a.artifact,
+        rollback: a.rollback,
+        exit: result.code,
+        head: gi.shortHead,
+        tree,
+        dirty: gi.dirty,
+        output: tail,
+      }),
+    );
+    a.used_at = isoNow();
+    a.exit_code = result.code;
+    a.head = gi.shortHead;
+    a.tree = tree;
+    writeOpsApproval(this.root, a);
+    logEvent(this.root, {
+      role: input.role,
+      tool: 'ops_apply',
+      repo: a.repo,
+      ok: result.code === 0,
+      detail: {
+        approval: a.id,
+        target: a.target,
+        exit: result.code,
+        ms: Date.now() - started,
+      },
+    });
+    this.notifyEvent({
+      from: input.role,
+      repo: a.repo,
+      to: [{ role: 'main' }, { role: 'user' }],
+      kind: 'event',
+      subject: `ops ${a.target} exit=${result.code}`,
+      body: a.command.split('\n')[0],
+      refs: { repo: a.repo, ops_approval_id: a.id, target: a.target },
+      key: `ops:apply:${a.id}`,
+    });
+    return {
+      approval: a,
+      exitCode: result.code,
+      output: tail,
+      head: gi.shortHead,
+      tree,
+      dirty: gi.dirty,
+      evidenceFile: path.relative(this.root, evidenceFile),
+    };
+  }
+
   /* ----------------------------- doctor ------------------------------ */
 
   doctor(): DoctorFinding[] {
@@ -1861,7 +2105,7 @@ export function isMachineManagedFile(file: string): boolean {
   return (
     /^TODO-M\d+\.md$/.test(file) ||
     file === 'docs/agent-questions.md' ||
-    /^docs\/evidence\/M\d+\.jsonl$/.test(file)
+    /^docs\/evidence\/(?:M\d+|OPS)\.jsonl$/.test(file)
   );
 }
 
