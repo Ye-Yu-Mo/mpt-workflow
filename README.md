@@ -290,6 +290,25 @@ and ad-hoc files. The approval is bound to the working tree and staged hashes
 like any other commit; a later edit makes it stale. Root commits are local only;
 `git push` stays a human action.
 
+### Ops actions (deploy/restart/rollback)
+
+Irreversible commands use a separate one-shot approval:
+
+```text
+ops_request(repo="ops", target="staging", command="...", reason="...",
+            artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
+# user: mpt-workflow ops-approve op-...  (or the dashboard)
+ops_apply(approval="op-...", repo="ops")
+```
+
+The approval expires after 60 minutes, can be canceled, and `ops_apply` executes
+the stored command exactly once with the stored target/artifact—there is no way
+to swap the command after approval. Exit code and output are appended to
+`docs/evidence/OPS.jsonl`; the full log stays under
+`.workflow/runtime/ops/`. Agents cannot run `mpt-workflow ops-*` from Bash; the
+user approves and the agent applies (or the user runs it). See
+[docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
+
 ## Questions
 
 Questions live in `docs/agent-questions.md`, but they have a status lifecycle.
@@ -331,6 +350,8 @@ queryable and acknowledged:
 | `milestone_reject` | `plan@repo → todo@repo` |
 | `commit_request` | any → `user` |
 | `commit` | any → `main, user` |
+| `ops_request` | `todo`/`main` → `user` |
+| `ops_apply` | `todo`/`main` → `main, user` |
 
 ```bash
 mpt-workflow inbox --role plan --repo my-service --unread
@@ -390,8 +411,9 @@ typing or reviewing a milestone**, preserves drafts and the open milestone
 detail, restores focus after a refresh, and shows a retry banner if the API
 fails.
 
-The only write actions are: answer/close a question, approve a commit, ack a
-message, mark a message read, switch the active repo.
+The only write actions are: answer/close a question, approve a commit, approve
+or cancel an ops action, ack a message, mark a message read, switch the active
+repo.
 
 ## Maintenance
 
@@ -423,6 +445,9 @@ state threshold.
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
+| `ops_request` | todo, main | request user approval for a deploy/restart/rollback |
+| `ops_apply` | todo, main, user | execute an approved, unexpired ops action once |
+| `ops_approvals` | all | list pending/approved/expired ops approvals |
 | `phase_activate` | main, user | serial repo lock; phase switch is explicit (`accept_previous`) |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages |
 | `wait_message` | all | long-poll for the next message |

@@ -17,9 +17,11 @@ What to try:
 
 1. `WF_ROLE=todo WF_REPO=ops claude` — run `bootstrap(todo, ops)`, claim `M1`,
    run `scripts/preflight.sh` through `evidence_run`, and follow the TODO.
-2. Before the deploy step, send a **blocking** question to the user with the
-   target host, artifact SHA256, exact command and rollback command. Only run
-   the deploy after the answer.
+2. Before the deploy step, call
+   `ops_request(target="staging", command="<deploy>", reason="...",
+   artifact="<path> sha256:<digest>", rollback="<rollback>")`; the user approves
+   with `mpt-workflow ops-approve <id>` or the dashboard, then `ops_apply` runs
+   the stored command exactly once and records `docs/evidence/OPS.jsonl`.
 3. Write the result to `docs/runs/M1.md` and append a row to
    `docs/decisions.md`, then `milestone_complete`.
 4. `main` accepts `M1`, then `commit_request(repo="ops")`; the user approves and

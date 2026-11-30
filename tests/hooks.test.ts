@@ -179,6 +179,9 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
     'git --git-dir=.git push',
     'mpt-workflow approve ap-x',
     'mpt-workflow commit ap-x',
+    'mpt-workflow ops-approve op-x',
+    'mpt-workflow ops-run op-x',
+    'mpt-workflow ops-cancel op-x',
   ]) {
     const r = hookStatus('todo', 'repo-a', a, 'Bash', { command });
     assert.equal(r.status, 2, command);

@@ -15,6 +15,7 @@ import {
 import { formatInitResult, init } from './core/init.js';
 import { formatMessage, type MessageKind } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
+import { opsApprovalState } from './core/ops.js';
 import { updateQuestion } from './core/questions.js';
 import { sessionDisplay } from './core/session.js';
 import { resolveApproval, withLock } from './core/state.js';
@@ -50,6 +51,10 @@ function usage(): string {
   mpt-workflow presence [--session NAME]
   mpt-workflow approve <approval-id> [--root DIR]
   mpt-workflow cancel <approval-id> [--reason TEXT] [--root DIR]
+  mpt-workflow ops-list [--root DIR]
+  mpt-workflow ops-approve <op-id> [--root DIR]
+  mpt-workflow ops-run <op-id> [--root DIR]
+  mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
   mpt-workflow activate <repo|-> [--root DIR]
   mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
@@ -526,6 +531,57 @@ async function main() {
         const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
         const a = wf.cancelApproval(id, 'user', reason);
         console.log(`已取消审批 ${a.id}（${a.repo}）。`);
+        return;
+      }
+
+      case 'ops-list': {
+        const wf = resolveWorkflow(flags);
+        const list = wf.opsApprovals();
+        if (!list.length) {
+          console.log('没有运维审批。');
+          return;
+        }
+        for (const a of list) {
+          const state = opsApprovalState(a);
+          console.log(
+            `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${a.command.split('\n')[0].slice(0, 120)}`,
+          );
+          if (a.artifact) console.log(`    artifact: ${a.artifact}`);
+          console.log(`    expires: ${a.expires_at}`);
+        }
+        return;
+      }
+
+      case 'ops-approve': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow ops-approve <op-id>');
+        const a = wf.approveOps(id, 'user');
+        console.log(`已批准运维操作 ${a.id}（${a.target}）。`);
+        console.log('agent 现在可以调用 ops_apply。');
+        return;
+      }
+
+      case 'ops-run': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow ops-run <op-id>');
+        const r = await wf.applyOps({ id, role: 'user' });
+        console.log(
+          `${r.approval.id} exit=${r.exitCode} head=${r.head} tree=${r.tree || '(clean)'} dirty=${r.dirty}`,
+        );
+        console.log(`证据: ${r.evidenceFile}`);
+        if (r.output) console.log(r.output.slice(-4000));
+        return;
+      }
+
+      case 'ops-cancel': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow ops-cancel <op-id> [--reason TEXT]');
+        const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
+        const a = wf.cancelOps(id, 'user', reason);
+        console.log(`已取消运维审批 ${a.id}（${a.target}）。`);
         return;
       }
 

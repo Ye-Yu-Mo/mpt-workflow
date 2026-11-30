@@ -62,25 +62,41 @@ main:  phase_activate(repo="ops")          # serial lock; accept_previous if nee
 main:  write ops/TODO-M1.md                # exact impact files + checklist
 ops:   bootstrap(todo, ops) → milestone_claim(M1)
 ops:   evidence_run(preflight) → evidence_run(package)   # record artifact SHA256
-user:  answer blocking question: target, digest, command, rollback
-ops:   evidence_run(deploy) → evidence_run(smoke)
+ops:   ops_request(target, command, reason, artifact, rollback) → user approves
+ops:   ops_apply(op-id) → starts the deploy and records OPS.jsonl
+ops:   evidence_run(smoke)
 ops:   write docs/runs/M1.md + append docs/decisions.md → milestone_complete(M1)
 main:  milestone_accept(M1)
 main:  commit_request(repo="ops", files=[...]) → user approves → commit
 user:  push; keep the rollback window open
 ```
 
-## The missing gate: irreversible actions
+## Action approvals (`ops_request` / `ops_apply`)
 
-The existing approval binds a **git commit**, not a deployment. `evidence_run`
-will execute any command. Until an `ops_request` / `ops_commit` tool exists:
+Irreversible commands have their own one-shot approval, separate from git
+commits:
 
-1. Send a **blocking** `ask(to="user")` before deploy/rollback/restart, with:
-   target environment, artifact SHA256, exact command, expected change and the
-   rollback command.
-2. Record the answer in `docs/decisions.md` and the run summary.
-3. Run the action through `evidence_run` so the exit code and output are kept.
-4. If the user is unavailable, do not improvise; follow the on-call policy.
+```text
+ops_request(repo="ops", target="staging", command="<deploy command>",
+            reason="why now", artifact="<path> sha256:<digest>",
+            rollback="<rollback command>")
+# user: mpt-workflow ops-approve op-...   (or dashboard → 运维审批)
+ops_apply(approval="op-...", repo="ops")
+```
+
+- The approval stores target, command, artifact, rollback and requester. The
+  user reviews them in the dashboard.
+- It expires after 60 minutes and can be canceled
+  (`mpt-workflow ops-cancel op-... --reason ...`).
+- `ops_apply` executes the **stored** command with the stored target/artifact,
+  exactly once; swapping the command after approval is not possible.
+- Exit code, HEAD/tree, dirty flag and a truncated output are appended to
+  `docs/evidence/OPS.jsonl`; the full log stays in `.workflow/runtime/ops/`.
+- Agents cannot run `mpt-workflow ops-*` from Bash; the hook blocks it. The user
+  approves; the agent (or user) applies.
+- If the ops tools are unavailable on an older version, fall back to a blocking
+  `ask(to="user")` with the same information, and do not improvise when the
+  user is absent.
 
 A future `ops_request` would bind target + command + artifact digest to a
 one-shot approval, just like `commit_request` binds a tree. That is the natural
@@ -127,8 +143,8 @@ runbook and be referenced from each TODO.
 
 - [ ] `ops` is a configured repo, not the umbrella root.
 - [ ] Every run has a TODO with exact impact files and a rollback section.
-- [ ] Every irreversible action has a blocking user approval and a recorded
-      command/digest.
+- [ ] Every irreversible action has an approved `ops_request` (target, command,
+      artifact digest, rollback).
 - [ ] `docs/decisions.md` and `docs/runs/M<n>.md` are filled before
       `milestone_complete`.
 - [ ] Artifact digest and previous artifact are recorded.

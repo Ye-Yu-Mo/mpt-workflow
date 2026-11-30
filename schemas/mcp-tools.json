@@ -478,6 +478,84 @@
         "properties": {}
       }
     },
+    "ops_apply": {
+      "roles": [
+        "todo",
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "type": "string",
+            "description": "运维审批 id（可用唯一前缀）"
+          },
+          "repo": {
+            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval"
+        ]
+      }
+    },
+    "ops_approvals": {
+      "roles": [
+        "todo",
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "ops_request": {
+      "roles": [
+        "todo",
+        "main"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "目标环境/主机，例如 staging / prod / host-1"
+          },
+          "command": {
+            "type": "string",
+            "description": "要执行的完整 shell 命令（用户会在看板 review）"
+          },
+          "reason": {
+            "type": "string",
+            "description": "为什么现在执行；用户批准的依据"
+          },
+          "artifact": {
+            "description": "artifact 路径和/或 SHA256",
+            "type": "string"
+          },
+          "rollback": {
+            "description": "回滚命令/方案",
+            "type": "string"
+          },
+          "repo": {
+            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "超时，默认 10 分钟，最大 1 小时",
+            "type": "number"
+          }
+        },
+        "required": [
+          "target",
+          "command",
+          "reason"
+        ]
+      }
+    },
     "phase_activate": {
       "roles": [
         "main",

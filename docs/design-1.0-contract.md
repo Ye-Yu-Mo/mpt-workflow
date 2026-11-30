@@ -48,6 +48,9 @@ output is human-facing and may be reworded; agents must not parse it.
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
 | `commit_request` | all (`root`: `main`/`user`) | `message`, `repo`, `milestone`, `files` |
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
+| `ops_request` | `todo`, `main` | `target`, `command`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
+| `ops_apply` | `todo`, `main`, `user` | `approval`, `repo` |
+| `ops_approvals` | all | — |
 | `phase_activate` | `main`, `user` | `repo`, `phase`, `accept_previous` |
 
 New optional inputs may be added in a minor release. New tools may be added.
@@ -113,8 +116,9 @@ Commands, positional arguments and flags are frozen:
 
 `init`, `status`, `next`, `doctor`, `migrate`, `gc`, `questions`, `answer`,
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
-`approve`, `cancel`, `commit`, `activate`, `role`, `acl`, `web`, `mcp`, `hook`,
-`demo`, `version`, `help`.
+`approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
+`commit`, `activate`, `role`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
+`help`.
 
 Exit codes: `0` success, non-zero failure. `hook pretool` and
 `hook session-start` use `2` to block; the git `pre-commit` hook uses `1` (git's

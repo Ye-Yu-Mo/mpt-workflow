@@ -443,6 +443,11 @@ details.ms-detail[open] summary::before { content: "▾"; }
       </section>
 
       <section class="card">
+        <div class="card-head"><h2>运维审批</h2><span class="count" id="ops-count"></span></div>
+        <div class="list" id="ops-approvals"></div>
+      </section>
+
+      <section class="card">
         <div class="card-head"><h2>环境体检</h2></div>
         <div class="list" id="doctor"></div>
       </section>
@@ -455,7 +460,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
   </div>
 
   <div class="footer">
-    <span>本地看板（仅 127.0.0.1）· 写操作：回答/关闭问题、批准提交、ack 消息、切换 active repo</span>
+    <span>本地看板（仅 127.0.0.1）· 写操作：回答/关闭问题、批准提交、批准/取消运维操作、ack 消息、切换 active repo</span>
     <span>数据源：Markdown + .workflow/runtime</span>
     <span id="auto-state" aria-live="polite"></span>
     <span id="generated"></span>
@@ -496,6 +501,7 @@ let showClosed = false;
 let showStaleApprovals = false;
 let messagesData = { unread: 0, blocking: [], messages: [] };
 let relayData = { targets: [] };
+let opsData = null;
 let messageFilter = 'unread';
 let autoRefresh = storeGet('wf-auto') !== 'off';
 let openDetail = null;
@@ -561,7 +567,7 @@ function isEditing() {
 function captureFocus() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
-  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-relay-copy', 'data-relay-view']) {
+  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel']) {
     const v = a.getAttribute(attr);
     if (v) {
       return () => {
@@ -1135,6 +1141,55 @@ async function openDiff(a) {
   }
 }
 
+function renderOpsApprovals() {
+  const box = $('#ops-approvals');
+  if (!box) return;
+  box.innerHTML = '';
+  if (opsData === null) {
+    $('#ops-count').textContent = '加载失败';
+    box.appendChild(el('div', 'empty', '运维审批加载失败，请点「刷新」重试。'));
+    return;
+  }
+  const visible = opsData.filter(a => !['used', 'canceled'].includes(a.state));
+  const pending = visible.filter(a => a.state === 'pending').length;
+  $('#ops-count').textContent = pending ? `${pending} 待批准` : visible.length ? '没有待批准' : '没有记录';
+  if (!visible.length) {
+    box.appendChild(el('div', 'empty', '没有待批准的运维操作。'));
+    return;
+  }
+  for (const a of visible) {
+    const stateLabel = a.state === 'approved' ? '已批准' : a.state === 'expired' ? '已过期' : '待批准';
+    const tag = a.state === 'approved' ? 'ok' : a.state === 'expired' ? 'bad' : '';
+    const r = el('div', 'row-item');
+    r.innerHTML = `
+      <div class="v" style="flex:1">
+        <div><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
+        <div class="repo-meta">${esc(a.repo)} · ${esc(a.requested_by)} · 过期 ${esc(a.expires_at)}</div>
+        <pre class="diff" style="margin:6px 0;max-height:120px">${esc(a.command)}</pre>
+        <div class="repo-meta">理由: ${esc(a.reason)}</div>
+        ${a.artifact ? `<div class="repo-meta">artifact: ${esc(a.artifact)}</div>` : ''}
+        ${a.rollback ? `<div class="repo-meta">rollback: ${esc(a.rollback)}</div>` : ''}
+        <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
+          ${a.state === 'pending' ? `<button class="btn primary" data-ops-approve="${esc(a.id)}">批准运维操作</button>` : ''}
+          ${a.state !== 'expired' ? `<button class="btn ghost" data-ops-cancel="${esc(a.id)}">取消</button>` : ''}
+        </div>
+      </div>`;
+    const approve = r.querySelector('[data-ops-approve]');
+    if (approve) approve.onclick = async () => {
+      approve.disabled = true;
+      try { await post('/api/ops/approve', { id: a.id }); await load(); }
+      catch (e) { showToast(e.message); approve.disabled = false; }
+    };
+    const cancel = r.querySelector('[data-ops-cancel]');
+    if (cancel) cancel.onclick = async () => {
+      cancel.disabled = true;
+      try { await post('/api/ops/cancel', { id: a.id }); await load(); }
+      catch (e) { showToast(e.message); cancel.disabled = false; }
+    };
+    box.appendChild(r);
+  }
+}
+
 function renderApprovals() {
   const box = $('#approvals');
   const all = (window.__approvals || []).filter(a => !a.used_at && !a.superseded_at && !a.canceled_at);
@@ -1231,12 +1286,14 @@ async function load(opts = {}) {
     // Someone started typing while the requests were in flight: do not replace
     // the focused DOM. The next tick will retry.
     if (opts.auto && isEditing()) return;
-    const [eventsRes, doctorRes, relayRes] = await Promise.allSettled([
+    const [eventsRes, doctorRes, relayRes, opsRes] = await Promise.allSettled([
       get('/api/events?limit=120'), get('/api/doctor'), get('/api/relay'),
+      get('/api/ops-approvals'),
     ]);
     data = st;
     window.__approvals = approvals;
     messagesData = messages;
+    opsData = opsRes.status === 'fulfilled' ? opsRes.value : null;
     renderTiles(st);
     renderRepos(st);
     renderQuestions(st);
@@ -1244,10 +1301,11 @@ async function load(opts = {}) {
     renderMessages();
     renderNext(st);
     renderApprovals();
+    renderOpsApprovals();
     renderDoctor(doctorRes.status === 'fulfilled' ? doctorRes.value : []);
     renderTimeline(eventsRes.status === 'fulfilled' ? eventsRes.value : []);
-    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected') {
-      showToast('部分面板加载失败（doctor/events/relay）');
+    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected') {
+      showToast('部分面板加载失败（doctor/events/relay/ops）');
     } else {
       hideError();
     }

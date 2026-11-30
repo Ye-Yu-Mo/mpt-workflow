@@ -217,6 +217,8 @@ ever justifies it.
     ├── events.jsonl    tool-call audit
     ├── messages/       <msg-id>.json, audit.jsonl, presence/*.json
     ├── approvals/      <ap-id>.json (one-shot commit approvals)
+    ├── ops-approvals/  <op-id>.json (one-shot deploy/restart/rollback approvals)
+    ├── ops/            full ops command logs
     ├── evidence/       full command output
     ├── locks/          advisory directory locks
     └── sessions/       per-session role leases (`<hash>.json`, keyed by session id)

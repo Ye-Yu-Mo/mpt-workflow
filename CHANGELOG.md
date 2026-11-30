@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ops action approvals.** `ops_request` (todo/main) records a one-shot
+  deploy/restart/rollback approval with target, command, reason, artifact and
+  rollback; the user approves with `mpt-workflow ops-approve` (or the dashboard);
+  `ops_apply` executes the stored command once, appends result metadata to
+  `docs/evidence/OPS.jsonl`, and keeps the full log under
+  `.workflow/runtime/ops/`. Approvals expire after 60 minutes and can be
+  canceled (`ops-cancel`). Agents cannot run `mpt-workflow ops-*` from Bash.
+  `ops_approvals` lists states; the dashboard has a 运维审批 card.
 - `docs/field-notes.md`: a real 4-repo rollout write-up — what the state machine
   bought, the working loop, habits that prevented incidents, anti-patterns and
   case notes, updated for the 1.2+ approval model.
