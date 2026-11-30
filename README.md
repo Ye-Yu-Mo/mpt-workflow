@@ -160,6 +160,7 @@ Every command also works as `npx mpt-workflow <command>`.
 | [examples/minimal](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/minimal/) | One repo, two milestones, a question board |
 | [examples/multi-repo](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/multi-repo/) | Serial `active_repo` lock and umbrella contract docs |
 | [examples/rust](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/rust/) | `cargo test` evidence and the Cargo ACL entries |
+| [examples/ops](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/ops/) | Dedicated ops repo: packaging, deploy, smoke, rollback and run summaries |
 
 They are parsed by `tests/examples.test.ts`, so the checked-in Markdown cannot
 silently rot.

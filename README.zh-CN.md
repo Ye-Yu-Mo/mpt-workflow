@@ -390,6 +390,7 @@ tests/          node:test
 - 架构与设计取舍：[docs/architecture.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/architecture.md)
 - 真实多仓落地的习惯与反模式：[docs/field-notes.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/field-notes.md)
 - 一次真实 4 仓/3 角色的命令级流程：[docs/real-usage.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/real-usage.md)
+- 独立运维仓库模式（打包/部署/检查/回滚）：[docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)
 
 ## 许可证
 
