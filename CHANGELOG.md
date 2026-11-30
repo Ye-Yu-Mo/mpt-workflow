@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Relay prompts and the relay card show the sender → recipient for each
+  message, so pasted context is attributable.
+- A post-commit `event` notification is no longer rendered with the commit
+  approval shortcut: only `approval_request` messages link to an approval.
+
 ## [1.5.0] - 2026-11-30
 
 ### Added
