@@ -951,9 +951,11 @@ function renderRelay(relay) {
   targets.forEach((t, i) => {
     const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '');
     const r = el('div', 'row-item');
-    const subjects = (t.messages || []).slice(0, 4).map(m =>
-      `<div class="repo-meta">${esc(m.id)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''} · ${esc(m.subject)}</div>`
-    ).join('');
+    const subjects = (t.messages || []).slice(0, 4).map(m => {
+      const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}`;
+      const to = `${m.to.role}${m.to.repo ? '@' + m.to.repo : ''}`;
+      return `<div class="repo-meta">${esc(m.id)} · ${esc(from)} → ${esc(to)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''} · ${esc(m.subject)}</div>`;
+    }).join('');
     r.innerHTML = `
       <div class="v" style="flex:1">
         <div><b>${esc(name)}</b> <span class="tag">${t.count} 条</span>${t.blocking ? ` <span class="tag bad">${t.blocking} blocking</span>` : ''}</div>
