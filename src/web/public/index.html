@@ -1024,9 +1024,14 @@ function renderMessages() {
   for (const m of list) {
     const r = el('div', 'row-item');
     const isApproval = m.kind === 'approval_request';
-    const refs = Object.entries(m.refs || {})
-      .filter(([k, v]) => (!isApproval || k === 'repo' || k === 'approval_id') && v && (!Array.isArray(v) || v.length));
-    const approvalId = String((m.refs && m.refs.approval_id) || '');
+    const refs = Object.entries(m.refs || {}).filter(([k, v]) => {
+      if (!v || (Array.isArray(v) && v.length === 0)) return false;
+      if (!isApproval) return k !== 'approval_id';
+      return ['repo', 'approval_id', 'ops_approval_id', 'target'].includes(k);
+    });
+    // Only a commit approval request gets the "view diff / approve" shortcut;
+    // a post-commit event carries approval_id for audit and is not an approval.
+    const approvalId = isApproval ? String((m.refs && m.refs.approval_id) || '') : '';
     const done = m.status === 'acked';
     r.innerHTML = `
       <div class="v" style="flex:1">
