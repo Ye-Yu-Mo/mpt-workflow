@@ -1,0 +1,16 @@
+program: example-ops
+active_repo: ops
+repos:
+  - id: ops
+    path: ops
+    notes: packaging, deployment, run checks and run summaries
+phases:
+  - id: P1
+    title: 发布运维
+    status: active
+    repos:
+      - ops
+    exit_criteria:
+      - M1 发布在 staging 验证通过
+      - 回滚预案已演练
+contracts: []

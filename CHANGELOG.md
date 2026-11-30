@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   case notes, updated for the 1.2+ approval model.
 - `docs/real-usage.md`: command-level walkthrough of the same 4-repo, 3-role
   program, milestone by milestone.
+- `docs/ops.md` + `examples/ops`: a dedicated `ops` repo pattern for packaging,
+  deployment, preflight/smoke checks, rollback, run summaries and decisions,
+  supervised by `main` (`todo@ops` as the ops agent).
 
 ## [1.4.2] - 2026-11-27
 
