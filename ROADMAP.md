@@ -79,6 +79,7 @@ feature surface.
 
 - [x] One-shot `ops_request`/`ops_apply` for deploy/restart/rollback, CLI and dashboard.
 - [x] Release `1.5.0`.
+- [x] Release `1.5.1` (relay sender labels, commit-event approval fix).
 
 ## 1.4 — scoped question ids
 
