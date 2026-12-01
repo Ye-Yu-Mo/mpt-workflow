@@ -75,6 +75,12 @@ feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.6 — ops approval readability
+
+- [x] Full-width dashboard card, complete wrapped command, and an explicit
+  `summary` for what the command does.
+- [x] Release `1.6.0`.
+
 ## 1.5 — ops approvals
 
 - [x] One-shot `ops_request`/`ops_apply` for deploy/restart/rollback, CLI and dashboard.
