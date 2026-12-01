@@ -280,6 +280,12 @@ ops_apply(approval="op-...", repo="ops")
 - `docs/agent-questions.md` —— 问答
 - `.workflow/program.yaml` —— 阶段、active repo、契约版本
 
+通过 `Write`/`Edit` 写 `PLAN.md` 或 `TODO-Mn.md` 时，`pretool` hook 会先校验：
+PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需要
+`# TODO-Mn: 标题`、合法状态、`**影响文件**` 列表，以及 `## 验收标准` 下至少一个
+`- [ ]`。不合格的写入会被拒绝并列出缺失项；agent 用 Bash 重定向写这两个文件也会
+被拒绝，请用 `Write`/`Edit`。
+
 **本地运行时**（`.workflow/runtime/`，已 gitignore）：事件日志、锁、审批、完整证据输出。
 
 工具**不信任** PLAN/TODO 手写的状态字段：它从 TODO 文件解析、从 git 取 SHA、

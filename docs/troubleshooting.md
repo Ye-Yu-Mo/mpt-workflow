@@ -81,6 +81,22 @@ explicit status):
   passing evidence entry and a plan/main role.
 - **no TODO**: `claim` requires `TODO-Mn.md`. Have the plan agent write it first.
 
+## PLAN.md / TODO-Mn.md write is refused
+
+The `pretool` hook validates these files before writing. Common messages and fixes:
+
+- `缺少一级标题 "# PLAN: 标题"` / `至少需要一个里程碑`: add a `# PLAN: ...` title
+  and at least one `| M1 | name | ... |` row or `### M1 — name` heading.
+- `里程碑 id 必须形如 M1`: use `M` plus digits; `M-1`, `M1a` and `M2.1` are
+  ignored by the parser.
+- `缺少状态` / `状态值无效`: add `> 状态：待实现` or frontmatter `status:` using
+  one of the documented labels.
+- `缺少 - **影响文件**` / `影响文件必须是仓库相对路径`: add a bold
+  `- **影响文件**：` block with repo-relative paths in backticks.
+- `## 验收标准` error: add at least one `- [ ]` item under that heading.
+- Bash redirects to `PLAN.md`/`TODO-Mn.md` are refused for agents; use
+  `Write`/`Edit` so the content is checked.
+
 ## Commit is refused
 
 - `审批 ... 尚未由用户批准`: the human must approve the one-shot approval:

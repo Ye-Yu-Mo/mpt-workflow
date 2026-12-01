@@ -39,6 +39,27 @@ const STATUS_LABEL: Record<MilestoneStatus, string> = {
   committed: '已提交',
 };
 
+const STATUS_WORDS = [
+  '草稿',
+  '待实现',
+  '实现中',
+  '待验收',
+  '已验收',
+  '已打回',
+  '已提交',
+  'planned',
+  'todo_ready',
+  'implementing',
+  'review',
+  'accepted',
+  'rejected',
+  'committed',
+];
+
+export function isKnownStatus(raw: string): boolean {
+  return STATUS_WORDS.some((w) => raw.includes(w));
+}
+
 export function parseStatus(raw: string | undefined): MilestoneStatus {
   if (!raw) return 'planned';
   const s = raw.trim();
@@ -254,6 +275,89 @@ export function parsePlan(repoAbs: string): PlanDoc | null {
     milestoneIds: ids,
     milestoneTitles: titles,
   };
+}
+
+/** Errors that would make PLAN.md unusable to the state machine. */
+export function validatePlanText(raw: string, _fileAbs?: string): string[] {
+  const body = splitFrontMatter(raw).body;
+  const errors: string[] = [];
+  if (!/^#\s+PLAN\b/m.test(body)) errors.push('缺少一级标题 "# PLAN: 标题"');
+
+  const ids: string[] = [];
+  const bad: string[] = [];
+  for (const line of body.split('\n')) {
+    const validRow = /^\|\s*(M\d+)\s*\|/.exec(line);
+    const validHeading = /^#{2,4}\s+(M\d+)\s*[—\-–:：]?/.exec(line);
+    const valid = validRow?.[1] ?? validHeading?.[1];
+    if (valid) {
+      if (!ids.includes(valid)) ids.push(valid);
+      continue;
+    }
+    const row = /^\|\s*([^|]+?)\s*\|/.exec(line);
+    const heading = /^#{2,4}\s+(\S+)/.exec(line);
+    for (const cell of [row?.[1], heading?.[1]]) {
+      const token = cell?.trim();
+      if (token && /^M[-_.]?\d/i.test(token)) bad.push(token);
+    }
+  }
+  if (bad.length) {
+    errors.push(`里程碑 id 必须形如 M1（M 加数字）: ${[...new Set(bad)].join(', ')}`);
+  }
+  if (!ids.length) {
+    errors.push('至少需要一个里程碑：表格行 `| M1 | 名称 | ... |` 或标题 `### M1 — 名称`');
+  }
+  return errors;
+}
+
+/** Errors that would make TODO-Mn.md unusable to claim/scope/commit. */
+export function validateTodoText(raw: string, fileAbs: string): string[] {
+  const fm = splitFrontMatter(raw);
+  const body = fm.body;
+  const errors: string[] = [];
+  const expected = /TODO-(M\d+)\.md$/.exec(fileAbs)?.[1];
+
+  const heading = /^#\s+TODO-(M\d+)\s*[:：]?\s*(.*)$/m.exec(body);
+  if (!heading) {
+    errors.push(`缺少一级标题 "# ${expected ?? 'TODO-M1'}: 标题"`);
+  } else {
+    if (expected && heading[1] !== expected) {
+      errors.push(`标题里程碑 ${heading[1]} 与文件名 ${expected} 不一致`);
+    }
+    if (!heading[2].trim()) errors.push('一级标题缺少名称');
+  }
+
+  const statusRaw = fm.data.status
+    ? String(fm.data.status)
+    : /状态[：:]\s*([^\n　|]*)/.exec(body)?.[1]?.trim();
+  if (!statusRaw) {
+    errors.push('缺少状态：写 `> 状态：待实现` 或 frontmatter `status:`');
+  } else if (!isKnownStatus(statusRaw)) {
+    errors.push(`状态值无效: ${statusRaw}；可用 草稿/待实现/实现中/待验收/已验收/已打回/已提交`);
+  }
+
+  const allowed = new Set<string>();
+  for (const f of collectFilesUnder(body, /\*\*影响文件\*\*/)) allowed.add(f);
+  for (const f of collectFilesUnder(body, /\*\*允许的既有文件改动\*\*/)) allowed.add(f);
+  if (Array.isArray(fm.data.files)) {
+    for (const f of fm.data.files as unknown[]) if (typeof f === 'string') allowed.add(f);
+  }
+  for (const m of body.matchAll(/<!--\s*files\s*:\s*([\s\S]*?)-->/gi)) {
+    for (const f of parseFileList(m[1])) allowed.add(f);
+  }
+  if (!allowed.size) {
+    errors.push('缺少 `- **影响文件**：` 并至少列出一个仓库相对路径');
+  }
+  for (const f of allowed) {
+    if (path.isAbsolute(f) || f.includes('\\') || f.split('/').includes('..')) {
+      errors.push(`影响文件必须是仓库相对路径: ${f}`);
+    }
+  }
+
+  const acceptanceText = section(body, /验收标准/) || '';
+  if (!acceptanceText || !collectCheckboxes(acceptanceText).length) {
+    errors.push('`## 验收标准` 下至少需要一个 `- [ ]` 可执行检查项');
+  }
+  return errors;
 }
 
 export interface EvidenceEntry {

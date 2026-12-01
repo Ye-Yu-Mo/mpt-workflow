@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
 import { findRoot, ROOT_REPO_ID } from './config.js';
-import { parseTodo } from './docs.js';
+import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
 import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
 import { QUESTION_STATUS_HELP } from './questions.js';
@@ -78,6 +78,52 @@ export function runPretool(): number {
   }
 }
 
+function planOrTodoPath(wf: Workflow, abs: string): 'plan' | 'todo' | null {
+  const owned = wf.repoForPath(abs);
+  if (!owned) return null;
+  const rel = path.relative(owned.abs, abs).split(path.sep).join('/');
+  if (rel === 'PLAN.md') return 'plan';
+  if (/^TODO-M\d+\.md$/.test(rel)) return 'todo';
+  return null;
+}
+
+/** Content the tool is about to write, for pre-write format validation. */
+function proposedContent(abs: string, tool: string, ti: Record<string, unknown>): string | null {
+  if (tool === 'Write') return typeof ti.content === 'string' ? ti.content : null;
+  if (tool !== 'Edit' && tool !== 'MultiEdit') return null;
+  let current: string;
+  try {
+    current = fs.readFileSync(abs, 'utf8');
+  } catch {
+    return null;
+  }
+  const apply = (text: string, oldStr: string, newStr: string, all: boolean): string | null => {
+    if (!oldStr || !text.includes(oldStr)) return null;
+    return all ? text.split(oldStr).join(newStr) : text.replace(oldStr, newStr);
+  };
+  if (tool === 'Edit') {
+    return apply(
+      current,
+      String(ti.old_string ?? ''),
+      String(ti.new_string ?? ''),
+      Boolean(ti.replace_all),
+    );
+  }
+  const edits = Array.isArray(ti.edits) ? (ti.edits as Record<string, unknown>[]) : [];
+  let next = current;
+  for (const edit of edits) {
+    const applied = apply(
+      next,
+      String(edit.old_string ?? ''),
+      String(edit.new_string ?? ''),
+      Boolean(edit.replace_all),
+    );
+    if (applied === null) return null;
+    next = applied;
+  }
+  return next;
+}
+
 function runPretoolInner(): number {
   const input = readHookInput();
   const cwd = input.cwd || process.cwd();
@@ -136,6 +182,22 @@ function runPretoolInner(): number {
           `\n如果这是必要的跨角色操作，请让用户执行，或向对应 agent 提问。\n`,
       );
       return 2;
+    }
+    const docKind = planOrTodoPath(wf, abs);
+    if (docKind) {
+      const content = proposedContent(abs, tool, ti);
+      if (content !== null) {
+        const errors =
+          docKind === 'plan' ? validatePlanText(content, abs) : validateTodoText(content, abs);
+        if (errors.length) {
+          process.stderr.write(
+            `[workflow] ${docKind === 'plan' ? 'PLAN.md' : 'TODO-Mn.md'} 格式不符合要求：\n` +
+              errors.map((e) => `- ${e}`).join('\n') +
+              '\n修正后用 Write/Edit 重试。\n',
+          );
+          return 2;
+        }
+      }
     }
     return 0;
   }
@@ -260,6 +322,9 @@ function guardBash(
         : path.join(wf.root, '.no-such-repo');
     const d = checkAcl(lease.role, abs, wf.root, repoId ?? '', repoAbs, repos);
     if (!d.allowed) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
+    if (lease.role !== 'user' && planOrTodoPath(wf, abs)) {
+      return '[workflow] PLAN.md / TODO-Mn.md 必须用 Write/Edit 工具写入，以便校验格式。\n';
+    }
   }
   return null;
 }
