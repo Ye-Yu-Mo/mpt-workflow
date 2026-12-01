@@ -295,8 +295,8 @@ like any other commit; a later edit makes it stale. Root commits are local only;
 Irreversible commands use a separate one-shot approval:
 
 ```text
-ops_request(repo="ops", target="staging", command="...", reason="...",
-            artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
+ops_request(repo="ops", target="staging", command="...", summary="restart the API with the new artifact",
+            reason="...", artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
 # user: mpt-workflow ops-approve op-...  (or the dashboard)
 ops_apply(approval="op-...", repo="ops")
 ```

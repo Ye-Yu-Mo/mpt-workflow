@@ -62,7 +62,7 @@ main:  phase_activate(repo="ops")          # serial lock; accept_previous if nee
 main:  write ops/TODO-M1.md                # exact impact files + checklist
 ops:   bootstrap(todo, ops) → milestone_claim(M1)
 ops:   evidence_run(preflight) → evidence_run(package)   # record artifact SHA256
-ops:   ops_request(target, command, reason, artifact, rollback) → user approves
+ops:   ops_request(target, summary, command, reason, artifact, rollback) → user approves
 ops:   ops_apply(op-id) → starts the deploy and records OPS.jsonl
 ops:   evidence_run(smoke)
 ops:   write docs/runs/M1.md + append docs/decisions.md → milestone_complete(M1)
@@ -78,6 +78,7 @@ commits:
 
 ```text
 ops_request(repo="ops", target="staging", command="<deploy command>",
+            summary="what this command does and what it affects",
             reason="why now", artifact="<path> sha256:<digest>",
             rollback="<rollback command>")
 # user: mpt-workflow ops-approve op-...   (or dashboard → 运维审批)

@@ -66,7 +66,16 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   commit: { roles: 'main,plan,todo,user', inputs: ['approval', 'repo', 'dry_run'] },
   ops_request: {
     roles: 'todo,main',
-    inputs: ['target', 'command', 'reason', 'artifact', 'rollback', 'repo', 'timeout_ms'],
+    inputs: [
+      'target',
+      'command',
+      'summary',
+      'reason',
+      'artifact',
+      'rollback',
+      'repo',
+      'timeout_ms',
+    ],
   },
   ops_apply: { roles: 'todo,main,user', inputs: ['approval', 'repo'] },
   ops_approvals: { roles: 'todo,main,user', inputs: [] },

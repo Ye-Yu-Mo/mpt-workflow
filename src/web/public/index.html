@@ -335,6 +335,22 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .dline.add { color: var(--good-text); background: color-mix(in srgb, var(--good) 9%, transparent); }
 .dline.rem { color: var(--critical); background: color-mix(in srgb, var(--critical) 9%, transparent); }
 .dline.hunk { color: var(--blue); }
+.ops-summary {
+  margin: 7px 0; padding: 8px 10px; border: 1px solid var(--ring); border-radius: 8px;
+  background: color-mix(in srgb, var(--blue) 7%, transparent); font-size: 13px;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.ops-label { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
+.ops-command {
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
+  padding: 10px; margin: 0; max-height: 260px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.55;
+}
+.ops-meta {
+  margin-top: 5px; font-size: 12.5px; color: var(--ink-2);
+  overflow-wrap: anywhere; word-break: break-word;
+}
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 
 @media (max-width: 1000px) {
@@ -391,6 +407,15 @@ details.ms-detail[open] summary::before { content: "▾"; }
     <div class="list" id="relay"></div>
   </section>
 
+  <section class="card" id="ops-card" style="margin-bottom:20px">
+    <div class="card-head"><h2>运维审批 · 部署/重启/回滚</h2><span class="count" id="ops-count"></span></div>
+    <div class="msg-help">
+      不可逆操作必须由用户批准。确认目标、命令、artifact 和回滚方案后再批准；批准后 agent 才能
+      <code>ops_apply</code>，命令只会执行一次。
+    </div>
+    <div class="list" id="ops-approvals"></div>
+  </section>
+
   <div class="grid">
     <div class="col">
       <section class="card">
@@ -440,11 +465,6 @@ details.ms-detail[open] summary::before { content: "▾"; }
           </label>
         </div>
         <div class="list" id="approvals"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>运维审批</h2><span class="count" id="ops-count"></span></div>
-        <div class="list" id="ops-approvals"></div>
       </section>
 
       <section class="card">
@@ -1165,18 +1185,23 @@ function renderOpsApprovals() {
     return;
   }
   for (const a of visible) {
-    const stateLabel = a.state === 'approved' ? '已批准' : a.state === 'expired' ? '已过期' : '待批准';
+    const stateLabel = a.state === 'approved' ? '已批准，等待执行' : a.state === 'expired' ? '已过期' : '待批准';
     const tag = a.state === 'approved' ? 'ok' : a.state === 'expired' ? 'bad' : '';
+    const expiry = a.expires_at ? new Date(a.expires_at).toLocaleString() : '-';
     const r = el('div', 'row-item');
     r.innerHTML = `
       <div class="v" style="flex:1">
         <div><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
-        <div class="repo-meta">${esc(a.repo)} · ${esc(a.requested_by)} · 过期 ${esc(a.expires_at)}</div>
-        <pre class="diff" style="margin:6px 0;max-height:120px">${esc(a.command)}</pre>
-        <div class="repo-meta">理由: ${esc(a.reason)}</div>
-        ${a.artifact ? `<div class="repo-meta">artifact: ${esc(a.artifact)}</div>` : ''}
-        ${a.rollback ? `<div class="repo-meta">rollback: ${esc(a.rollback)}</div>` : ''}
-        <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
+        <div class="repo-meta">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${a.state === 'expired' ? '过期于' : '有效至'} ${esc(expiry)}</div>
+        <div class="ops-summary">
+          ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
+        </div>
+        <div class="ops-label">命令（批准后原样执行一次）</div>
+        <pre class="ops-command">${esc(a.command)}</pre>
+        <div class="ops-meta"><b>为什么现在执行：</b>${esc(a.reason)}</div>
+        ${a.artifact ? `<div class="ops-meta"><b>artifact：</b>${esc(a.artifact)}</div>` : ''}
+        ${a.rollback ? `<div class="ops-meta"><b>回滚：</b>${esc(a.rollback)}</div>` : ''}
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
           ${a.state === 'pending' ? `<button class="btn primary" data-ops-approve="${esc(a.id)}">批准运维操作</button>` : ''}
           ${a.state !== 'expired' ? `<button class="btn ghost" data-ops-cancel="${esc(a.id)}">取消</button>` : ''}
         </div>

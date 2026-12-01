@@ -29,7 +29,7 @@
 
 ## 3. 部署（不可逆，先审批）
 
-- [ ] `ops_request(repo="ops", target="staging", command="<deploy command>", reason="发布 v1.2.3", artifact="<path> sha256=<digest>", rollback="<rollback command>")`
+- [ ] `ops_request(repo="ops", target="staging", command="<deploy command>", summary="用 v1.2.3 artifact 重启 service", reason="发布 v1.2.3", artifact="<path> sha256=<digest>", rollback="<rollback command>")`
 - [ ] 用户批准后：`ops_apply(approval="<op-id>")`（结果写入 `docs/evidence/OPS.jsonl`）
 - [ ] 记录部署开始/结束时间
 

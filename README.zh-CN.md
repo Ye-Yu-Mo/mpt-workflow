@@ -252,8 +252,8 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 不可逆命令走单独的一次性审批：
 
 ```text
-ops_request(repo="ops", target="staging", command="...", reason="...",
-            artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
+ops_request(repo="ops", target="staging", command="...", summary="用新 artifact 重启 API",
+            reason="...", artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
 # 用户：mpt-workflow ops-approve op-... （或看板）
 ops_apply(approval="op-...", repo="ops")
 ```

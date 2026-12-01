@@ -41,6 +41,7 @@ function request(wf: Workflow, command = 'echo ops-ok') {
     repoId: 'ops',
     target: 'staging',
     command,
+    summary: 'restart the test service with the staged artifact',
     reason: 'verify the ops approval flow',
     role: 'todo',
     artifact: 'sha256:abc123',
@@ -52,6 +53,7 @@ test('ops approval is one-shot and records evidence', async () => {
   const { root, ops, wf } = fixture();
   const a = request(wf);
   assert.ok(a.id.startsWith('op-'));
+  assert.equal(a.summary, 'restart the test service with the staged artifact');
   assert.equal(wf.opsApprovals()[0]?.approved_at, undefined);
   assert.ok(
     wf.msgs.forActor({ role: 'user' }).some((m) => m.refs.ops_approval_id === a.id),
@@ -128,6 +130,7 @@ test('MCP ops_request/ops_apply and the dashboard approval API', async () => {
     {
       target: 'staging',
       command: 'echo mcp-ops',
+      summary: 'run the MCP smoke command',
       reason: 'mcp flow',
       repo: 'ops',
     },

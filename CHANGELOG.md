@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ops_request` accepts an optional `summary` describing what the command does
+  and what it affects; the dashboard shows it prominently and warns when it is
+  missing.
+
+### Changed
+
+- The dashboard ops approval card is full-width below the relay station, wraps
+  the complete command, shows target/repo/requester/local expiry, and labels
+  reason/artifact/rollback separately.
+
 ## [1.5.1] - 2026-11-30
 
 ### Fixed

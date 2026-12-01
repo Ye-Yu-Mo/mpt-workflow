@@ -877,6 +877,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       schema: {
         target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
         command: z.string().describe('要执行的完整 shell 命令（用户会在看板 review）'),
+        summary: z
+          .string()
+          .optional()
+          .describe('用一句话说明命令做什么、影响什么；批准页会突出显示'),
         reason: z.string().describe('为什么现在执行；用户批准的依据'),
         artifact: z.string().optional().describe('artifact 路径和/或 SHA256'),
         rollback: z.string().optional().describe('回滚命令/方案'),
@@ -891,6 +895,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           command: String(args.command),
           reason: String(args.reason),
           role: ctx.role,
+          summary: args.summary as string | undefined,
           artifact: args.artifact as string | undefined,
           rollback: args.rollback as string | undefined,
           timeoutMs: args.timeout_ms as number | undefined,
@@ -898,6 +903,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         return [
           `运维审批已创建: ${a.id}`,
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
+          a.summary ? `做什么: ${a.summary}` : '⚠️ 未提供 summary：看板无法说明命令用途，建议取消后带 summary 重新 request。',
           a.artifact ? `artifact: ${a.artifact}` : '',
           '',
           `请用户执行: mpt-workflow ops-approve ${a.id}`,
@@ -952,7 +958,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         return list
           .map((a) => {
             const state = opsApprovalState(a);
-            return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${a.command.split('\n')[0].slice(0, 120)}`;
+            const what = a.summary || a.command.split('\n')[0].slice(0, 120);
+            return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${what}`;
           })
           .join('\n');
       },

@@ -12,6 +12,8 @@ export interface OpsApproval {
   target: string;
   command: string;
   reason: string;
+  /** Plain-language description of what the command does / its impact. */
+  summary?: string;
   artifact?: string;
   rollback?: string;
   timeout_ms?: number;
