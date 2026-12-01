@@ -143,7 +143,7 @@ header.top {
 
 /* layout */
 .grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); gap: 20px; align-items: start; }
-.col { display: flex; flex-direction: column; gap: 20px; }
+.col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 section.card {
   background: var(--card); border: 1px solid var(--ring); border-radius: 12px; overflow: hidden;
 }
@@ -161,7 +161,7 @@ section.card {
 .repo { padding: 15px 16px; }
 .repo-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .repo-head h3 { font-size: 14px; margin: 0; font-weight: 650; }
-.repo-meta { color: var(--muted); font-size: 12px; }
+.repo-meta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
 .repo-meta .dirty { color: var(--serious); }
 .meter { height: 4px; background: var(--track); border-radius: 999px; margin: 10px 0 12px; overflow: hidden; }
 .meter > i { display: block; height: 100%; background: var(--blue); border-radius: 999px; }
@@ -218,12 +218,12 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .q-id { font-family: ui-monospace, monospace; font-weight: 650; font-size: 12px; }
 .q-flow { color: var(--muted); font-size: 12px; }
-.q-context { white-space: pre-wrap; color: var(--ink-2); font-size: 13px; margin: 6px 0; }
+.q-context { white-space: pre-wrap; color: var(--ink-2); font-size: 13px; margin: 6px 0; overflow-wrap: anywhere; word-break: break-word; }
 .q-context.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .q-opts { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }
-.q-opt { display: flex; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+.q-opt { display: flex; gap: 8px; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; word-break: break-word; }
 .q-opt b { color: var(--ink); font-weight: 650; min-width: 14px; }
-.q-rec { font-size: 12.5px; color: var(--ink-2); margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--violet); }
+.q-rec { font-size: 12.5px; color: var(--ink-2); margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--violet); overflow-wrap: anywhere; word-break: break-word; }
 .q-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .q-form { display: none; margin-top: 10px; }
 .q-form.open { display: block; }
@@ -249,7 +249,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .row-item { padding: 11px 16px; border-top: 1px solid var(--grid); display: flex; gap: 10px; }
 .row-item:first-child { border-top: 0; }
 .row-item .k { color: var(--muted); font-size: 11px; min-width: 64px; }
-.row-item .v { font-size: 12.5px; color: var(--ink-2); }
+.row-item .v { font-size: 12.5px; color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .next-actor {
   font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; font-weight: 650;
   color: var(--ink-2); background: var(--track); border-radius: 4px; padding: 1px 6px; height: fit-content;
@@ -355,7 +355,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 
 @media (max-width: 1000px) {
-  .grid { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .hero .num { font-size: 38px; }
 }
@@ -511,6 +511,7 @@ const fmtTimeout = (ms) => {
   const min = ms / 60000;
   return `${Number.isInteger(min) ? min : min.toFixed(1)} 分钟`;
 };
+const opsInFlight = (a) => !!(a.started_at && !a.used_at && !a.canceled_at);
 
 const STATE = {
   planned:      { label: '草稿',   sym: '○' },
@@ -564,7 +565,15 @@ async function fetchJson(path, init = {}) {
   });
   try {
     const r = await Promise.race([fetch(path, init), timeout]);
-    if (!r.ok) throw new Error(await r.text());
+    if (!r.ok) {
+      const text = await r.text();
+      let message = text;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed.error === 'string') message = parsed.error;
+      } catch { /* plain text error */ }
+      throw new Error(message);
+    }
     return await r.json();
   } finally {
     clearTimeout(timer);
@@ -584,6 +593,7 @@ function ago(ts) {
 
 function isEditing() {
   if (openDetail || modalOpen) return true;
+  if (document.querySelector('#approvals details[open]')) return true;
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
   if (a && a.closest && a.closest('.q')) return true;
@@ -594,7 +604,7 @@ function isEditing() {
 function captureFocus() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
-  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel']) {
+  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-activate', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel']) {
     const v = a.getAttribute(attr);
     if (v) {
       return () => {
@@ -602,6 +612,10 @@ function captureFocus() {
         next?.focus();
       };
     }
+  }
+  if (a.tagName === 'SUMMARY' && a.parentElement?.dataset.approval) {
+    const id = a.parentElement.dataset.approval;
+    return () => document.querySelector(`details[data-approval="${id}"] summary`)?.focus();
   }
   if (a.id) return () => document.getElementById(a.id)?.focus();
   return null;
@@ -1155,7 +1169,7 @@ async function openDiff(a) {
         ${a.stale ? `<span class="tag bad">${staleLabel}</span>` : a.approved_at ? '<span class="tag ok">已批准</span>' : '<button class="btn primary" id="modal-approve">批准这个提交</button>'}
         <span class="repo-meta">${a.stale ? '当前 diff 不是审批快照；请重新 commit_request。' : a.staged_tree ? '批准绑定暂存快照；批准后工作区的新改动不会进入本次提交。' : '批准绑定当前工作区 hash；批准后 agent 才能 commit。'}</span>
       </div>
-      ${a.worktree_changed && !a.stale ? '<div class="repo-meta" style="color:var(--warning)">工作区还有未暂存改动，不会进入本次提交。</div>' : ''}
+      ${a.worktree_changed && !a.stale ? '<div class="repo-meta" style="color:var(--serious)">工作区还有未暂存改动，不会进入本次提交。</div>' : ''}
       <h3 style="font-size:12px;margin:14px 0 6px">改动文件</h3>
       <ul style="margin:0;padding-left:18px;font-size:12px">${files}</ul>
       <h3 style="font-size:12px;margin:14px 0 6px">diff 摘要</h3>
@@ -1184,47 +1198,66 @@ function renderOpsApprovals() {
     box.appendChild(el('div', 'empty', '运维审批加载失败，请点「刷新」重试。'));
     return;
   }
-  const visible = opsData.filter(a => !['used', 'canceled'].includes(a.state));
+  const visible = opsData.filter(a => !['used', 'canceled'].includes(a.state) || opsInFlight(a));
   const pending = visible.filter(a => a.state === 'pending').length;
-  $('#ops-count').textContent = pending ? `${pending} 待批准` : visible.length ? '没有待批准' : '没有记录';
+  const running = visible.filter(opsInFlight).length;
+  $('#ops-count').textContent = pending
+    ? `${pending} 待批准${running ? ` · ${running} 执行中` : ''}`
+    : running
+      ? `${running} 执行中`
+      : visible.length
+        ? '没有待批准'
+        : '没有记录';
   if (!visible.length) {
     box.appendChild(el('div', 'empty', '没有待批准的运维操作。'));
     return;
   }
   for (const a of visible) {
-    const stateLabel = a.state === 'approved' ? '已批准，等待执行' : a.state === 'expired' ? '已过期' : '待批准';
-    const tag = a.state === 'approved' ? 'ok' : a.state === 'expired' ? 'bad' : '';
+    const inFlight = opsInFlight(a);
+    const stateLabel = inFlight
+      ? '执行中或已中断'
+      : a.state === 'approved'
+        ? '已批准，等待执行'
+        : a.state === 'expired'
+          ? '已过期'
+          : '待批准';
+    const tag = inFlight ? 'bad' : a.state === 'approved' ? 'ok' : a.state === 'expired' ? 'bad' : '';
     const expiry = a.expires_at ? new Date(a.expires_at).toLocaleString() : '-';
+    const started = a.started_at ? new Date(a.started_at).toLocaleString() : '-';
     const timeout = a.timeout_ms ? ` · 超时上限 ${fmtTimeout(a.timeout_ms)}` : '';
+    const when = inFlight
+      ? `开始于 ${started}`
+      : `${a.state === 'expired' ? '过期于' : '有效至'} ${expiry}`;
     const r = el('div', 'row-item');
     r.innerHTML = `
       <div class="v" style="flex:1">
         <div class="ops-head"><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
-        <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${a.state === 'expired' ? '过期于' : '有效至'} ${esc(expiry)}${timeout}</div>
+        <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${esc(when)}${timeout}</div>
         <div class="ops-summary">
           ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
         </div>
+        ${inFlight ? '<div class="ops-meta">命令已经启动，结果尚未写回。若进程已崩溃，超时后可以清理；确认前不要重复执行。</div>' : ''}
         <div class="ops-label">命令（批准后原样执行一次）</div>
         <pre class="ops-command">${esc(a.command)}</pre>
         <div class="ops-meta"><b>为什么现在执行：</b>${esc(a.reason)}</div>
         ${a.artifact ? `<div class="ops-meta"><b>artifact：</b>${esc(a.artifact)}</div>` : ''}
         ${a.rollback ? `<div class="ops-meta"><b>回滚：</b>${esc(a.rollback)}</div>` : ''}
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-          ${a.state === 'pending' ? `<button class="btn primary" data-ops-approve="${esc(a.id)}">批准运维操作</button>` : ''}
-          <button class="btn ghost" data-ops-cancel="${esc(a.id)}">${a.state === 'expired' ? '清理记录' : '取消'}</button>
+          ${a.state === 'pending' && !inFlight ? `<button class="btn primary" data-ops-approve="${esc(a.id)}">批准运维操作</button>` : ''}
+          <button class="btn ghost" data-ops-cancel="${esc(a.id)}">${a.state === 'expired' ? '清理记录' : inFlight ? '取消或清理' : '取消'}</button>
         </div>
       </div>`;
     const approve = r.querySelector('[data-ops-approve]');
     if (approve) approve.onclick = async () => {
       approve.disabled = true;
-      try { await post('/api/ops/approve', { id: a.id }); await load(); }
-      catch (e) { showToast(e.message); approve.disabled = false; }
+      try { await post('/api/ops/approve', { id: a.id, hash: a.content_hash }); await load(); }
+      catch (e) { showToast(e.message); try { await load(); } catch { approve.disabled = false; } }
     };
     const cancel = r.querySelector('[data-ops-cancel]');
     if (cancel) cancel.onclick = async () => {
       cancel.disabled = true;
       try { await post('/api/ops/cancel', { id: a.id }); await load(); }
-      catch (e) { showToast(e.message); cancel.disabled = false; }
+      catch (e) { showToast(e.message); try { await load(); } catch { cancel.disabled = false; } }
     };
     box.appendChild(r);
   }
@@ -1260,7 +1293,7 @@ function renderApprovals() {
         <div style="color:var(--ink-2)">${esc(a.message)}</div>
         <div class="repo-meta">${(a.files || []).length} 个文件 · ${a.staged_tree ? 'staged tree' : 'tree'} ${esc(a.staged_tree || a.tree_hash)}</div>
         ${a.stale ? `<div class="repo-meta" style="color:var(--critical)">已失效：${a.staged_tree ? '暂存快照' : '工作区'}在请求/批准后发生变化；请重新 commit_request</div>` : ''}
-        <details class="repo-meta" style="margin-top:4px">
+        <details class="repo-meta" data-approval="${esc(a.id)}" style="margin-top:4px">
           <summary>查看文件列表</summary>
           <ul style="margin:4px 0 0;padding-left:18px">${files}</ul>
         </details>
@@ -1285,6 +1318,10 @@ function renderApprovals() {
 function renderDoctor(rows) {
   const box = $('#doctor');
   box.innerHTML = '';
+  if (rows === null) {
+    box.appendChild(el('div', 'empty', '环境体检加载失败，点「刷新」重试。'));
+    return;
+  }
   const order = { FAIL: 0, WARN: 1, OK: 2 };
   rows.sort((a, b) => order[a.level] - order[b.level]);
   for (const f of rows.slice(0, 12)) {
@@ -1299,6 +1336,10 @@ function renderDoctor(rows) {
 function renderTimeline(events) {
   const box = $('#timeline');
   box.innerHTML = '';
+  if (events === null) {
+    box.appendChild(el('div', 'empty', '时间线加载失败，点「刷新」重试。'));
+    return;
+  }
   if (!events.length) { box.appendChild(el('div', 'empty', '暂无事件。')); return; }
   for (const e of events.slice(0, 60)) {
     const r = el('div', 'ev-row');
@@ -1342,12 +1383,13 @@ async function load(opts = {}) {
     renderNext(st);
     renderApprovals();
     renderOpsApprovals();
-    renderDoctor(doctorRes.status === 'fulfilled' ? doctorRes.value : []);
-    renderTimeline(eventsRes.status === 'fulfilled' ? eventsRes.value : []);
+    renderDoctor(doctorRes.status === 'fulfilled' ? doctorRes.value : null);
+    renderTimeline(eventsRes.status === 'fulfilled' ? eventsRes.value : null);
+    // The primary status call succeeded; a stale banner from an earlier failure
+    // must not stay on screen. Panel failures get their own empty state.
+    hideError();
     if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected') {
-      showToast('部分面板加载失败（doctor/events/relay/ops）');
-    } else {
-      hideError();
+      showToast('部分面板加载失败（doctor/events/relay/ops），可点「刷新」重试');
     }
     $('#generated').textContent = `更新于 ${new Date(st.generatedAt).toLocaleTimeString()} · 配置 ${st.config?.version ?? '?'}` +
       (st.config?.error ? '（解析失败）' : '');
@@ -1388,7 +1430,19 @@ $('#theme').onclick = () => {
 };
 $('#modal-close').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target === $('#modal')) closeModal(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeModal(); return; }
+  if (e.key !== 'Tab' || !modalOpen) return;
+  const card = document.querySelector('.modal-card');
+  if (!card) return;
+  const focusable = [...card.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter(n => !n.disabled);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
 document.addEventListener('visibilitychange', () => {
   updateAutoState();
   if (document.visibilityState === 'visible' && autoRefresh && !isEditing() && !modalOpen) {

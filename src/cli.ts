@@ -192,6 +192,22 @@ function formatOpsTimeout(ms?: number): string {
   return `${Number.isInteger(min) ? min : min.toFixed(1)} 分钟`;
 }
 
+/** Keep terminal control/bidi characters from rewriting the reviewer's screen. */
+function safeText(s: string): string {
+  return Array.from(s)
+    .map((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      const bad =
+        (code >= 0x00 && code <= 0x08) ||
+        (code >= 0x0b && code <= 0x1f) ||
+        (code >= 0x7f && code <= 0x9f) ||
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2066 && code <= 0x2069);
+      return bad ? `\\u${code.toString(16).padStart(4, '0')}` : ch;
+    })
+    .join('');
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const { positional, flags } = parseArgs(argv);
@@ -549,14 +565,17 @@ async function main() {
           return;
         }
         for (const a of list) {
-          const state = opsApprovalState(a);
-          console.log(`${a.id} [${state}] ${a.target} · ${a.repo} · ${a.requested_by}`);
-          if (a.summary) console.log(`    做什么: ${a.summary}`);
+          const inFlight = !!a.started_at && !a.used_at && !a.canceled_at;
+          const state = inFlight ? 'running' : opsApprovalState(a);
+          console.log(
+            `${safeText(a.id)} [${state}] ${safeText(a.target)} · ${safeText(a.repo)} · ${safeText(a.requested_by)}`,
+          );
+          if (a.summary) console.log(`    做什么: ${safeText(a.summary)}`);
           console.log('    命令:');
-          for (const line of a.command.split(/\r?\n/)) console.log(`      ${line}`);
-          console.log(`    为什么: ${a.reason}`);
-          if (a.artifact) console.log(`    artifact: ${a.artifact}`);
-          if (a.rollback) console.log(`    回滚: ${a.rollback}`);
+          for (const line of a.command.split(/\r?\n/)) console.log(`      ${safeText(line)}`);
+          console.log(`    为什么: ${safeText(a.reason)}`);
+          if (a.artifact) console.log(`    artifact: ${safeText(a.artifact)}`);
+          if (a.rollback) console.log(`    回滚: ${safeText(a.rollback)}`);
           console.log(`    超时: ${formatOpsTimeout(a.timeout_ms)}  过期: ${a.expires_at}`);
         }
         return;

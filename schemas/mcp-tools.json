@@ -237,7 +237,8 @@
           },
           "milestone": {
             "description": "要提交的里程碑；默认取已验收待提交的 M",
-            "type": "string"
+            "type": "string",
+            "pattern": "^M\\d+$"
           },
           "files": {
             "description": "只包含这些仓库相对路径；省略则提交全部改动",
@@ -302,6 +303,7 @@
           },
           "milestone": {
             "type": "string",
+            "pattern": "^M\\d+$",
             "description": "里程碑编号，如 M2"
           },
           "repo": {
@@ -377,6 +379,7 @@
         "properties": {
           "milestone": {
             "type": "string",
+            "pattern": "^M\\d+$",
             "description": "里程碑编号，如 M2"
           },
           "repo": {
@@ -406,6 +409,7 @@
         "properties": {
           "milestone": {
             "type": "string",
+            "pattern": "^M\\d+$",
             "description": "里程碑编号，如 M2"
           },
           "repo": {
@@ -428,6 +432,7 @@
         "properties": {
           "milestone": {
             "type": "string",
+            "pattern": "^M\\d+$",
             "description": "里程碑编号，如 M2"
           },
           "repo": {
@@ -450,6 +455,7 @@
         "properties": {
           "milestone": {
             "type": "string",
+            "pattern": "^M\\d+$",
             "description": "里程碑编号，如 M2"
           },
           "reason": {
@@ -658,6 +664,7 @@
         "properties": {
           "milestone": {
             "type": "string",
+            "pattern": "^M\\d+$",
             "description": "里程碑编号，如 M2"
           },
           "repo": {

@@ -42,6 +42,7 @@ import {
   gitInfo,
   gitlinkPaths,
   readTreeToIndex,
+  renamedFiles,
   resetPaths,
   stageAll,
   stagedFileHashes,
@@ -64,6 +65,7 @@ import {
   listOpsApprovals,
   type OpsApproval,
   opsApprovalState,
+  opsContentIntact,
   resolveOpsApproval,
   writeOpsApproval,
 } from './ops.js';
@@ -97,6 +99,8 @@ export interface RepoRef {
   id: string;
   abs: string;
 }
+
+const MS_ID_RE = /^M\d+$/;
 
 export class Workflow {
   root: string;
@@ -765,7 +769,14 @@ export class Workflow {
     });
   }
 
+  private assertMilestoneId(milestone: string): void {
+    if (!MS_ID_RE.test(milestone)) {
+      throw new Error(`非法里程碑编号: ${milestone}（应形如 M1）`);
+    }
+  }
+
   todoPath(repoId: string, milestone: string): string {
+    this.assertMilestoneId(milestone);
     return path.join(this.repoRef(repoId).abs, `TODO-${milestone}.md`);
   }
 
@@ -784,6 +795,7 @@ export class Workflow {
   }
 
   claim(repoId: string, milestone: string, role: Role): MilestoneState {
+    this.assertMilestoneId(milestone);
     return withLock(this.root, `todo-${repoId}-${milestone}`, () =>
       this.claimUnlocked(repoId, milestone, role),
     );
@@ -812,6 +824,7 @@ export class Workflow {
   }
 
   complete(repoId: string, milestone: string, role: Role): MilestoneState {
+    this.assertMilestoneId(milestone);
     return withLock(this.root, `todo-${repoId}-${milestone}`, () =>
       this.completeUnlocked(repoId, milestone, role),
     );
@@ -866,6 +879,7 @@ export class Workflow {
     role: Role,
     opts: { note?: string; force?: boolean } = {},
   ): MilestoneState {
+    this.assertMilestoneId(milestone);
     return withLock(this.root, `todo-${repoId}-${milestone}`, () =>
       this.acceptUnlocked(repoId, milestone, role, opts),
     );
@@ -941,6 +955,7 @@ export class Workflow {
   }
 
   reject(repoId: string, milestone: string, role: Role, reason: string): MilestoneState {
+    this.assertMilestoneId(milestone);
     return withLock(this.root, `todo-${repoId}-${milestone}`, () =>
       this.rejectUnlocked(repoId, milestone, role, reason),
     );
@@ -1269,6 +1284,18 @@ export class Workflow {
     }
   }
 
+  /** A partial selection that only names the new side would leave the old file. */
+  private assertRenameSelection(repoAbs: string, selected: string[]): void {
+    const missing = renamedFiles(repoAbs)
+      .filter((r) => selected.includes(r.to) && !selected.includes(r.from))
+      .map((r) => r.from);
+    if (missing.length) {
+      throw new Error(
+        `所选路径包含重命名；请同时传入旧路径: ${missing.join(', ')}；或省略 files 提交全部改动`,
+      );
+    }
+  }
+
   requestCommit(input: {
     repoId: string;
     message: string;
@@ -1291,6 +1318,7 @@ export class Workflow {
       if (changed.length === 0) throw new Error('伞仓没有可提交的改动');
       const selected = this.normalizeSelected(input.files);
       if (selected.length) {
+        this.assertRenameSelection(this.root, selected);
         const candidates = changed.filter((f) =>
           selected.some((p) => f === p || f.startsWith(p.replace(/\/+$/, '') + '/')),
         );
@@ -1311,17 +1339,20 @@ export class Workflow {
         const stagedTree = stagedTreeOid(this.root, env);
         if (!stagedTree) throw new Error('无法写入暂存快照（是否有未解决的冲突？）');
         const stat = diffStatStaged(this.root, env);
-        const a = createApproval(this.root, {
-          repo: ROOT_REPO_ID,
-          tree_hash: workingTreeHash(this.root),
-          staged_tree: stagedTree,
-          base_head: base,
-          file_hashes: stagedFileHashes(this.root, env),
-          message: input.message,
-          files,
-          requested_by: input.role,
+        const a = withLock(this.root, `approvals-${ROOT_REPO_ID}`, () => {
+          const created = createApproval(this.root, {
+            repo: ROOT_REPO_ID,
+            tree_hash: workingTreeHash(this.root),
+            staged_tree: stagedTree,
+            base_head: base,
+            file_hashes: stagedFileHashes(this.root, env),
+            message: input.message,
+            files,
+            requested_by: input.role,
+          });
+          supersedeApprovals(this.root, ROOT_REPO_ID, created.id);
+          return created;
         });
-        supersedeApprovals(this.root, ROOT_REPO_ID, a.id);
         logEvent(this.root, {
           role: input.role,
           tool: 'commit_request',
@@ -1349,6 +1380,7 @@ export class Workflow {
     const changed = allChangedFiles(ref.abs);
     if (changed.length === 0) throw new Error('没有可提交的改动');
     const selected = this.normalizeSelected(input.files);
+    if (selected.length) this.assertRenameSelection(ref.abs, selected);
     const milestone = this.milestoneForCommit(input.repoId, input.milestone);
     const base = gitInfo(ref.abs).head;
     const indexPath = this.makeTempIndex();
@@ -1368,18 +1400,21 @@ export class Workflow {
       const stagedTree = stagedTreeOid(ref.abs, env);
       if (!stagedTree) throw new Error('无法写入暂存快照（是否有未解决的冲突？）');
       const stat = diffStatStaged(ref.abs, env);
-      const a = createApproval(this.root, {
-        repo: input.repoId,
-        milestone: milestone?.id,
-        tree_hash: workingTreeHash(ref.abs),
-        staged_tree: stagedTree,
-        base_head: base,
-        file_hashes: stagedFileHashes(ref.abs, env),
-        message: input.message,
-        files,
-        requested_by: input.role,
+      const a = withLock(this.root, `approvals-${input.repoId}`, () => {
+        const created = createApproval(this.root, {
+          repo: input.repoId,
+          milestone: milestone?.id,
+          tree_hash: workingTreeHash(ref.abs),
+          staged_tree: stagedTree,
+          base_head: base,
+          file_hashes: stagedFileHashes(ref.abs, env),
+          message: input.message,
+          files,
+          requested_by: input.role,
+        });
+        supersedeApprovals(this.root, input.repoId, created.id);
+        return created;
       });
-      supersedeApprovals(this.root, input.repoId, a.id);
       logEvent(this.root, {
         role: input.role,
         tool: 'commit_request',
@@ -1684,55 +1719,87 @@ export class Workflow {
     return a;
   }
 
-  approveOps(id: string, by = 'user'): OpsApproval {
-    const a = resolveOpsApproval(this.root, id);
-    if (!a) throw new Error(`运维审批 ${id} 不存在`);
-    const state = opsApprovalState(a);
-    if (state === 'used') throw new Error(`运维审批 ${a.id} 已执行`);
-    if (state === 'canceled') throw new Error(`运维审批 ${a.id} 已取消`);
-    if (state === 'expired') throw new Error(`运维审批 ${a.id} 已过期；请重新 request`);
-    if (!a.approved_at) {
-      a.approved_at = isoNow();
-      a.approved_by = by;
-      writeOpsApproval(this.root, a);
-    }
+  approveOps(id: string, by = 'user', expectedHash?: string): OpsApproval {
+    const initial = resolveOpsApproval(this.root, id);
+    if (!initial) throw new Error(`运维审批 ${id} 不存在`);
+    const lock = acquireLock(this.root, `ops-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`运维审批 ${initial.id} 正在由另一个进程更新`);
     try {
-      this.msgs.ackByRef({ role: 'user' }, 'ops_approval_id', a.id);
-    } catch {
-      /* best-effort */
+      const a = resolveOpsApproval(this.root, initial.id);
+      if (!a) throw new Error(`运维审批 ${initial.id} 不存在`);
+      if (!opsContentIntact(a)) {
+        throw new Error(`运维审批 ${a.id} 的内容在请求后被修改；请取消后重新 request`);
+      }
+      if (expectedHash && a.content_hash && expectedHash !== a.content_hash) {
+        throw new Error(`运维审批 ${a.id} 的内容与页面显示不一致；请刷新后重新审阅`);
+      }
+      const state = opsApprovalState(a);
+      if (state === 'used') throw new Error(`运维审批 ${a.id} 已执行`);
+      if (state === 'canceled') throw new Error(`运维审批 ${a.id} 已取消`);
+      if (state === 'expired') throw new Error(`运维审批 ${a.id} 已过期；请重新 request`);
+      if (!a.approved_at) {
+        a.approved_at = isoNow();
+        a.approved_by = by;
+        writeOpsApproval(this.root, a);
+      }
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'ops_approval_id', a.id);
+      } catch {
+        /* best-effort */
+      }
+      logEvent(this.root, {
+        role: 'user',
+        tool: 'ops_approve',
+        repo: a.repo,
+        ok: true,
+        detail: { approval: a.id, target: a.target },
+      });
+      return a;
+    } finally {
+      lock.release();
     }
-    logEvent(this.root, {
-      role: 'user',
-      tool: 'ops_approve',
-      repo: a.repo,
-      ok: true,
-      detail: { approval: a.id, target: a.target },
-    });
-    return a;
   }
 
   cancelOps(id: string, by = 'user', reason?: string): OpsApproval {
-    const a = resolveOpsApproval(this.root, id);
-    if (!a) throw new Error(`运维审批 ${id} 不存在`);
-    if (a.used_at) throw new Error(`运维审批 ${a.id} 已执行，不能取消`);
-    if (!a.canceled_at) {
-      a.canceled_at = isoNow();
-      a.cancel_reason = reason;
-      writeOpsApproval(this.root, a);
-    }
+    const initial = resolveOpsApproval(this.root, id);
+    if (!initial) throw new Error(`运维审批 ${id} 不存在`);
+    const lock = acquireLock(this.root, `ops-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`运维审批 ${initial.id} 正在由另一个进程更新`);
     try {
-      this.msgs.ackByRef({ role: 'user' }, 'ops_approval_id', a.id);
-    } catch {
-      /* best-effort */
+      const a = resolveOpsApproval(this.root, initial.id);
+      if (!a) throw new Error(`运维审批 ${initial.id} 不存在`);
+      if (a.used_at) throw new Error(`运维审批 ${a.id} 已执行，不能取消`);
+      // started_at is written before the command runs. Refuse while the command
+      // may still be running; allow cleanup after the timeout plus a grace window
+      // so a crashed record does not become permanently stuck.
+      if (a.started_at && !a.canceled_at) {
+        const started = Date.parse(a.started_at);
+        const grace = (a.timeout_ms ?? 600_000) + 300_000;
+        if (!Number.isFinite(started) || Date.now() - started < grace) {
+          throw new Error(`运维审批 ${a.id} 已开始执行，不能取消`);
+        }
+      }
+      if (!a.canceled_at) {
+        a.canceled_at = isoNow();
+        a.cancel_reason = reason;
+        writeOpsApproval(this.root, a);
+      }
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'ops_approval_id', a.id);
+      } catch {
+        /* best-effort */
+      }
+      logEvent(this.root, {
+        role: by as Role,
+        tool: 'ops_cancel',
+        repo: a.repo,
+        ok: true,
+        detail: { approval: a.id, reason },
+      });
+      return a;
+    } finally {
+      lock.release();
     }
-    logEvent(this.root, {
-      role: by as Role,
-      tool: 'ops_cancel',
-      repo: a.repo,
-      ok: true,
-      detail: { approval: a.id, reason },
-    });
-    return a;
   }
 
   opsApprovals(): OpsApproval[] {
@@ -1766,6 +1833,9 @@ export class Workflow {
     }
     const a = resolveOpsApproval(this.root, input.id);
     if (!a) throw new Error(`运维审批 ${input.id} 不存在`);
+    if (!opsContentIntact(a)) {
+      throw new Error(`运维审批 ${a.id} 的内容在请求后被修改；拒绝执行`);
+    }
     if (input.repo && input.repo !== a.repo) {
       throw new Error(`运维审批属于 ${a.repo}，不是 ${input.repo}`);
     }
@@ -1824,7 +1894,14 @@ export class Workflow {
     a.exit_code = result.code;
     a.head = gi.shortHead;
     a.tree = tree;
-    writeOpsApproval(this.root, a);
+    // Re-read before the final write: a stale copy must not drop a cancel or
+    // another state change that happened while the command was running.
+    const final = resolveOpsApproval(this.root, a.id) ?? a;
+    final.used_at = a.used_at;
+    final.exit_code = a.exit_code;
+    final.head = a.head;
+    final.tree = a.tree;
+    writeOpsApproval(this.root, final);
     logEvent(this.root, {
       role: input.role,
       tool: 'ops_apply',
@@ -2022,13 +2099,15 @@ export class Workflow {
       }
     }
 
-    for (const a of this.approvals().filter((x) => !x.used_at)) {
+    for (const a of this.approvals().filter(
+      (x) => !x.used_at && !x.canceled_at && !x.superseded_at,
+    )) {
       push({
         level: a.approved_at ? 'WARN' : 'OK',
         code: 'approval',
         repo: a.repo,
         message: a.approved_at ? `审批 ${a.id} 已批准但未使用` : `审批 ${a.id} 等待用户批准`,
-        hint: `mpt-workflow approve ${a.id}`,
+        hint: a.approved_at ? undefined : `mpt-workflow approve ${a.id}`,
       });
     }
 
@@ -2190,6 +2269,16 @@ function runCommand(
     let stderr = '';
     let bytes = 0;
     let timedOut = false;
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const finish = (code: number, extra = '') => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (extra) stderr += extra;
+      resolve({ code, stdout, stderr });
+    };
 
     const collect = (chunk: Buffer, into: 'out' | 'err') => {
       if (bytes >= maxBytes) return;
@@ -2200,7 +2289,7 @@ function runCommand(
     child.stdout?.on('data', (chunk: Buffer) => collect(chunk, 'out'));
     child.stderr?.on('data', (chunk: Buffer) => collect(chunk, 'err'));
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       timedOut = true;
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL');
@@ -2208,21 +2297,22 @@ function runCommand(
       } catch {
         child.kill('SIGKILL');
       }
+      // A daemon that escaped the process group can keep the stdio pipes open
+      // forever. Stop waiting for them after a short grace period.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      const hard = setTimeout(() => finish(124, `\n[timeout after ${timeoutMs}ms]`), 1000);
+      hard.unref();
     }, timeoutMs);
 
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ code: 1, stdout, stderr: `${stderr}${err.message}` });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) stderr += `\n[timeout after ${timeoutMs}ms]`;
-      resolve({
-        code: timedOut ? 124 : typeof code === 'number' ? code : 1,
-        stdout,
-        stderr,
-      });
-    });
+    child.on('error', (err) => finish(1, `${stderr}${err.message}`));
+    child.on('close', (code) =>
+      finish(
+        timedOut ? 124 : typeof code === 'number' ? code : 1,
+        timedOut ? `\n[timeout after ${timeoutMs}ms]` : '',
+      ),
+    );
   });
 }
 

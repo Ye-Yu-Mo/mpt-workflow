@@ -3,7 +3,7 @@ import path from 'node:path';
 import { checkAcl } from './acl.js';
 import { findRoot, ROOT_REPO_ID } from './config.js';
 import { parseTodo } from './docs.js';
-import { gitInfo, stagedFiles } from './git.js';
+import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
 import { QUESTION_STATUS_HELP } from './questions.js';
 import { type RoleLease, readRoleLease, sessionLabel } from './session.js';
@@ -109,6 +109,14 @@ function runPretoolInner(): number {
   const tool = input.tool_name || '';
   const ti = input.tool_input || {};
 
+  if (['Edit', 'Write', 'NotebookEdit', 'MultiEdit', 'Bash'].includes(tool)) {
+    const blocked = blockingQuestionError(wf, lease);
+    if (blocked) {
+      process.stderr.write(blocked);
+      return 2;
+    }
+  }
+
   if (tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit' || tool === 'MultiEdit') {
     const file = String(ti.file_path || ti.notebook_path || '');
     if (!file) return 0;
@@ -183,6 +191,25 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
   return null;
 }
 
+/** Open blocking questions stop the implementer, for every mutating tool. */
+function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
+  if (lease.role !== 'todo') return null;
+  const blocking = wf
+    .allQuestions()
+    .filter(
+      (q) =>
+        q.blocking &&
+        q.status === 'open' &&
+        String(q.to).toLowerCase() === 'plan' &&
+        (!q.repo || q.repo === lease.repo),
+    );
+  if (!blocking.length) return null;
+  return (
+    `[workflow] 有阻塞问题未回答，先停下: ${blocking.map((q) => q.id).join(', ')}\n` +
+    '在 docs/agent-questions.md 等待回答；或让用户用 mpt-workflow status 查看。\n'
+  );
+}
+
 function guardBash(
   wf: Workflow,
   cmd: string,
@@ -190,37 +217,33 @@ function guardBash(
   cwd: string,
   repos: { id: string; abs: string }[],
 ): string | null {
-  const mutation = gitMutation(cmd);
+  let mutation = gitMutation(cmd);
+  if (!mutation) {
+    // `bash -c 'git commit ...'` hides the real command behind a shell wrapper.
+    const shell = /\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(['"])([\s\S]*?)\1/.exec(cmd);
+    if (shell) mutation = gitMutation(shell[2]);
+  }
+  if (!mutation) {
+    // `git -c alias.c=commit c` hides commit/push behind an alias.
+    const alias = /\bgit\b[\s\S]*(?:^|\s)-c\s+alias\.[A-Za-z0-9_-]+\s*=\s*(commit|push)\b/.exec(
+      cmd,
+    );
+    if (alias) mutation = alias[1] as 'commit' | 'push';
+  }
   if (mutation && lease.role !== 'user') {
     return mutation === 'push'
       ? '[workflow] push 必须由用户手动执行；agent 只做本地 commit。\n'
       : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需要用户批准）。\n';
   }
-  if (
-    lease.role !== 'user' &&
-    /\b(?:mpt-workflow|mpt|workflow-mcp)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+  const cliOp =
+    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
       cmd,
-    )
-  ) {
+    ) ||
+    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+      cmd,
+    );
+  if (lease.role !== 'user' && cliOp) {
     return '[workflow] approve/commit/ops-* 是用户操作；agent 不能自己批准、提交或执行运维操作。\n';
-  }
-
-  // Outstanding blocking questions stop implementation.
-  const blocking = wf
-    .allQuestions()
-    .filter(
-      (q) =>
-        q.blocking &&
-        q.status === 'open' &&
-        (lease.role === 'todo'
-          ? String(q.to).toLowerCase() === 'plan'
-          : String(q.to).toLowerCase() === 'main'),
-    );
-  if (blocking.length && lease.role === 'todo') {
-    return (
-      `[workflow] 有阻塞问题未回答，先停下: ${blocking.map((q) => q.id).join(', ')}\n` +
-      `在 docs/agent-questions.md 等待回答；或让用户用 mpt-workflow status 查看。\n`
-    );
   }
 
   // Best-effort redirect target check.
@@ -365,8 +388,23 @@ export function runPreCommit(): number {
         process.stderr.write(`[workflow] 审批 ${approval.id} 未批准或已使用\n`);
         return 1;
       }
+      if (approval.canceled_at || approval.superseded_at) {
+        process.stderr.write(`[workflow] 审批 ${approval.id} 已取消或被新的请求取代\n`);
+        return 1;
+      }
       if (approval.base_head && gitInfo(repoAbs).head !== approval.base_head) {
         process.stderr.write(`[workflow] 审批 ${approval.id} 的基线分支已前进；拒绝提交\n`);
+        return 1;
+      }
+      // The approval binds an exact index tree, not just file names. An
+      // out-of-band `git commit` with edited staged content must not pass.
+      const actualTree = stagedTreeOid(repoAbs);
+      if (!actualTree || actualTree !== approval.staged_tree) {
+        process.stderr.write(
+          `[workflow] 审批 ${approval.id} 的暂存快照已变化：` +
+            `批准 ${approval.staged_tree.slice(0, 8)}，当前 ${actualTree.slice(0, 8) || '(冲突)'}\n` +
+            '请重新 commit_request 并批准。\n',
+        );
         return 1;
       }
       const actual = stagedFiles(repoAbs).sort();

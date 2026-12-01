@@ -350,7 +350,11 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         }
         if (req.method === 'POST' && p === '/api/ops/approve') {
           const body = await readBody(req);
-          const a = wf.approveOps(String(body.id));
+          const a = wf.approveOps(
+            String(body.id),
+            'user',
+            body.hash ? String(body.hash) : undefined,
+          );
           return json(res, a);
         }
         if (req.method === 'POST' && p === '/api/ops/cancel') {

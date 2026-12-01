@@ -17,5 +17,6 @@
 ## 边界
 
 - 运维 agent 只操作本项目声明的目标环境；不临时改生产参数。
-- 每次部署/回滚前必须由用户批准（blocking question）。
+- 每次部署/回滚前必须通过 `ops_request` 获得用户批准（旧版本才回退到
+  blocking question）。
 - 凭证不进入仓库（见 `ops/.gitignore` 与 `docs/decisions.md`）。

@@ -50,7 +50,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
 | `ops_request` | `todo`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
 | `ops_apply` | `todo`, `main`, `user` | `approval`, `repo` |
-| `ops_approvals` | all | — |
+| `ops_approvals` | `todo`, `main`, `user` | — |
 | `phase_activate` | `main`, `user` | `repo`, `phase`, `accept_previous` |
 
 New optional inputs may be added in a minor release. New tools may be added.

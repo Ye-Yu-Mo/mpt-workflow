@@ -17,7 +17,7 @@
 | [field-notes.md](field-notes.md) | Field notes from a real 4-repo rollout: habits, anti-patterns, case notes |
 | [real-usage.md](real-usage.md) | Command-level walkthrough of a real 4-repo, 3-role program, milestone by milestone |
 | [ops.md](ops.md) | Running packaging/deploy/checks as a dedicated `ops` repo under `main` |
-| [../examples/README.md](../examples/README.md) | Runnable minimal, multi-repo and Rust workspaces |
+| [../examples/README.md](../examples/README.md) | Runnable minimal, multi-repo, Rust and ops workspaces |
 
 The user-facing documentation lives in the repository root:
 [README.md](../README.md), [CONTRIBUTING.md](../CONTRIBUTING.md),

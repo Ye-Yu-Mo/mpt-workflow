@@ -142,7 +142,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     .string()
     .optional()
     .describe('仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档');
-  const msParam = z.string().describe('里程碑编号，如 M2');
+  const msParam = z
+    .string()
+    .regex(/^M\d+$/, '里程碑编号必须形如 M1')
+    .describe('里程碑编号，如 M2');
 
   const tools: ToolSpec[] = [
     {
@@ -951,7 +954,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'ops_approvals',
-      description: '列出运维审批及其状态（pending/approved/expired/used/canceled）。',
+      description:
+        '列出运维审批及其状态（pending/approved/running/expired/used/canceled）；running 表示已启动但结果尚未写回。',
       roles: ['todo', 'main', 'user'],
       schema: {},
       handler: (_args, ctx) => {
@@ -959,7 +963,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         if (!list.length) return '没有运维审批。';
         return list
           .map((a) => {
-            const state = opsApprovalState(a);
+            const inFlight = !!a.started_at && !a.used_at && !a.canceled_at;
+            const state = inFlight ? 'running' : opsApprovalState(a);
             const what = a.summary || a.command.split('\n')[0].slice(0, 120);
             return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${what}`;
           })

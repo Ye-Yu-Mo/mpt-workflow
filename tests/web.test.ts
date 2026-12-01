@@ -91,6 +91,17 @@ test('dashboard renders from a live API', async () => {
   const expiredRecord = JSON.parse(fs.readFileSync(expiredFile, 'utf8'));
   expiredRecord.expires_at = new Date(0).toISOString();
   fs.writeFileSync(expiredFile, JSON.stringify(expiredRecord, null, 2));
+  const running = wf.requestOps({
+    repoId: 'repo-a',
+    target: 'staging',
+    command: 'ssh host "echo in-flight-command"',
+    reason: 'show an interrupted execution',
+    role: 'todo',
+  });
+  const runningFile = path.join(opsApprovalsDir(root), `${running.id}.json`);
+  const runningRecord = JSON.parse(fs.readFileSync(runningFile, 'utf8'));
+  runningRecord.started_at = new Date().toISOString();
+  fs.writeFileSync(runningFile, JSON.stringify(runningRecord, null, 2));
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -192,6 +203,17 @@ test('dashboard renders from a live API', async () => {
     assert.match(opsText, /缺少 summary/);
     assert.match(opsText, /过期于/);
     assert.match(opsText, /超时上限 1\.5 分钟/);
+    assert.match(opsText, /执行中或已中断/);
+    assert.match(opsText, /in-flight-command/);
+    const runningRow = Array.from(doc.querySelectorAll('#ops-approvals .row-item')).find((n) =>
+      (n.textContent || '').includes('in-flight-command'),
+    );
+    assert.ok(runningRow, 'in-flight approval rendered');
+    assert.equal(
+      runningRow.querySelector('[data-ops-approve]'),
+      null,
+      'in-flight approval cannot be approved again',
+    );
     const expiredRow = Array.from(doc.querySelectorAll('#ops-approvals .row-item')).find((n) =>
       (n.textContent || '').includes('expired-command'),
     );

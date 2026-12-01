@@ -14,6 +14,8 @@ export interface OpsApproval {
   reason: string;
   /** Plain-language description of what the command does / its impact. */
   summary?: string;
+  /** SHA-256 of the approved fields, to detect edits between review and apply. */
+  content_hash?: string;
   artifact?: string;
   rollback?: string;
   timeout_ms?: number;
@@ -37,6 +39,40 @@ export type OpsApprovalState = 'pending' | 'approved' | 'used' | 'canceled' | 'e
 const OPS_ID_RE = /^op-[A-Za-z0-9-]+$/;
 const TTL_MS = 60 * 60 * 1000;
 
+type OpsContentFields = Pick<
+  OpsApproval,
+  | 'repo'
+  | 'target'
+  | 'command'
+  | 'reason'
+  | 'summary'
+  | 'artifact'
+  | 'rollback'
+  | 'timeout_ms'
+  | 'requested_by'
+>;
+
+/** Stable fingerprint of the fields a user reviews before approving. */
+export function opsContentHash(input: OpsContentFields): string {
+  const canonical = {
+    repo: input.repo,
+    target: input.target,
+    command: input.command,
+    reason: input.reason,
+    summary: input.summary ?? null,
+    artifact: input.artifact ?? null,
+    rollback: input.rollback ?? null,
+    timeout_ms: input.timeout_ms ?? null,
+    requested_by: input.requested_by,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+/** Legacy records without a hash are left readable; new ones are checked. */
+export function opsContentIntact(a: OpsApproval): boolean {
+  return !a.content_hash || a.content_hash === opsContentHash(a);
+}
+
 export function opsApprovalsDir(root: string): string {
   return path.join(runtimeDir(root), 'ops-approvals');
 }
@@ -53,6 +89,7 @@ export function createOpsApproval(
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + TTL_MS).toISOString(),
   };
+  rec.content_hash = opsContentHash(rec);
   const p = path.join(opsApprovalsDir(root), `${id}.json`);
   ensureDir(path.dirname(p));
   writeAtomic(p, `${JSON.stringify(rec, null, 2)}\n`);

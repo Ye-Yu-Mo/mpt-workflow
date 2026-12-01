@@ -7,13 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-01
+
 ### Fixed
 
+- Security: milestone ids are validated and lock names can no longer escape the
+  locks directory, closing a path-traversal delete through `milestone_*` and
+  `evidence_run`.
+- Security: ACL deny rules are matched case-insensitively, so `.Claude/`,
+  `.Git/` and `plan.md` cannot bypass the enforcement plane on macOS/Windows;
+  agent roles can no longer hand-write `docs/evidence/**`.
+- Security: the approval-aware pre-commit now compares the exact staged tree
+  oid, not only file names; an out-of-band `git commit` with replaced content
+  is rejected, as are canceled or superseded approvals.
+- Security: open blocking questions now stop Edit/Write/Bash, not only Bash,
+  and only for the repo that owns the question.
+- Partial commits refuse a rename when only the new path is selected, instead
+  of committing the new file while silently keeping the old one.
+- Concurrent `commit_request` calls for the same repo are serialized, so two
+  approvals cannot supersede each other.
+- `doctor` no longer reports canceled or superseded approvals as awaiting the
+  user.
+- Ops approvals store a content hash, the dashboard approves the hash it
+  displayed, and `ops_apply` refuses a record edited after review. Canceling an
+  approval that has already started is refused, and in-flight/interrupted
+  executions stay visible instead of disappearing.
 - The dashboard ops card shows the execution timeout, wraps long
   target/repo lines, and lets expired approvals be cleared instead of leaving a
   dead card.
+- Dashboard fixes: long unbroken text no longer widens the page on mobile,
+  auto-refresh pauses while an approval file list is open, copy/activate focus
+  is restored, failed panels show an explicit error instead of an empty card,
+  the diff modal traps Tab, and the light-theme warning text meets contrast.
 - `mpt-workflow ops-list` prints the complete command, reason, artifact,
-  rollback and timeout instead of truncating the command to one line.
+  rollback and timeout instead of truncating the command to one line, and
+  escapes terminal control characters.
+- `runCommand` stops waiting for stdio held open by a daemonized child after
+  its timeout, so `ops_apply` cannot hang forever.
+- The Bash guard also catches shell-wrapped `git commit`/`push`, git aliases,
+  versioned `npx`, and `node .../cli.js` approval/ops calls.
 - `docs/ops.md` no longer describes one-shot ops action approvals as future
   work.
 
@@ -558,7 +590,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.4.2...v1.5.0
