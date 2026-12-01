@@ -10,6 +10,8 @@ import { Workflow } from '../src/core/workflow.js';
 import { buildTools, invokeTool } from '../src/mcp/server.js';
 import { startWebServer } from '../src/web/server.js';
 
+const CLI = path.resolve(process.cwd(), 'dist/cli.js');
+
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
 }
@@ -118,6 +120,20 @@ test('only todo/main can request; plan cannot', () => {
       }),
     /只有 ops agent/,
   );
+});
+
+test('ops-list prints the full command and review fields', { skip: !fs.existsSync(CLI) }, () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo first line\nssh host "echo second-line-check"');
+  const out = execFileSync(process.execPath, [CLI, 'ops-list', '--root', root], {
+    encoding: 'utf8',
+  });
+  assert.match(out, new RegExp(a.id));
+  assert.match(out, /echo first line\n\s+ssh host "echo second-line-check"/);
+  assert.match(out, /为什么: verify the ops approval flow/);
+  assert.match(out, /artifact: sha256:abc123/);
+  assert.match(out, /回滚: echo rollback/);
+  assert.match(out, /超时: 10 分钟/);
 });
 
 test('MCP ops_request/ops_apply and the dashboard approval API', async () => {
