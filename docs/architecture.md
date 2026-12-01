@@ -178,12 +178,15 @@ audit), and the dashboard counts only actionable, non-stale approvals.
 
 The umbrella root is committed through the same flow with the sentinel id
 `root`. It is not a configured repo (no PLAN/TODO/milestone, not eligible as
-`active_repo`), and only `main`/`user` may request or execute it. Its scope is a
-strict allowlist — `CLAUDE.md`, `docs/**`, `milestone/**`,
-`.workflow/program.yaml`, `.workflow/.gitignore` — checked before staging and
-again before committing; nested repositories (gitlinks in `git diff --raw`),
-component contents, runtime state, `.mcp.json` and `.claude/**` are refused. The
-approval still binds the working-tree and staged hashes.
+`active_repo`), and only `main`/`user` may request or execute it. Its scope is an
+allowlist — by default `CLAUDE.md`, `docs/**`, `milestone/**`,
+`.workflow/program.yaml`, `.workflow/.gitignore`. `main`/`user` can extend or
+replace it with `commit_whitelist` (stored as `root_commit_allow` in
+`program.yaml`); the list is checked before staging and again before committing.
+Nested repositories (gitlinks in `git diff --raw`), component contents, runtime
+state, `.mcp.json`, `.claude/**` and `.git/**` stay refused even if a whitelist
+entry would match them. The approval still binds the working-tree and staged
+hashes.
 
 ## 7. Messages
 

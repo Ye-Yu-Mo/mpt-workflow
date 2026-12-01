@@ -68,6 +68,9 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
     })),
     active_repo: cfg.active_repo ?? null,
     contracts: cfg.contracts || [],
+    root_commit_allow: Array.isArray(cfg.root_commit_allow)
+      ? cfg.root_commit_allow.map((g) => String(g).trim()).filter(Boolean)
+      : undefined,
   };
 }
 
@@ -87,6 +90,7 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
     repos: cfg.repos,
     phases: cfg.phases,
     contracts: cfg.contracts,
+    ...(cfg.root_commit_allow !== undefined ? { root_commit_allow: cfg.root_commit_allow } : {}),
   };
 
   // Update only the keys that changed, so hand-written comments and unknown

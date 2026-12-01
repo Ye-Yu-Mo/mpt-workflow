@@ -873,6 +873,47 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
     },
     {
+      name: 'commit_whitelist',
+      description:
+        '查看或编辑伞仓(root)提交白名单；仅 main/user 可编辑。受保护路径（.git/.claude/.mcp.json/runtime）始终拒绝。',
+      roles: ['main', 'user'],
+      schema: {
+        action: z
+          .enum(['list', 'add', 'remove', 'set'])
+          .optional()
+          .describe('list（默认）查看；add/remove/set 编辑'),
+        paths: z
+          .array(z.string())
+          .optional()
+          .describe('要添加/删除/替换的仓库相对 glob，例如 docs/**、release/**'),
+      },
+      handler: (args, ctx) => {
+        const action = String(args.action || 'list');
+        const current = ctx.wf.rootCommitAllow();
+        const paths = args.paths as string[] | undefined;
+        if (action === 'list') {
+          return [
+            '伞仓提交白名单（main/user 可编辑）:',
+            ...(current.length ? current.map((p) => `- ${p}`) : ['- （空，伞仓将无法提交）']),
+            '受保护路径始终拒绝: .git/**、.claude/**、.mcp.json、.workflow/runtime/**',
+          ].join('\n');
+        }
+        if (!Array.isArray(paths)) return err('编辑白名单需要 paths 数组');
+        if (action !== 'set' && !paths.length) return err(`${action} 需要至少一个路径`);
+        const next =
+          action === 'add'
+            ? [...new Set([...current, ...paths])]
+            : action === 'remove'
+              ? current.filter((p) => !paths.includes(p))
+              : paths;
+        ctx.wf.setRootCommitAllow(next, ctx.role);
+        return [
+          `伞仓提交白名单已更新（${action}）:`,
+          ...(next.length ? next.map((p) => `- ${p}`) : ['- （空）']),
+        ].join('\n');
+      },
+    },
+    {
       name: 'ops_request',
       description:
         '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。返回 op id；用户批准后用 ops_apply 执行。',

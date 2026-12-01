@@ -48,6 +48,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
 | `commit_request` | all (`root`: `main`/`user`) | `message`, `repo`, `milestone`, `files` |
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
+| `commit_whitelist` | `main`, `user` | `action`, `paths` |
 | `ops_request` | `todo`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
 | `ops_apply` | `todo`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `main`, `user` | — |
@@ -83,6 +84,8 @@ contracts?:                # optional
     ref: string
     pinned_sha?: string|null
     repos?: string[]
+root_commit_allow?:        # optional; absent = built-in umbrella whitelist
+  - string                  # repo-relative glob, e.g. docs/**
 ```
 
 - `root` is runtime state, not configuration; it is not written back.

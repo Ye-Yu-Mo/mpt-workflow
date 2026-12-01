@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `commit_whitelist` (main/user) lists or edits the umbrella root commit
+  allowlist; it is stored as `root_commit_allow` in `.workflow/program.yaml`.
+  Protected paths (`.git/**`, `.claude/**`, `.mcp.json`,
+  `.workflow/runtime/**`) stay refused even if added.
+
 ## [1.6.1] - 2026-12-01
 
 ### Fixed

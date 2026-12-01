@@ -64,6 +64,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     inputs: ['message', 'repo', 'milestone', 'files'],
   },
   commit: { roles: 'main,plan,todo,user', inputs: ['approval', 'repo', 'dry_run'] },
+  commit_whitelist: { roles: 'main,user', inputs: ['action', 'paths'] },
   ops_request: {
     roles: 'todo,main',
     inputs: [

@@ -284,6 +284,11 @@ A root commit may contain **only** these paths:
 | `.workflow/program.yaml` | program config (tracked) |
 | `.workflow/.gitignore` | keeps `runtime/` untracked |
 
+This is the default list. `main`/`user` can view or edit it with
+`commit_whitelist(action="add"|"remove"|"set", paths=[...])`, or by setting
+`root_commit_allow` in `.workflow/program.yaml`. Protected paths (`.git/**`,
+`.claude/**`, `.mcp.json`, `.workflow/runtime/**`) stay refused even if added.
+
 Anything else is refused before staging: component-repo contents, nested
 repositories/gitlinks, `.workflow/runtime/**`, `.mcp.json`, `.claude/**`, `.git/**`
 and ad-hoc files. The approval is bound to the working tree and staged hashes
@@ -445,6 +450,7 @@ state threshold.
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
+| `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `ops_request` | todo, main | request user approval for a deploy/restart/rollback |
 | `ops_apply` | todo, main, user | execute an approved, unexpired ops action once |
 | `ops_approvals` | todo, main, user | list pending/approved/expired ops approvals |
@@ -494,7 +500,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (28 tools)
+src/mcp/      MCP server (29 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)
