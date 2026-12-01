@@ -58,6 +58,11 @@ export interface ProgramConfig {
   phases: PhaseConfig[];
   active_repo: string | null;
   contracts: ContractConfig[];
+  /**
+   * Globs allowed in umbrella (`root`) commits. Editable by main/user through
+   * `commit_whitelist` or `program.yaml`; absent means the built-in defaults.
+   */
+  root_commit_allow?: string[];
 }
 
 export interface OptionItem {

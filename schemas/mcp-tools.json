@@ -253,6 +253,34 @@
         ]
       }
     },
+    "commit_whitelist": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "list（默认）查看；add/remove/set 编辑",
+            "type": "string",
+            "enum": [
+              "list",
+              "add",
+              "remove",
+              "set"
+            ]
+          },
+          "paths": {
+            "description": "要添加/删除/替换的仓库相对 glob，例如 docs/**、release/**",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "doctor": {
       "roles": [
         "main",

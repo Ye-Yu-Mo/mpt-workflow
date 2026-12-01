@@ -243,6 +243,11 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 | `.workflow/program.yaml` | 程序配置（受版本管理） |
 | `.workflow/.gitignore` | 让 `runtime/` 不进 git |
 
+这是默认列表。`main`/`user` 可以用
+`commit_whitelist(action="add"|"remove"|"set", paths=[...])` 查看/编辑，或直接修改
+`.workflow/program.yaml` 的 `root_commit_allow`。受保护路径（`.git/**`、
+`.claude/**`、`.mcp.json`、`.workflow/runtime/**`）即使加入也会被拒绝。
+
 其他路径会在暂存前被拒绝：子仓内容、嵌套仓库/gitlink、`.workflow/runtime/**`、
 `.mcp.json`、`.claude/**`、`.git/**` 以及临时文件。审批同样绑定工作区 hash 和
 暂存区 hash，批准后再改动会失效。伞仓提交只在本地完成，`git push` 始终由用户执行。
@@ -294,6 +299,7 @@ ops_apply(approval="op-...", repo="ops")
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
+| `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `ops_request` | todo/main | 请求用户批准部署/重启/回滚 |
 | `ops_apply` | todo/main/user | 执行已批准、未过期的一次性运维操作 |
 | `ops_approvals` | todo/main/user | 列出运维审批状态 |
@@ -366,7 +372,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 |---|---|---|
 | 三个角色三个 server，靠工具列表过滤 | 一个 server + `bootstrap` 握手 | 项目 `.mcp.json` 对所有会话生效，三个 server 会全部暴露；stdio 每会话一个进程，握手等价且更简单 |
 | 角色 ACL 由 MCP 写工具校验 | 同一 ACL 引擎同时用于 MCP 和 **PreToolUse hook** | agent 改文件用 Edit/Write，不经过 MCP；hook 才是真正的拦截层 |
-| 40+ 工具 | 28 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
+| 40+ 工具 | 29 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
 | 前端放 v0.3 | 与 MCP 同期 | 问题转发（P2/P11）是最高频痛点，只有 UI 能根治 |
 | `.workflow/repo.yaml` 放每个子仓 | 全部状态放伞仓 `.workflow/` | 少 4 份要同步的状态，且不污染子仓 diff |
 | 手写 evidence | `evidence_run` 由 server 执行并绑定 tree oid | 手写证据无法验证 |
@@ -397,7 +403,7 @@ npm run build
 
 ```
 src/core/       解析、状态机、ACL、git、证据、审批、消息
-src/mcp/        MCP server（28 个工具）
+src/mcp/        MCP server（29 个工具）
 src/web/        HTTP API + 单页看板
 src/cli.ts      init/status/doctor/web/mcp/hook
 tests/          node:test

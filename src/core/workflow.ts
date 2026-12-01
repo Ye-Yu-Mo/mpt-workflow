@@ -533,10 +533,24 @@ export class Workflow {
     };
   }
 
+  /** Effective umbrella commit whitelist (config overrides the built-in default). */
+  rootCommitAllow(): string[] {
+    return this.cfg.root_commit_allow ?? ROOT_COMMIT_ALLOW;
+  }
+
+  /** main/user only; the tool layer enforces the role before calling this. */
+  setRootCommitAllow(paths: string[], role: Role = 'main'): string[] {
+    const next = validateRootCommitAllow(paths);
+    this.cfg.root_commit_allow = next;
+    this.save();
+    logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
+    return next;
+  }
+
   /** Allowlisted umbrella files with uncommitted changes (empty without a git root). */
   rootPendingFiles(): string[] {
     if (!gitInfo(this.root).available) return [];
-    return allChangedFiles(this.root).filter((f) => isRootCommitAllowed(f));
+    return allChangedFiles(this.root).filter((f) => isRootCommitAllowed(f, this.rootCommitAllow()));
   }
 
   nextActions(repos: RepoState[], blocking: Question[], questions: Question[]): NextAction[] {
@@ -1260,11 +1274,11 @@ export class Workflow {
     const gi = gitInfo(this.root);
     if (!gi.available) throw new Error(`伞仓不是 git 仓库: ${this.root}`);
     if (files.length === 0) throw new Error('伞仓没有可提交的改动');
-    const bad = files.filter((f) => !isRootCommitAllowed(f));
+    const allow = this.rootCommitAllow();
+    const bad = files.filter((f) => !isRootCommitAllowed(f, allow));
     if (bad.length) {
       throw new Error(
-        '伞仓提交包含不允许的路径（只允许 CLAUDE.md、docs/**、milestone/**、\n' +
-          '.workflow/program.yaml、.workflow/.gitignore）:\n' +
+        `伞仓提交包含不允许的路径（当前白名单：${allow.join(', ') || '空'}）:\n` +
           bad.map((f) => `- ${f}`).join('\n'),
       );
     }
@@ -2174,8 +2188,30 @@ export const ROOT_COMMIT_ALLOW = [
   '.workflow/.gitignore',
 ];
 
-export function isRootCommitAllowed(file: string): boolean {
-  return ROOT_COMMIT_ALLOW.some((g) => matchGlob(file, g));
+/** Paths that stay refused even if the editable whitelist includes them. */
+export const ROOT_COMMIT_DENY = ['.git/**', '.claude/**', '.mcp.json', '.workflow/runtime/**'];
+
+export function isRootCommitAllowed(file: string, allow: string[] = ROOT_COMMIT_ALLOW): boolean {
+  if (ROOT_COMMIT_DENY.some((g) => matchGlob(file, g))) return false;
+  return allow.some((g) => matchGlob(file, g));
+}
+
+/** Validate user-edited whitelist globs. Protected paths stay refused. */
+export function validateRootCommitAllow(paths: string[]): string[] {
+  const out = [...new Set(paths.map((p) => String(p).trim()).filter(Boolean))];
+  const protectedPrefixes = ['.git/', '.claude/', '.workflow/runtime/'];
+  for (const g of out) {
+    if (g.startsWith('/') || g.includes('\\') || g.split('/').includes('..')) {
+      throw new Error(`白名单路径必须是仓库相对 glob，不能包含 .. 或反斜杠: ${g}`);
+    }
+    if (
+      g === '.mcp.json' ||
+      protectedPrefixes.some((prefix) => g === prefix.slice(0, -1) || g.startsWith(prefix))
+    ) {
+      throw new Error(`白名单不能包含受保护路径: ${g}`);
+    }
+  }
+  return out;
 }
 
 /**

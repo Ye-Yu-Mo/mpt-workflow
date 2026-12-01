@@ -96,6 +96,44 @@ test('main can commit umbrella docs through the approval flow', () => {
   assert.ok(!wf.programStatus().next.some((n) => n.action === '提交伞仓文档'));
 });
 
+test('main can edit the root commit whitelist', () => {
+  const { root, wf } = fixture();
+  fs.mkdirSync(path.join(root, 'release'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'release/notes.md'), 'notes\n');
+  assert.throws(
+    () => wf.requestCommit({ repoId: 'root', message: 'docs: release', role: 'main' }),
+    /白名单/,
+  );
+  assert.throws(() => wf.setRootCommitAllow(['.claude/**'], 'main'), /受保护/);
+  assert.throws(() => wf.setRootCommitAllow(['../escape/**'], 'main'), /相对/);
+  wf.setRootCommitAllow([...wf.rootCommitAllow(), 'release/**'], 'main');
+  assert.deepEqual(new Workflow(root).rootCommitAllow().at(-1), 'release/**');
+  const req = wf.requestCommit({ repoId: 'root', message: 'docs: release', role: 'main' });
+  assert.ok(req.files.includes('release/notes.md'));
+  assert.ok(req.files.includes('.workflow/program.yaml'));
+});
+
+test('commit_whitelist is main/user only and edits config', async () => {
+  const { root, wf } = fixture();
+  const tools = buildTools({ root });
+  const mainCtx = { wf, role: 'main' as const, repo: null, declared: true };
+  const added = await invokeTool(
+    tools,
+    'commit_whitelist',
+    { action: 'add', paths: ['release/**'] },
+    mainCtx,
+  );
+  const text = typeof added === 'string' ? added : added.content.map((c) => c.text).join('\n');
+  assert.match(text, /release\/\*\*/);
+  assert.ok(wf.rootCommitAllow().includes('release/**'));
+
+  const todoCtx = { wf, role: 'todo' as const, repo: 'repo-a', declared: true };
+  const denied = await invokeTool(tools, 'commit_whitelist', { action: 'list' }, todoCtx);
+  const deniedText =
+    typeof denied === 'string' ? denied : denied.content.map((c) => c.text).join('\n');
+  assert.match(deniedText, /不能调用 commit_whitelist/);
+});
+
 test('plan and todo cannot request or execute a root commit', () => {
   const { root, wf } = fixture();
   fs.writeFileSync(path.join(root, 'docs/a.md'), 'a2\n');
