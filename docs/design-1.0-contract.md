@@ -48,7 +48,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
 | `commit_request` | all (`root`: `main`/`user`) | `message`, `repo`, `milestone`, `files` |
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
-| `ops_request` | `todo`, `main` | `target`, `command`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
+| `ops_request` | `todo`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
 | `ops_apply` | `todo`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | all | — |
 | `phase_activate` | `main`, `user` | `repo`, `phase`, `accept_previous` |

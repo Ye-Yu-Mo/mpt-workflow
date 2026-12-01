@@ -902,7 +902,7 @@ export class Workflow {
     const currentHash = workingTreeHash(ref.abs);
     let note = opts.note || '';
     if (latest?.tree && latest.tree !== workingTreeOid(ref.abs)) {
-      note += '\n⚠️ 最新证据之后工作区又发生了变化，建议重新跑 evidence_run。';
+      note += '\n注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。';
     }
 
     let text = readTextRequired(abs);
@@ -1629,6 +1629,7 @@ export class Workflow {
     command: string;
     reason: string;
     role: Role;
+    summary?: string;
     artifact?: string;
     rollback?: string;
     timeoutMs?: number;
@@ -1649,6 +1650,7 @@ export class Workflow {
       target,
       command,
       reason,
+      summary: input.summary?.trim() || undefined,
       artifact: input.artifact?.trim() || undefined,
       rollback: input.rollback?.trim() || undefined,
       timeout_ms: Math.min(Math.max(input.timeoutMs ?? 600_000, 1_000), 3_600_000),
@@ -1668,6 +1670,7 @@ export class Workflow {
       kind: 'approval_request',
       subject: `ops: ${target} — ${command.split('\n')[0].slice(0, 100)}`,
       body: [
+        a.summary ? `做什么: ${a.summary}` : '',
         command,
         a.artifact ? `artifact: ${a.artifact}` : '',
         a.rollback ? `rollback: ${a.rollback}` : '',

@@ -68,6 +68,16 @@ test('dashboard renders from a live API', async () => {
     body: 'docs: done',
     refs: { repo: 'repo-a', approval_id: approvalId },
   });
+  wf.requestOps({
+    repoId: 'repo-a',
+    target: 'staging',
+    command: 'ssh host "echo full-command-check"',
+    summary: 'restart the demo service with the staged artifact',
+    reason: 'qa the ops approval card',
+    role: 'todo',
+    artifact: 'demo.tar.gz sha256:abc',
+    rollback: 'stop && start old',
+  });
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -156,6 +166,15 @@ test('dashboard renders from a live API', async () => {
       'a post-commit event is not an approval',
     );
     assert.doesNotMatch(commitRow.textContent || '', /approval_id=/);
+
+    const opsCard = doc.querySelector('#ops-card');
+    assert.ok(opsCard, 'ops card rendered');
+    assert.equal(opsCard.closest('.grid'), null, 'ops card is full-width');
+    const opsText = doc.querySelector('#ops-approvals')?.textContent || '';
+    assert.match(opsText, /restart the demo service with the staged artifact/);
+    assert.match(opsText, /full-command-check/);
+    assert.match(opsText, /批准运维操作/);
+    assert.match(opsText, /有效至/);
 
     // clicking a milestone opens the detail panel
     const ms = doc.querySelectorAll('#repos .ms');

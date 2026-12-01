@@ -7,13 +7,13 @@
 
 | 需求 | 实现 | 备注 |
 |---|---|---|
-| `send_message` | ✅ | ACL + 32KB 上限 + 幂等键 |
-| `inbox` | ✅ | 默认当前 actor；main/user 可查任意 role |
-| `read_message` / `ack_message` | ✅ | 只有收件人（或 main/user）能操作 |
-| `wait_message` | ✅ | 500ms 轮询，上限 120s，收到即标记已读 |
-| `broadcast` | ✅ | 仅 main，发往全部 plan/todo |
-| `presence` | ✅ | `bootstrap`/工具调用自动心跳，5 分钟 TTL |
-| `escalate` | ✅ | 生成 alert 给 user，并记录原因 |
+| `send_message` | 已实现 | ACL + 32KB 上限 + 幂等键 |
+| `inbox` | 已实现 | 默认当前 actor；main/user 可查任意 role |
+| `read_message` / `ack_message` | 已实现 | 只有收件人（或 main/user）能操作 |
+| `wait_message` | 已实现 | 500ms 轮询，上限 120s，收到即标记已读 |
+| `broadcast` | 已实现 | 仅 main，发往全部 plan/todo |
+| `presence` | 已实现 | `bootstrap`/工具调用自动心跳，5 分钟 TTL |
+| `escalate` | 已实现 | 生成 alert 给 user，并记录原因 |
 
 ## 2. 现有工具扩展
 

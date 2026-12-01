@@ -528,6 +528,10 @@
             "type": "string",
             "description": "要执行的完整 shell 命令（用户会在看板 review）"
           },
+          "summary": {
+            "description": "用一句话说明命令做什么、影响什么；批准页会突出显示",
+            "type": "string"
+          },
           "reason": {
             "type": "string",
             "description": "为什么现在执行；用户批准的依据"

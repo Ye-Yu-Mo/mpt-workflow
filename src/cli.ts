@@ -546,6 +546,7 @@ async function main() {
           console.log(
             `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${a.command.split('\n')[0].slice(0, 120)}`,
           );
+          if (a.summary) console.log(`    做什么: ${a.summary}`);
           if (a.artifact) console.log(`    artifact: ${a.artifact}`);
           console.log(`    expires: ${a.expires_at}`);
         }
