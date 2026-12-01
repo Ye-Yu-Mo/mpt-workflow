@@ -103,7 +103,13 @@ ops_apply(approval="op-...", repo="ops")
 
 `ops_request` binds target + command + artifact digest to a one-shot approval,
 the same way `commit_request` binds a staged tree; the difference is that
-execution, not the commit, is the irreversible step.
+execution, not the commit, is the irreversible step. The approval stores a
+content hash of the reviewed fields; the dashboard sends the hash it displayed
+at approval time, and `ops_apply` refuses a record that changed afterwards.
+
+Like commit approvals, this is a guardrail against mistakes, not an
+authorization boundary: the runtime directory is writable by the same user as
+the agent. Use OS permissions or a separate user when the boundary must hold.
 
 ## Evidence and decisions
 
@@ -121,7 +127,8 @@ execution, not the commit, is the irreversible step.
 - Read secrets from the environment or an SSH agent; do not print them.
   `evidence_run` records command output, so a mistaken `set -x` or `echo $TOKEN`
   becomes part of the evidence file and the commit.
-- The current `todo` ACL allows writing anywhere in its bound repo. Treat this
+- The current `todo` ACL allows broad writes in its bound repo, except the
+  enforcement plane and `docs/evidence/**`. Treat this
   as a guardrail, not a secret boundary; the approval/review step is what
   catches accidental secret commits.
 

@@ -13,6 +13,8 @@ belongs to an unrelated project.
 
    ```bash
    npm run typecheck
+   npm run typecheck:tests
+   npm run lint
    npm run build
    npm run schemas:check
    npm test

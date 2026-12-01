@@ -44,7 +44,7 @@ mpt-workflow web --root /path/to/workspace --port 7788
 
 源码 checkout 也可以用 `./scripts/demo.sh` 走同样的流程。
 
-更多可复制的工作区见 [examples/](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/)（minimal / multi-repo / rust）；
+更多可复制的工作区见 [examples/](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/)（minimal / multi-repo / rust / ops）；
 遇到问题先看 [docs/troubleshooting.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/troubleshooting.md)。
 
 `init` 会做这些事（全部幂等，已存在的文件不覆盖）：
@@ -296,7 +296,7 @@ ops_apply(approval="op-...", repo="ops")
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
 | `ops_request` | todo/main | 请求用户批准部署/重启/回滚 |
 | `ops_apply` | todo/main/user | 执行已批准、未过期的一次性运维操作 |
-| `ops_approvals` | 全部 | 列出运维审批状态 |
+| `ops_approvals` | todo/main/user | 列出运维审批状态 |
 | `phase_activate` | main/user | 激活仓（串行锁）；切阶段需显式 `accept_previous` |
 | `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | 定向消息 |
 | `wait_message` | 全部 | 长轮询等新消息（30–120s） |
@@ -366,7 +366,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 |---|---|---|
 | 三个角色三个 server，靠工具列表过滤 | 一个 server + `bootstrap` 握手 | 项目 `.mcp.json` 对所有会话生效，三个 server 会全部暴露；stdio 每会话一个进程，握手等价且更简单 |
 | 角色 ACL 由 MCP 写工具校验 | 同一 ACL 引擎同时用于 MCP 和 **PreToolUse hook** | agent 改文件用 Edit/Write，不经过 MCP；hook 才是真正的拦截层 |
-| 40+ 工具 | 25 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
+| 40+ 工具 | 28 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
 | 前端放 v0.3 | 与 MCP 同期 | 问题转发（P2/P11）是最高频痛点，只有 UI 能根治 |
 | `.workflow/repo.yaml` 放每个子仓 | 全部状态放伞仓 `.workflow/` | 少 4 份要同步的状态，且不污染子仓 diff |
 | 手写 evidence | `evidence_run` 由 server 执行并绑定 tree oid | 手写证据无法验证 |
@@ -397,7 +397,7 @@ npm run build
 
 ```
 src/core/       解析、状态机、ACL、git、证据、审批、消息
-src/mcp/        MCP server（25 个工具）
+src/mcp/        MCP server（28 个工具）
 src/web/        HTTP API + 单页看板
 src/cli.ts      init/status/doctor/web/mcp/hook
 tests/          node:test

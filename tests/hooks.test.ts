@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Workflow } from '../src/core/workflow.js';
 
 const CLI = path.resolve(process.cwd(), 'dist/cli.js');
 
@@ -71,6 +72,36 @@ test('installed pre-commit hook blocks files outside the TODO list', {
     const err = e as { status?: number; stderr?: string };
     assert.equal(err.status, 1);
     assert.match(String(err.stderr), /影响文件/);
+  }
+});
+
+test('pre-commit rejects an approval whose staged tree changed', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, abs } = fixture();
+  fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 1 }\n');
+  git(abs, ['add', '-A']);
+  const wf = new Workflow(root);
+  const { approval: a } = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: approved',
+    role: 'plan',
+  });
+  wf.approve(a.id);
+  // Replace the staged content after approval; the approval binds the old tree.
+  fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 2 }\n');
+  git(abs, ['add', '-A']);
+  try {
+    execFileSync(path.join(abs, '.git/hooks/pre-commit'), [], {
+      cwd: abs,
+      encoding: 'utf8',
+      env: { ...process.env, WF_APPROVAL_ID: a.id, WF_ROLE: 'todo', WF_REPO: 'repo-a' },
+    });
+    assert.fail('pre-commit should reject the changed snapshot');
+  } catch (e) {
+    const err = e as { status?: number; stderr?: string };
+    assert.equal(err.status, 1);
+    assert.match(String(err.stderr), /暂存快照已变化/);
   }
 });
 
@@ -177,11 +208,17 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
     `git -C ${b} push`,
     'git -c user.name=x commit -m x',
     'git --git-dir=.git push',
+    "bash -c 'git commit -m x'",
+    "sh -c 'git push origin main'",
+    'git -c alias.c=commit c -m x',
     'mpt-workflow approve ap-x',
     'mpt-workflow commit ap-x',
     'mpt-workflow ops-approve op-x',
     'mpt-workflow ops-run op-x',
     'mpt-workflow ops-cancel op-x',
+    'npx mpt-workflow@1.6.1 ops-run op-x',
+    'node /tmp/mpt/dist/cli.js ops-approve op-x',
+    'node --import tsx src/cli.ts approve ap-x',
   ]) {
     const r = hookStatus('todo', 'repo-a', a, 'Bash', { command });
     assert.equal(r.status, 2, command);
@@ -197,6 +234,26 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
   });
   assert.equal(rootCommit.status, 2);
   assert.match(rootCommit.stderr, /MCP/);
+});
+
+test('blocking questions block mutating tools only in their repo', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { a, b } = twoRepoFixture();
+  fs.writeFileSync(
+    path.join(a, 'docs/agent-questions.md'),
+    '# Agent questions\n\n## Q-repo-a-001 [open] to: PLAN\n- from: TODO\n- date: 2026-12-01\n- blocking: yes\n- context: stop\n- answer:\n- resolution:\n',
+  );
+  assert.equal(hookStatus('todo', 'repo-a', a, 'Bash', { command: 'ls' }).status, 2);
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Edit', { file_path: path.join(a, 'src/lib.rs') }).status,
+    2,
+  );
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Read', { file_path: path.join(a, 'src/lib.rs') }).status,
+    0,
+  );
+  assert.equal(hookStatus('todo', 'repo-b', b, 'Bash', { command: 'ls' }).status, 0);
 });
 
 test('pretool fails closed on invalid role, malformed config and malformed input', {

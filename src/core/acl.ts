@@ -53,6 +53,9 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
+      // Evidence is machine-managed by the tools; a hand-written file could
+      // forge a passing test result.
+      { base: 'repo', glob: 'docs/evidence/**' },
     ],
   },
 
@@ -76,6 +79,7 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
+      { base: 'repo', glob: 'docs/evidence/**' },
     ],
   },
 
@@ -90,6 +94,7 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
+      { base: 'repo', glob: 'docs/evidence/**' },
     ],
   },
 };
@@ -163,7 +168,12 @@ export function checkAcl(
     };
   }
 
-  if (acl.deny.some((r) => r.base === scope && matchGlob(normalized, r.glob))) {
+  // Filesystems on macOS/Windows are case-insensitive. Fold both sides so
+  // `.Claude/settings.json` cannot slip past the `.claude/**` deny rule.
+  const matchPath = normalized.toLowerCase();
+  const matches = (r: AclRule) => r.base === scope && matchGlob(matchPath, r.glob.toLowerCase());
+
+  if (acl.deny.some(matches)) {
     return {
       ...base,
       allowed: false,
@@ -171,7 +181,7 @@ export function checkAcl(
     };
   }
 
-  if (acl.allow.some((r) => r.base === scope && matchGlob(normalized, r.glob))) {
+  if (acl.allow.some(matches)) {
     return { ...base, allowed: true, reason: `允许写 ${normalized}` };
   }
 

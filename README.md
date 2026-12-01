@@ -447,7 +447,7 @@ state threshold.
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
 | `ops_request` | todo, main | request user approval for a deploy/restart/rollback |
 | `ops_apply` | todo, main, user | execute an approved, unexpired ops action once |
-| `ops_approvals` | all | list pending/approved/expired ops approvals |
+| `ops_approvals` | todo, main, user | list pending/approved/expired ops approvals |
 | `phase_activate` | main, user | serial repo lock; phase switch is explicit (`accept_previous`) |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages |
 | `wait_message` | all | long-poll for the next message |
@@ -494,7 +494,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (25 tools)
+src/mcp/      MCP server (28 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

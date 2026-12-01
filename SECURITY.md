@@ -41,6 +41,9 @@ sandbox and it is not multi-tenant.
 - The commit approval is a **workflow guardrail**, not an authorization
   boundary. The server runs as the same user as the agent, so a determined agent
   with shell access could bypass it. It exists to make a human look at the diff.
+- Ops action approvals are the same kind of guardrail. Their records live under
+  `.workflow/runtime/ops-approvals/`, which the same user can write; for a hard
+  boundary, isolate the runtime directory or run the server as another OS user.
 - It does not protect against a malicious repository: a crafted `agent-questions.md`
   or `TODO` file is data to the parser, but `evidence_run` commands come from the
   agent, not the repository.

@@ -63,6 +63,12 @@ function writeLockOwner(p: string, token: string): void {
  * Advisory: used to serialize config/question writes across MCP processes.
  */
 export function acquireLock(root: string, name: string, staleMs = 30_000): LockHandle | null {
+  // Lock names include milestone/repo ids. Never let them escape locksDir:
+  // `path.join` would normalize `../../repo/Cargo` into a real file path, and
+  // stale-lock recovery would then rename/delete that target.
+  if (!name || name === '.' || name === '..' || name.includes('..') || /[\\/\0:]/.test(name)) {
+    throw new Error(`非法锁名: ${name}`);
+  }
   const dir = locksDir(root);
   ensureDir(dir);
   const p = path.join(dir, `${name}.lock`);

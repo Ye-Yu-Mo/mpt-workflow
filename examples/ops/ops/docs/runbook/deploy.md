@@ -5,7 +5,8 @@
 - [ ] artifact digest matches the approved digest
 - [ ] target environment and version confirmed
 - [ ] previous artifact is still available for rollback
-- [ ] a blocking `ask(to="user")` has been answered with **yes**
+- [ ] an `ops_request` for this target has been approved by the user (only fall
+      back to a blocking `ask(to="user")` on versions without the ops tools)
 - [ ] `docs/decisions.md` records target, digest, command and rollback command
 
 ## Deploy

@@ -107,6 +107,33 @@ test('canceled or expired ops approvals cannot run', async () => {
   assert.throws(() => wf.approveOps(expired.id), /已过期/);
 });
 
+test('approval content is bound to what the user reviewed', async () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo safe');
+  assert.throws(() => wf.approveOps(a.id, 'user', 'wrong-hash'), /页面显示不一致/);
+  wf.approveOps(a.id);
+  const p = path.join(opsApprovalsDir(root), `${a.id}.json`);
+  const rec = JSON.parse(fs.readFileSync(p, 'utf8')) as { command: string };
+  rec.command = 'echo tampered';
+  fs.writeFileSync(p, JSON.stringify(rec, null, 2));
+  await assert.rejects(wf.applyOps({ id: a.id, role: 'todo', repo: 'ops' }), /内容在请求后被修改/);
+});
+
+test('cannot cancel an ops approval while its command is running', async () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'sleep 1; echo ran-anyway');
+  wf.approveOps(a.id);
+  const running = wf.applyOps({ id: a.id, role: 'todo', repo: 'ops' });
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !readOpsApproval(root, a.id)?.started_at) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.throws(() => wf.cancelOps(a.id, 'user'), /已开始执行|另一个进程/);
+  const r = await running;
+  assert.match(r.output, /ran-anyway/);
+  assert.equal(readOpsApproval(root, a.id)?.canceled_at, undefined);
+});
+
 test('only todo/main can request; plan cannot', () => {
   const { wf } = fixture();
   assert.throws(
@@ -134,6 +161,16 @@ test('ops-list prints the full command and review fields', { skip: !fs.existsSyn
   assert.match(out, /artifact: sha256:abc123/);
   assert.match(out, /回滚: echo rollback/);
   assert.match(out, /超时: 10 分钟/);
+});
+
+test('ops-list escapes terminal control characters', { skip: !fs.existsSync(CLI) }, () => {
+  const { root, wf } = fixture();
+  request(wf, 'echo safe\rOVERWRITE\u001b[2K');
+  const out = execFileSync(process.execPath, [CLI, 'ops-list', '--root', root], {
+    encoding: 'utf8',
+  });
+  assert.ok(!out.includes('\r') && !out.includes('\u001b'), 'raw control characters escaped');
+  assert.match(out, /\\u000dOVERWRITE\\u001b\[2K/);
 });
 
 test('MCP ops_request/ops_apply and the dashboard approval API', async () => {

@@ -127,6 +127,32 @@ export function allChangedFiles(repoAbs: string): string[] {
   return [...new Set([...info.changed, ...info.untracked])].sort();
 }
 
+/** Rename/copy pairs from porcelain v2 (`from` is the original path). */
+export function renamedFiles(repoAbs: string): { from: string; to: string }[] {
+  const status = git(repoAbs, [
+    'status',
+    '--porcelain=v2',
+    '-z',
+    '--untracked-files=all',
+    '--find-renames',
+  ]);
+  if (!status.ok) return [];
+  const entries = status.out.split('\0');
+  const pairs: { from: string; to: string }[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!e?.startsWith('2 ')) continue;
+    const m = /^2 \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.*)$/.exec(e);
+    const to = m?.[1];
+    const from = entries[i + 1];
+    if (to && from) {
+      pairs.push({ from, to });
+      i++;
+    }
+  }
+  return pairs;
+}
+
 export function stagedFiles(repoAbs: string, env?: NodeJS.ProcessEnv): string[] {
   // --no-renames reports both the deleted old path and the added new path, so
   // the pre-commit ACL/scope check sees the source of a rename too.

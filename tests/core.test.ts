@@ -158,6 +158,50 @@ test('acl: roles cannot cross boundaries', () => {
   assert.equal(checkAcl('main', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, true);
   assert.equal(checkAcl('main', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, false);
   assert.equal(checkAcl('user', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, true);
+  // Case-insensitive filesystems must not let a different spelling bypass deny.
+  assert.equal(
+    checkAcl('todo', '/r/repo-a/.Claude/settings.json', root, 'repo-a', repo, repos).allowed,
+    false,
+  );
+  assert.equal(checkAcl('todo', '/r/repo-a/plan.md', root, 'repo-a', repo, repos).allowed, false);
+  // Evidence is machine-managed; hand-written files could forge a pass.
+  for (const role of ['todo', 'plan', 'main'] as const) {
+    assert.equal(
+      checkAcl(role, '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
+      false,
+      role,
+    );
+  }
+  assert.equal(
+    checkAcl('user', '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
+    true,
+  );
+});
+
+test('partial commit refuses a rename whose old path is not selected', () => {
+  const { root, wf } = setup();
+  const abs = path.join(root, 'repo-a');
+  sh(abs, 'git', ['mv', 'src/lib.rs', 'src/new.rs']);
+  assert.throws(
+    () =>
+      wf.requestCommit({
+        repoId: 'repo-a',
+        message: 'feat: rename',
+        role: 'plan',
+        files: ['src/new.rs'],
+      }),
+    /重命名/,
+  );
+});
+
+test('milestone ids cannot escape the lock directory', () => {
+  const { root, wf } = setup();
+  const victim = path.join(root, 'repo-a', 'Cargo.lock');
+  fs.writeFileSync(victim, 'keep me\n');
+  const old = new Date(0);
+  fs.utimesSync(victim, old, old);
+  assert.throws(() => wf.claim('repo-a', '../../repo-a/Cargo', 'todo'), /非法里程碑编号/);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'keep me\n');
 });
 
 /* ------------------------------ state machine --------------------------- */

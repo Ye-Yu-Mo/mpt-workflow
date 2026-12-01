@@ -1,7 +1,7 @@
 # Roadmap
 
-This project is pre-1.0. The priority is a trustworthy workflow before a larger
-feature surface.
+This project is 1.x stable. The priority remains a trustworthy workflow before a
+larger feature surface.
 
 ## 0.4 — hardening and first release
 
@@ -60,11 +60,11 @@ feature surface.
 
 ## Decided
 
-- [x] **Language**: Chinese-first for the 0.x line. English README for discovery;
-      no partial translation. A locale layer is demand-driven, post-1.0.
-- [x] **Client support**: Claude Code only for 0.x. Other MCP stdio clients are
+- [x] **Language**: Chinese-first. English README for discovery; no partial
+      translation. A locale layer is demand-driven, not planned.
+- [x] **Client support**: Claude Code only. Other MCP stdio clients are
       demand-driven; see [docs/support-scope.md](docs/support-scope.md).
-- [x] **Platform**: macOS / Linux / WSL2 for now; native Windows is deferred.
+- [x] **Platform**: macOS / Linux / WSL2; native Windows is deferred.
 
 ## 0.10 — 1.0 readiness
 
@@ -80,6 +80,8 @@ feature surface.
 - [x] Full-width dashboard card, complete wrapped command, and an explicit
   `summary` for what the command does.
 - [x] Release `1.6.0`.
+- [x] Release `1.6.1` (CLI full command review, expired approval cleanup,
+  visible timeout).
 
 ## 1.5 — ops approvals
 
