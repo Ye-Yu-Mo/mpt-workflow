@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dashboard ops approval card is full-width below the relay station, wraps
   the complete command, shows target/repo/requester/local expiry, and labels
   reason/artifact/rollback separately.
+- User-facing messages and documentation use plain text instead of emoji.
 
 ## [1.5.1] - 2026-11-30
 

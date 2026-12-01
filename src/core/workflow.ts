@@ -902,7 +902,7 @@ export class Workflow {
     const currentHash = workingTreeHash(ref.abs);
     let note = opts.note || '';
     if (latest?.tree && latest.tree !== workingTreeOid(ref.abs)) {
-      note += '\n⚠️ 最新证据之后工作区又发生了变化，建议重新跑 evidence_run。';
+      note += '\n注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。';
     }
 
     let text = readTextRequired(abs);

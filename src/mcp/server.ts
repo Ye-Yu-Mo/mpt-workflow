@@ -407,7 +407,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         } catch (e) {
           return [
             `已创建 ${id} → ${to}（${path.relative(ctx.wf.root, file)}）。`,
-            `⚠️ 通知投递失败：${(e as Error).message}（消息未丢失，对方可用 inbox 查询）`,
+            `通知投递失败：${(e as Error).message}（消息未丢失，对方可用 inbox 查询）`,
           ].join('\n');
         }
       },
@@ -903,7 +903,9 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         return [
           `运维审批已创建: ${a.id}`,
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
-          a.summary ? `做什么: ${a.summary}` : '⚠️ 未提供 summary：看板无法说明命令用途，建议取消后带 summary 重新 request。',
+          a.summary
+            ? `做什么: ${a.summary}`
+            : '注意：未提供 summary：看板无法说明命令用途，建议取消后带 summary 重新 request。',
           a.artifact ? `artifact: ${a.artifact}` : '',
           '',
           `请用户执行: mpt-workflow ops-approve ${a.id}`,
