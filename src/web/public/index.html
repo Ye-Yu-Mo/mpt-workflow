@@ -341,6 +341,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
   overflow-wrap: anywhere; word-break: break-word;
 }
 .ops-label { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
+.ops-head { overflow-wrap: anywhere; word-break: break-word; }
 .ops-command {
   background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
   padding: 10px; margin: 0; max-height: 260px; overflow: auto;
@@ -504,6 +505,12 @@ const $ = (s, el = document) => el.querySelector(s);
 const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const shellQuote = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+const fmtTimeout = (ms) => {
+  if (!ms) return '';
+  if (ms < 60000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
+  const min = ms / 60000;
+  return `${Number.isInteger(min) ? min : min.toFixed(1)} 分钟`;
+};
 
 const STATE = {
   planned:      { label: '草稿',   sym: '○' },
@@ -1188,11 +1195,12 @@ function renderOpsApprovals() {
     const stateLabel = a.state === 'approved' ? '已批准，等待执行' : a.state === 'expired' ? '已过期' : '待批准';
     const tag = a.state === 'approved' ? 'ok' : a.state === 'expired' ? 'bad' : '';
     const expiry = a.expires_at ? new Date(a.expires_at).toLocaleString() : '-';
+    const timeout = a.timeout_ms ? ` · 超时上限 ${fmtTimeout(a.timeout_ms)}` : '';
     const r = el('div', 'row-item');
     r.innerHTML = `
       <div class="v" style="flex:1">
-        <div><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
-        <div class="repo-meta">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${a.state === 'expired' ? '过期于' : '有效至'} ${esc(expiry)}</div>
+        <div class="ops-head"><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
+        <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${a.state === 'expired' ? '过期于' : '有效至'} ${esc(expiry)}${timeout}</div>
         <div class="ops-summary">
           ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
         </div>
@@ -1203,7 +1211,7 @@ function renderOpsApprovals() {
         ${a.rollback ? `<div class="ops-meta"><b>回滚：</b>${esc(a.rollback)}</div>` : ''}
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
           ${a.state === 'pending' ? `<button class="btn primary" data-ops-approve="${esc(a.id)}">批准运维操作</button>` : ''}
-          ${a.state !== 'expired' ? `<button class="btn ghost" data-ops-cancel="${esc(a.id)}">取消</button>` : ''}
+          <button class="btn ghost" data-ops-cancel="${esc(a.id)}">${a.state === 'expired' ? '清理记录' : '取消'}</button>
         </div>
       </div>`;
     const approve = r.querySelector('[data-ops-approve]');

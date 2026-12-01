@@ -185,6 +185,13 @@ function printStatus(wf: Workflow, json: boolean) {
   }
 }
 
+function formatOpsTimeout(ms?: number): string {
+  if (!ms) return '默认';
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
+  const min = ms / 60_000;
+  return `${Number.isInteger(min) ? min : min.toFixed(1)} 分钟`;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const { positional, flags } = parseArgs(argv);
@@ -543,12 +550,14 @@ async function main() {
         }
         for (const a of list) {
           const state = opsApprovalState(a);
-          console.log(
-            `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${a.command.split('\n')[0].slice(0, 120)}`,
-          );
+          console.log(`${a.id} [${state}] ${a.target} · ${a.repo} · ${a.requested_by}`);
           if (a.summary) console.log(`    做什么: ${a.summary}`);
+          console.log('    命令:');
+          for (const line of a.command.split(/\r?\n/)) console.log(`      ${line}`);
+          console.log(`    为什么: ${a.reason}`);
           if (a.artifact) console.log(`    artifact: ${a.artifact}`);
-          console.log(`    expires: ${a.expires_at}`);
+          if (a.rollback) console.log(`    回滚: ${a.rollback}`);
+          console.log(`    超时: ${formatOpsTimeout(a.timeout_ms)}  过期: ${a.expires_at}`);
         }
         return;
       }

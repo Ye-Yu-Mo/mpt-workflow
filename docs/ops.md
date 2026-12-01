@@ -85,10 +85,12 @@ ops_request(repo="ops", target="staging", command="<deploy command>",
 ops_apply(approval="op-...", repo="ops")
 ```
 
-- The approval stores target, command, artifact, rollback and requester. The
-  user reviews them in the dashboard.
+- The approval stores target, command, summary, artifact, rollback, timeout and
+  requester. The user reviews them in the dashboard or with
+  `mpt-workflow ops-list`, which prints the complete command and reason.
 - It expires after 60 minutes and can be canceled
-  (`mpt-workflow ops-cancel op-... --reason ...`).
+  (`mpt-workflow ops-cancel op-... --reason ...`). Expired cards can be cleared
+  from the dashboard.
 - `ops_apply` executes the **stored** command with the stored target/artifact,
   exactly once; swapping the command after approval is not possible.
 - Exit code, HEAD/tree, dirty flag and a truncated output are appended to
@@ -99,9 +101,9 @@ ops_apply(approval="op-...", repo="ops")
   `ask(to="user")` with the same information, and do not improvise when the
   user is absent.
 
-A future `ops_request` would bind target + command + artifact digest to a
-one-shot approval, just like `commit_request` binds a tree. That is the natural
-next step if this pattern gets regular use.
+`ops_request` binds target + command + artifact digest to a one-shot approval,
+the same way `commit_request` binds a staged tree; the difference is that
+execution, not the commit, is the irreversible step.
 
 ## Evidence and decisions
 

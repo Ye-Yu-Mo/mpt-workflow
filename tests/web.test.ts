@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { init } from '../src/core/init.js';
+import { opsApprovalsDir } from '../src/core/ops.js';
 import { Workflow } from '../src/core/workflow.js';
 import { startWebServer } from '../src/web/server.js';
 
@@ -78,6 +79,18 @@ test('dashboard renders from a live API', async () => {
     artifact: 'demo.tar.gz sha256:abc',
     rollback: 'stop && start old',
   });
+  const expired = wf.requestOps({
+    repoId: 'repo-a',
+    target: 'prod',
+    command: 'ssh prod "echo expired-command"',
+    reason: 'expired records should stay reviewable',
+    role: 'todo',
+    timeoutMs: 90_000,
+  });
+  const expiredFile = path.join(opsApprovalsDir(root), `${expired.id}.json`);
+  const expiredRecord = JSON.parse(fs.readFileSync(expiredFile, 'utf8'));
+  expiredRecord.expires_at = new Date(0).toISOString();
+  fs.writeFileSync(expiredFile, JSON.stringify(expiredRecord, null, 2));
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -175,6 +188,36 @@ test('dashboard renders from a live API', async () => {
     assert.match(opsText, /full-command-check/);
     assert.match(opsText, /批准运维操作/);
     assert.match(opsText, /有效至/);
+    assert.match(opsText, /超时上限 10 分钟/);
+    assert.match(opsText, /缺少 summary/);
+    assert.match(opsText, /过期于/);
+    assert.match(opsText, /超时上限 1\.5 分钟/);
+    const expiredRow = Array.from(doc.querySelectorAll('#ops-approvals .row-item')).find((n) =>
+      (n.textContent || '').includes('expired-command'),
+    );
+    assert.ok(expiredRow, 'expired approval rendered');
+    assert.equal(
+      expiredRow.querySelector('[data-ops-approve]'),
+      null,
+      'expired approval cannot be approved',
+    );
+    assert.ok(expiredRow.querySelector('[data-ops-cancel]'), 'expired approval can be cleared');
+
+    (expiredRow.querySelector('[data-ops-cancel]') as HTMLElement).dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true }),
+    );
+    const clearDeadline = Date.now() + 5000;
+    while (
+      Date.now() < clearDeadline &&
+      (doc.querySelector('#ops-approvals')?.textContent || '').includes('expired-command')
+    ) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.doesNotMatch(
+      doc.querySelector('#ops-approvals')?.textContent || '',
+      /expired-command/,
+      'clearing an expired approval hides it',
+    );
 
     // clicking a milestone opens the detail panel
     const ms = doc.querySelectorAll('#repos .ms');

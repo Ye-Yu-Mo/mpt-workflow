@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard ops card shows the execution timeout, wraps long
+  target/repo lines, and lets expired approvals be cleared instead of leaving a
+  dead card.
+- `mpt-workflow ops-list` prints the complete command, reason, artifact,
+  rollback and timeout instead of truncating the command to one line.
+- `docs/ops.md` no longer describes one-shot ops action approvals as future
+  work.
+
 ## [1.6.0] - 2026-12-01
 
 ### Added

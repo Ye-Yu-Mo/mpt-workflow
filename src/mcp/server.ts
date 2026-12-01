@@ -905,7 +905,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
           a.summary
             ? `做什么: ${a.summary}`
-            : '注意：未提供 summary：看板无法说明命令用途，建议取消后带 summary 重新 request。',
+            : '注意：未提供 summary。看板无法说明命令用途，建议取消后带 summary 重新 request。',
           a.artifact ? `artifact: ${a.artifact}` : '',
           '',
           `请用户执行: mpt-workflow ops-approve ${a.id}`,
