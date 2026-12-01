@@ -75,6 +75,12 @@ larger feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.7 — editable commit whitelist
+
+- [x] `commit_whitelist` lets main/user list, add, remove or replace umbrella
+  commit globs; stored as `root_commit_allow` in `program.yaml`.
+- [x] Release `1.7.0`.
+
 ## 1.6 — ops approval readability
 
 - [x] Full-width dashboard card, complete wrapped command, and an explicit

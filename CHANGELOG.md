@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-01
+
 ### Added
 
 - `commit_whitelist` (main/user) lists or edits the umbrella root commit
@@ -597,7 +599,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.5.0...v1.5.1
