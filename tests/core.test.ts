@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { checkAcl } from '../src/core/acl.js';
-import { parseTodo, setTodoStatus } from '../src/core/docs.js';
+import { parseTodo, setTodoStatus, validatePlanText, validateTodoText } from '../src/core/docs.js';
 import { gitInfo, workingTreeHash } from '../src/core/git.js';
 import { matchGlob } from '../src/core/glob.js';
 import { init } from '../src/core/init.js';
@@ -76,6 +76,39 @@ function setup() {
 }
 
 /* --------------------------------- docs --------------------------------- */
+
+test('PLAN/TODO validators require the machine-readable markers', () => {
+  assert.deepEqual(
+    validatePlanText('# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n'),
+    [],
+  );
+  assert.deepEqual(validatePlanText('# PLAN: repo-a\n\n### M1: first\n'), []);
+  assert.match(validatePlanText('# PLAN: repo-a\n').join('\n'), /至少需要一个里程碑/);
+  assert.match(validatePlanText('# PLAN: repo-a\n\n### M-1 — bad\n').join('\n'), /M1/);
+
+  const file = '/tmp/repo-a/TODO-M1.md';
+  const good = `# TODO-M1: first
+
+> 状态：待实现
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [ ] test
+`;
+  assert.deepEqual(validateTodoText(good, file), []);
+  assert.match(
+    validateTodoText(good.replace('src/lib.rs', '/abs/src.rs'), file).join('\n'),
+    /相对路径/,
+  );
+  assert.match(
+    validateTodoText(good.replace('## 验收标准', '## 其他'), file).join('\n'),
+    /验收标准/,
+  );
+  assert.match(validateTodoText(good.replace('待实现', 'doing'), file).join('\n'), /状态值无效/);
+});
 
 test('parseTodo understands bold/annotated status labels', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-doc-'));

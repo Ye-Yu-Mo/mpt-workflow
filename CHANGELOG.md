@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PLAN.md` / `TODO-Mn.md` writes are validated by the `pretool` hook before
+  they land: PLAN needs a title and a valid `M`+number milestone; TODO needs a
+  matching title, valid status, non-empty `**影响文件**` list and at least one
+  acceptance checkbox. Bash redirects to these files are refused for agents.
 - `commit_whitelist` (main/user) lists or edits the umbrella root commit
   allowlist; it is stored as `root_commit_allow` in `.workflow/program.yaml`.
   Protected paths (`.git/**`, `.claude/**`, `.mcp.json`,

@@ -256,6 +256,57 @@ test('blocking questions block mutating tools only in their repo', {
   assert.equal(hookStatus('todo', 'repo-b', b, 'Bash', { command: 'ls' }).status, 0);
 });
 
+test('pretool validates PLAN/TODO format before writing', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { a } = twoRepoFixture();
+  const validTodo = `# TODO-M1: first
+
+> 状态：待实现
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [ ] 测试通过
+`;
+  assert.equal(
+    hookStatus('plan', 'repo-a', a, 'Write', {
+      file_path: path.join(a, 'TODO-M1.md'),
+      content: validTodo,
+    }).status,
+    0,
+  );
+  const noAcceptance = validTodo.replace(/## 验收标准[\s\S]*$/, '');
+  const badTodo = hookStatus('plan', 'repo-a', a, 'Write', {
+    file_path: path.join(a, 'TODO-M1.md'),
+    content: noAcceptance,
+  });
+  assert.equal(badTodo.status, 2);
+  assert.match(badTodo.stderr, /验收标准/);
+
+  assert.equal(
+    hookStatus('plan', 'repo-a', a, 'Write', {
+      file_path: path.join(a, 'PLAN.md'),
+      content: '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+    }).status,
+    0,
+  );
+  const badPlan = hookStatus('plan', 'repo-a', a, 'Write', {
+    file_path: path.join(a, 'PLAN.md'),
+    content: '# PLAN: repo-a\n\n### M-1 — bad\n',
+  });
+  assert.equal(badPlan.status, 2);
+  assert.match(badPlan.stderr, /里程碑 id/);
+
+  const redirect = hookStatus('plan', 'repo-a', a, 'Bash', {
+    command: 'echo x > TODO-M1.md',
+  });
+  assert.equal(redirect.status, 2);
+  assert.match(redirect.stderr, /Write\/Edit/);
+});
+
 test('pretool fails closed on invalid role, malformed config and malformed input', {
   skip: !fs.existsSync(CLI),
 }, () => {

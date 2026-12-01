@@ -484,6 +484,14 @@ rewrite:
 Empty or missing files degrade gracefully: a repo without a `PLAN.md` shows up
 as "no milestones", not an error.
 
+Writes to `PLAN.md` and `TODO-Mn.md` through `Write`/`Edit` are validated by the
+`pretool` hook before they land. A PLAN needs a `# PLAN` title and at least one
+`| M1 | ... |` row or `### M1 — ...` heading with an `M`+number id. A TODO needs
+`# TODO-Mn: title`, a valid status (`状态：待实现` or frontmatter `status:`), a
+non-empty `- **影响文件**：` list, and at least one `- [ ]` under
+`## 验收标准`. Invalid writes are refused with the missing markers; Bash
+redirects to these files are refused for agents, so use `Write`/`Edit`.
+
 ## Safety model
 
 Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.md) before running this on a shared machine.
