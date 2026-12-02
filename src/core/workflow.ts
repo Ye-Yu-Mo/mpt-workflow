@@ -1204,7 +1204,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: 'todo', repo: repoId }],
+      to: [{ role: repoId === 'ops' ? 'ops' : 'todo', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 被打回`,
       body: reason,
