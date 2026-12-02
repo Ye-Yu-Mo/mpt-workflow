@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.7.0] - 2026-12-01
+## [1.8.0] - 2026-12-02
 
 ### Added
 
@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they land: PLAN needs a title and a valid `M`+number milestone; TODO needs a
   matching title, valid status, non-empty `**影响文件**` list and at least one
   acceptance checkbox. Bash redirects to these files are refused for agents.
+
+## [1.7.0] - 2026-12-01
+
+### Added
+
 - `commit_whitelist` (main/user) lists or edits the umbrella root commit
   allowlist; it is stored as `root_commit_allow` in `.workflow/program.yaml`.
   Protected paths (`.git/**`, `.claude/**`, `.mcp.json`,
@@ -603,7 +608,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.5.1...v1.6.0

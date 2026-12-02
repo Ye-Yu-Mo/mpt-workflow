@@ -75,6 +75,13 @@ larger feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.8 — PLAN/TODO format enforcement
+
+- [x] `pretool` validates PLAN/TODO content from Write/Edit and refuses agent
+  Bash redirects, so missing milestones, status, impact files or acceptance
+  checks cannot land silently.
+- [x] Release `1.8.0`.
+
 ## 1.7 — editable commit whitelist
 
 - [x] `commit_whitelist` lets main/user list, add, remove or replace umbrella
