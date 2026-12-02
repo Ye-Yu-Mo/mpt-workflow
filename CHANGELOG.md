@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-02
+
 ### Fixed
 
 - `commit_request` works in a repository whose HEAD is unborn (no first commit):
@@ -614,7 +616,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.0...v1.6.1
