@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { describeAcl } from '../core/acl.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
+import { markdownRequestState } from '../core/markdown-allow.js';
 import {
   type Actor,
   actorKey,
@@ -911,6 +912,86 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           `伞仓提交白名单已更新（${action}）:`,
           ...(next.length ? next.map((p) => `- ${p}`) : ['- （空）']),
         ].join('\n');
+      },
+    },
+    {
+      name: 'markdown_allow',
+      description:
+        '查看 Markdown 白名单，或申请一次性写权限/白名单变更；仅 main/user。白名单变更需用户单独批准后生效。',
+      roles: ['main', 'user'],
+      schema: {
+        action: z
+          .enum(['list', 'request-write', 'request-whitelist'])
+          .optional()
+          .describe(
+            'list（默认）查看；request-write 申请单文件写权限；request-whitelist 申请白名单变更',
+          ),
+        repo: repoParam,
+        paths: z
+          .array(z.string())
+          .optional()
+          .describe('write：仓库相对 .md 路径；whitelist：仓库相对 glob'),
+        whitelist_action: z
+          .enum(['add', 'remove', 'set'])
+          .optional()
+          .describe('白名单变更方式，默认 add'),
+        reason: z.string().optional().describe('为什么需要这次权限'),
+      },
+      handler: (args, ctx) => {
+        const action = String(args.action || 'list');
+        if (action === 'list') {
+          const globs = ctx.wf.mainMarkdownAllow();
+          const pending = ctx.wf
+            .markdownRequests()
+            .filter((r) => ['pending', 'approved'].includes(markdownRequestState(r)));
+          return [
+            `Markdown 白名单（${globs.length} 条）:`,
+            ...(globs.length ? globs.map((g) => `- ${g}`) : ['- （空）']),
+            '',
+            '进行中的申请:',
+            ...(pending.length
+              ? pending.map(
+                  (r) =>
+                    `${r.id} [${markdownRequestState(r)}] ${r.kind === 'write' ? `${r.repo}: ` : ''}${r.paths.join(', ')}`,
+                )
+              : ['- 无']),
+          ].join('\n');
+        }
+        const paths = (args.paths as string[] | undefined) ?? [];
+        const reason = String(args.reason ?? '').trim();
+        if (action === 'request-write') {
+          const repo = requireRepo(args, ctx);
+          const rec = ctx.wf.requestMarkdown({
+            kind: 'write',
+            repoId: repo,
+            paths,
+            reason,
+            role: ctx.role,
+          });
+          return [
+            `已创建 Markdown 写审批: ${rec.id}`,
+            `仓库: ${repo}`,
+            `路径: ${rec.paths.join(', ')}`,
+            `请用户执行: mpt-workflow markdown-approve ${rec.id}`,
+            '批准后 30 分钟内可写这些文件；最终提交仍需 commit 审批。',
+          ].join('\n');
+        }
+        if (action === 'request-whitelist') {
+          const rec = ctx.wf.requestMarkdown({
+            kind: 'whitelist',
+            paths,
+            whitelistAction: (args.whitelist_action as 'add' | 'remove' | 'set') || 'add',
+            reason,
+            role: ctx.role,
+          });
+          return [
+            `已创建 Markdown 白名单审批: ${rec.id}`,
+            `变更: ${rec.whitelist_action ?? 'add'} ${rec.paths.join(', ')}`,
+            `请用户执行: mpt-workflow markdown-approve ${rec.id}`,
+            '批准后写入 program.yaml；root 提交时仍会显示配置 diff。',
+          ].join('\n');
+        }
+        return err(`未知 action ${action}`);
       },
     },
     {

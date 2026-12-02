@@ -65,6 +65,10 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   },
   commit: { roles: 'main,plan,todo,user', inputs: ['approval', 'repo', 'dry_run'] },
   commit_whitelist: { roles: 'main,user', inputs: ['action', 'paths'] },
+  markdown_allow: {
+    roles: 'main,user',
+    inputs: ['action', 'repo', 'paths', 'whitelist_action', 'reason'],
+  },
   ops_request: {
     roles: 'todo,main',
     inputs: [
@@ -163,6 +167,9 @@ test('CLI help still lists every frozen command', { skip: !fs.existsSync(CLI) },
     'ops-approve',
     'ops-run',
     'ops-cancel',
+    'markdown-list',
+    'markdown-approve',
+    'markdown-cancel',
     'commit',
     'activate',
     'role',

@@ -63,6 +63,8 @@ export interface ProgramConfig {
    * `commit_whitelist` or `program.yaml`; absent means the built-in defaults.
    */
   root_commit_allow?: string[];
+  /** Global repo-relative globs main may write as Markdown (whitelist). */
+  main_markdown_allow?: string[];
 }
 
 export interface OptionItem {

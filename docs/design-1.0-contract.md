@@ -49,6 +49,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `commit_request` | all (`root`: `main`/`user`) | `message`, `repo`, `milestone`, `files` |
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
 | `commit_whitelist` | `main`, `user` | `action`, `paths` |
+| `markdown_allow` | `main`, `user` | `action`, `repo`, `paths`, `whitelist_action`, `reason` |
 | `ops_request` | `todo`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
 | `ops_apply` | `todo`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `main`, `user` | — |
@@ -86,6 +87,8 @@ contracts?:                # optional
     repos?: string[]
 root_commit_allow?:        # optional; absent = built-in umbrella whitelist
   - string                  # repo-relative glob, e.g. docs/**
+main_markdown_allow?:      # optional; extra Markdown main may write
+  - string                  # repo-relative glob, e.g. README.md, docs/**
 ```
 
 - `root` is runtime state, not configuration; it is not written back.

@@ -15,6 +15,7 @@ import {
   treeExists,
   workingTreeHash,
 } from '../core/git.js';
+import { markdownRequestState } from '../core/markdown-allow.js';
 import { type Actor, relayPrompt } from '../core/messages.js';
 import { opsApprovalState } from '../core/ops.js';
 import { logEvent, readEvents } from '../core/state.js';
@@ -362,6 +363,26 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const reason = body.reason ? String(body.reason) : undefined;
           const a = wf.cancelOps(String(body.id), 'user', reason);
           return json(res, a);
+        }
+        if (req.method === 'GET' && p === '/api/markdown-approvals') {
+          return json(res, {
+            whitelist: wf.mainMarkdownAllow(),
+            requests: wf.markdownRequests().map((r) => ({
+              ...r,
+              state: markdownRequestState(r),
+            })),
+          });
+        }
+        if (req.method === 'POST' && p === '/api/markdown/approve') {
+          const body = await readBody(req);
+          const r = wf.approveMarkdown(String(body.id), 'user');
+          return json(res, r);
+        }
+        if (req.method === 'POST' && p === '/api/markdown/cancel') {
+          const body = await readBody(req);
+          const reason = body.reason ? String(body.reason) : undefined;
+          const r = wf.cancelMarkdown(String(body.id), 'user', reason);
+          return json(res, r);
         }
         if (req.method === 'POST' && p === '/api/approve') {
           const body = await readBody(req);

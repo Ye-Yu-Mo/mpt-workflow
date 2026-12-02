@@ -417,6 +417,15 @@ details.ms-detail[open] summary::before { content: "▾"; }
     <div class="list" id="ops-approvals"></div>
   </section>
 
+  <section class="card" id="markdown-card" style="margin-bottom:20px">
+    <div class="card-head"><h2>Markdown 权限 · main 写子仓</h2><span class="count" id="markdown-count"></span></div>
+    <div class="msg-help">
+      main 默认只能写 PLAN/TODO/docs 等固定路径。其他 Markdown 需要白名单，或由 main 申请一次性写权限；
+      白名单变更必须经用户批准。
+    </div>
+    <div class="list" id="markdown-approvals"></div>
+  </section>
+
   <div class="grid">
     <div class="col">
       <section class="card">
@@ -530,6 +539,7 @@ let showStaleApprovals = false;
 let messagesData = { unread: 0, blocking: [], messages: [] };
 let relayData = { targets: [] };
 let opsData = null;
+let markdownData = null;
 let messageFilter = 'unread';
 let autoRefresh = storeGet('wf-auto') !== 'off';
 let openDetail = null;
@@ -604,7 +614,7 @@ function isEditing() {
 function captureFocus() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
-  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-activate', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel']) {
+  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-activate', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel', 'data-md-approve', 'data-md-cancel']) {
     const v = a.getAttribute(attr);
     if (v) {
       return () => {
@@ -1189,6 +1199,60 @@ async function openDiff(a) {
   }
 }
 
+function renderMarkdownApprovals() {
+  const box = $('#markdown-approvals');
+  if (!box) return;
+  box.innerHTML = '';
+  if (markdownData === null) {
+    $('#markdown-count').textContent = '加载失败';
+    box.appendChild(el('div', 'empty', 'Markdown 权限加载失败，请点「刷新」重试。'));
+    return;
+  }
+  const whitelist = markdownData.whitelist || [];
+  const list = (markdownData.requests || []).filter(r => r.state !== 'canceled');
+  const pending = list.filter(r => r.state === 'pending').length;
+  $('#markdown-count').textContent = pending ? `${pending} 待批准` : list.length ? '没有待批准' : '没有记录';
+  box.appendChild(el('div', 'repo-meta ops-head', `当前白名单：${whitelist.length ? whitelist.map(esc).join('、') : '（空）'}`));
+  if (!list.length) {
+    box.appendChild(el('div', 'empty', '没有 Markdown 审批。'));
+    return;
+  }
+  for (const r of list) {
+    const what = r.kind === 'write' ? '一次性写权限' : '白名单变更';
+    const stateLabel = r.state === 'approved' ? (r.kind === 'write' ? '已批准，可写入' : '已生效') : r.state === 'expired' ? '已过期' : '待批准';
+    const tag = r.state === 'approved' ? 'ok' : r.state === 'expired' ? 'bad' : '';
+    const expiry = r.kind === 'write' && r.grant_expires_at
+      ? `写权限至 ${new Date(r.grant_expires_at).toLocaleString()}`
+      : `申请有效至 ${new Date(r.expires_at).toLocaleString()}`;
+    const action = r.kind === 'whitelist' ? `动作：${r.whitelist_action || 'add'}` : `仓库：${r.repo}`;
+    const row = el('div', 'row-item');
+    row.innerHTML = `
+      <div class="v" style="flex:1">
+        <div class="ops-head"><code>${esc(r.id)}</code> · <b>${what}</b> <span class="tag ${tag}">${stateLabel}</span></div>
+        <div class="repo-meta ops-head">${esc(action)} · ${esc(expiry)}</div>
+        <div class="ops-meta"><b>路径：</b>${esc((r.paths || []).join(', '))}</div>
+        <div class="ops-meta"><b>原因：</b>${esc(r.reason)}</div>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          ${r.state === 'pending' ? `<button class="btn primary" data-md-approve="${esc(r.id)}">批准</button>` : ''}
+          ${!(r.kind === 'whitelist' && r.state === 'approved') ? `<button class="btn ghost" data-md-cancel="${esc(r.id)}">取消</button>` : ''}
+        </div>
+      </div>`;
+    const approve = row.querySelector('[data-md-approve]');
+    if (approve) approve.onclick = async () => {
+      approve.disabled = true;
+      try { await post('/api/markdown/approve', { id: r.id }); await load(); }
+      catch (e) { showToast(e.message); try { await load(); } catch { approve.disabled = false; } }
+    };
+    const cancel = row.querySelector('[data-md-cancel]');
+    if (cancel) cancel.onclick = async () => {
+      cancel.disabled = true;
+      try { await post('/api/markdown/cancel', { id: r.id }); await load(); }
+      catch (e) { showToast(e.message); try { await load(); } catch { cancel.disabled = false; } }
+    };
+    box.appendChild(row);
+  }
+}
+
 function renderOpsApprovals() {
   const box = $('#ops-approvals');
   if (!box) return;
@@ -1367,14 +1431,15 @@ async function load(opts = {}) {
     // Someone started typing while the requests were in flight: do not replace
     // the focused DOM. The next tick will retry.
     if (opts.auto && isEditing()) return;
-    const [eventsRes, doctorRes, relayRes, opsRes] = await Promise.allSettled([
+    const [eventsRes, doctorRes, relayRes, opsRes, mdRes] = await Promise.allSettled([
       get('/api/events?limit=120'), get('/api/doctor'), get('/api/relay'),
-      get('/api/ops-approvals'),
+      get('/api/ops-approvals'), get('/api/markdown-approvals'),
     ]);
     data = st;
     window.__approvals = approvals;
     messagesData = messages;
     opsData = opsRes.status === 'fulfilled' ? opsRes.value : null;
+    markdownData = mdRes.status === 'fulfilled' ? mdRes.value : null;
     renderTiles(st);
     renderRepos(st);
     renderQuestions(st);
@@ -1383,13 +1448,14 @@ async function load(opts = {}) {
     renderNext(st);
     renderApprovals();
     renderOpsApprovals();
+    renderMarkdownApprovals();
     renderDoctor(doctorRes.status === 'fulfilled' ? doctorRes.value : null);
     renderTimeline(eventsRes.status === 'fulfilled' ? eventsRes.value : null);
     // The primary status call succeeded; a stale banner from an earlier failure
     // must not stay on screen. Panel failures get their own empty state.
     hideError();
-    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected') {
-      showToast('部分面板加载失败（doctor/events/relay/ops），可点「刷新」重试');
+    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected' || mdRes.status === 'rejected') {
+      showToast('部分面板加载失败（doctor/events/relay/ops/markdown），可点「刷新」重试');
     }
     $('#generated').textContent = `更新于 ${new Date(st.generatedAt).toLocaleTimeString()} · 配置 ${st.config?.version ?? '?'}` +
       (st.config?.error ? '（解析失败）' : '');

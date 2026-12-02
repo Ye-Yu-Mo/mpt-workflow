@@ -102,6 +102,13 @@ test('dashboard renders from a live API', async () => {
   const runningRecord = JSON.parse(fs.readFileSync(runningFile, 'utf8'));
   runningRecord.started_at = new Date().toISOString();
   fs.writeFileSync(runningFile, JSON.stringify(runningRecord, null, 2));
+  wf.requestMarkdown({
+    kind: 'whitelist',
+    paths: ['README.md'],
+    whitelistAction: 'add',
+    reason: 'qa the markdown approval card',
+    role: 'main',
+  });
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -239,6 +246,17 @@ test('dashboard renders from a live API', async () => {
       doc.querySelector('#ops-approvals')?.textContent || '',
       /expired-command/,
       'clearing an expired approval hides it',
+    );
+
+    const mdCard = doc.querySelector('#markdown-card');
+    assert.ok(mdCard, 'markdown card rendered');
+    const mdText = doc.querySelector('#markdown-approvals')?.textContent || '';
+    assert.match(mdText, /README\.md/);
+    assert.match(mdText, /qa the markdown approval card/);
+    assert.match(mdText, /白名单变更/);
+    assert.ok(
+      doc.querySelector('#markdown-approvals [data-md-approve]'),
+      'markdown approve button',
     );
 
     // clicking a milestone opens the detail panel

@@ -13,6 +13,7 @@ import {
   setRoleLease,
 } from './core/hooks.js';
 import { formatInitResult, init } from './core/init.js';
+import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, type MessageKind } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
@@ -55,6 +56,9 @@ function usage(): string {
   mpt-workflow ops-approve <op-id> [--root DIR]
   mpt-workflow ops-run <op-id> [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
+  mpt-workflow markdown-list [--root DIR]
+  mpt-workflow markdown-approve <md-id> [--root DIR]
+  mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
   mpt-workflow activate <repo|-> [--root DIR]
   mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
@@ -601,6 +605,52 @@ async function main() {
         );
         console.log(`证据: ${r.evidenceFile}`);
         if (r.output) console.log(r.output.slice(-4000));
+        return;
+      }
+
+      case 'markdown-list': {
+        const wf = resolveWorkflow(flags);
+        const globs = wf.mainMarkdownAllow();
+        console.log('Markdown 白名单:');
+        if (!globs.length) console.log('  （空）');
+        for (const g of globs) console.log(`  - ${g}`);
+        const list = wf.markdownRequests();
+        if (!list.length) {
+          console.log('没有 Markdown 审批。');
+          return;
+        }
+        console.log('Markdown 审批:');
+        for (const r of list) {
+          const state = markdownRequestState(r);
+          console.log(
+            `${r.id} [${state}] ${r.kind}${r.repo ? ` ${r.repo}:` : ':'} ${r.paths.join(', ')}`,
+          );
+          console.log(`    reason: ${r.reason}`);
+          if (r.grant_expires_at) console.log(`    写权限至: ${r.grant_expires_at}`);
+        }
+        return;
+      }
+
+      case 'markdown-approve': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow markdown-approve <md-id>');
+        const r = wf.approveMarkdown(id, 'user');
+        console.log(
+          r.kind === 'whitelist'
+            ? `已应用 Markdown 白名单变更 ${r.id}。记得通过 root commit 提交 program.yaml。`
+            : `已批准 Markdown 写权限 ${r.id}（30 分钟）。`,
+        );
+        return;
+      }
+
+      case 'markdown-cancel': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow markdown-cancel <md-id> [--reason TEXT]');
+        const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
+        const r = wf.cancelMarkdown(id, 'user', reason);
+        console.log(`已取消 Markdown 审批 ${r.id}。`);
         return;
       }
 

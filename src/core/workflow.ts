@@ -58,6 +58,21 @@ import {
 } from './git.js';
 import { matchGlob } from './glob.js';
 import { appendToSection } from './markdown.js';
+import {
+  createMarkdownRequest,
+  grantWindowMs,
+  listMarkdownRequests,
+  type MarkdownRequest,
+  type MarkdownWhitelistAction,
+  markdownAllowedBy,
+  markdownGrantFor,
+  markdownRequestState,
+  resolveMarkdownRequest,
+  touchMarkdownGrant,
+  validateMarkdownGlobs,
+  validateMarkdownWritePaths,
+  writeMarkdownRequest,
+} from './markdown-allow.js';
 import { type Actor, actorFromRole, actorKey, MessageStore } from './messages.js';
 import {
   appendOpsEvidence,
@@ -545,6 +560,178 @@ export class Workflow {
     this.save();
     logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
     return next;
+  }
+
+  /** Global repo-relative Markdown globs main may write without a grant. */
+  mainMarkdownAllow(): string[] {
+    return this.cfg.main_markdown_allow ?? [];
+  }
+
+  setMainMarkdownAllow(paths: string[], role: Role = 'main'): string[] {
+    const next = validateMarkdownGlobs(paths);
+    this.cfg.main_markdown_allow = next;
+    this.save();
+    logEvent(this.root, { role, tool: 'markdown_whitelist', ok: true });
+    return next;
+  }
+
+  markdownRequests(): MarkdownRequest[] {
+    return listMarkdownRequests(this.root);
+  }
+
+  requestMarkdown(input: {
+    kind: 'write' | 'whitelist';
+    repoId?: string;
+    paths: string[];
+    whitelistAction?: MarkdownWhitelistAction;
+    reason: string;
+    role: Role;
+  }): MarkdownRequest {
+    if (input.role !== 'main' && input.role !== 'user') {
+      throw new Error(`只有 main/user 能申请 Markdown 权限；当前角色 ${input.role}`);
+    }
+    const reason = input.reason.trim();
+    if (!reason) throw new Error('Markdown 审批需要 reason');
+    if (input.kind === 'write') {
+      if (!input.repoId) throw new Error('write 审批需要 repo');
+      this.repoRef(input.repoId);
+      const paths = validateMarkdownWritePaths(input.paths);
+      const rec = createMarkdownRequest(this.root, {
+        kind: 'write',
+        repo: input.repoId,
+        paths,
+        reason,
+        requested_by: input.role,
+      });
+      this.notifyEvent({
+        from: input.role,
+        repo: input.repoId,
+        to: [{ role: 'user' }],
+        kind: 'approval_request',
+        subject: `Markdown 写审批：${input.repoId}/${paths.join(', ')}`,
+        body: reason,
+        refs: { repo: input.repoId, markdown_request_id: rec.id },
+        key: `markdown:write:${rec.id}`,
+      });
+      logEvent(this.root, {
+        role: input.role,
+        tool: 'markdown_write_request',
+        repo: input.repoId,
+        ok: true,
+      });
+      return rec;
+    }
+    const paths = validateMarkdownGlobs(input.paths);
+    const action = input.whitelistAction ?? 'add';
+    const rec = createMarkdownRequest(this.root, {
+      kind: 'whitelist',
+      paths,
+      whitelist_action: action,
+      reason,
+      requested_by: input.role,
+    });
+    this.notifyEvent({
+      from: input.role,
+      to: [{ role: 'user' }],
+      kind: 'approval_request',
+      subject: `Markdown 白名单审批：${action} ${paths.join(', ')}`,
+      body: reason,
+      refs: { markdown_request_id: rec.id },
+      key: `markdown:whitelist:${rec.id}`,
+    });
+    logEvent(this.root, { role: input.role, tool: 'markdown_whitelist_request', ok: true });
+    return rec;
+  }
+
+  approveMarkdown(id: string, by = 'user'): MarkdownRequest {
+    const initial = resolveMarkdownRequest(this.root, id);
+    if (!initial) throw new Error(`Markdown 审批 ${id} 不存在`);
+    const lock = acquireLock(this.root, `md-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`Markdown 审批 ${initial.id} 正在由另一个进程更新`);
+    try {
+      const req = resolveMarkdownRequest(this.root, initial.id);
+      if (!req) throw new Error(`Markdown 审批 ${initial.id} 不存在`);
+      const state = markdownRequestState(req);
+      if (state === 'canceled') throw new Error(`Markdown 审批 ${req.id} 已取消`);
+      if (state === 'expired') throw new Error(`Markdown 审批 ${req.id} 已过期；请重新申请`);
+      if (state === 'approved') return req;
+      req.approved_at = isoNow();
+      req.approved_by = by;
+      if (req.kind === 'write') {
+        req.grant_expires_at = new Date(Date.now() + grantWindowMs()).toISOString();
+      } else {
+        const current = this.mainMarkdownAllow();
+        const action = req.whitelist_action ?? 'add';
+        const next =
+          action === 'add'
+            ? [...new Set([...current, ...req.paths])]
+            : action === 'remove'
+              ? current.filter((g) => !req.paths.includes(g))
+              : req.paths;
+        this.setMainMarkdownAllow(next, 'user');
+      }
+      writeMarkdownRequest(this.root, req);
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'markdown_request_id', req.id);
+      } catch {
+        /* best-effort */
+      }
+      logEvent(this.root, {
+        role: 'user',
+        tool: 'markdown_approve',
+        ok: true,
+        detail: { request: req.id },
+      });
+      return req;
+    } finally {
+      lock.release();
+    }
+  }
+
+  cancelMarkdown(id: string, by = 'user', reason?: string): MarkdownRequest {
+    const initial = resolveMarkdownRequest(this.root, id);
+    if (!initial) throw new Error(`Markdown 审批 ${id} 不存在`);
+    const lock = acquireLock(this.root, `md-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`Markdown 审批 ${initial.id} 正在由另一个进程更新`);
+    try {
+      const req = resolveMarkdownRequest(this.root, initial.id);
+      if (!req) throw new Error(`Markdown 审批 ${initial.id} 不存在`);
+      if (req.kind === 'whitelist' && req.approved_at && !req.canceled_at) {
+        throw new Error('白名单已生效；如需撤销，请申请 remove/set 变更');
+      }
+      if (!req.canceled_at) {
+        req.canceled_at = isoNow();
+        req.cancel_reason = reason;
+        writeMarkdownRequest(this.root, req);
+      }
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'markdown_request_id', req.id);
+      } catch {
+        /* best-effort */
+      }
+      logEvent(this.root, {
+        role: by as Role,
+        tool: 'markdown_cancel',
+        ok: true,
+        detail: { request: req.id, reason },
+      });
+      return req;
+    } finally {
+      lock.release();
+    }
+  }
+
+  /** Does main have a whitelist match or a live write grant for this path? */
+  markdownWriteAllowed(repoId: string, rel: string): { allowed: boolean; reason: string } {
+    if (markdownAllowedBy(this.mainMarkdownAllow(), rel)) {
+      return { allowed: true, reason: 'whitelist' };
+    }
+    const grant = markdownGrantFor(this.root, repoId, rel);
+    if (grant) {
+      touchMarkdownGrant(this.root, grant);
+      return { allowed: true, reason: `grant ${grant.id}` };
+    }
+    return { allowed: false, reason: 'not whitelisted' };
   }
 
   /** Allowlisted umbrella files with uncommitted changes (empty without a git root). */
@@ -1150,7 +1337,15 @@ export class Workflow {
       for (const f of changed) {
         if (isWorkflowManaged(f)) continue; // workflow tools maintain these by design
         const abs = path.join(ref.abs, f);
-        const acl = checkAcl(role, abs, this.root, repoId, ref.abs, repos);
+        const acl = checkAcl(
+          role,
+          abs,
+          this.root,
+          repoId,
+          ref.abs,
+          repos,
+          this.mainMarkdownAllow(),
+        );
         if (!acl.allowed) violations.push({ file: f, reason: acl.reason });
       }
     }

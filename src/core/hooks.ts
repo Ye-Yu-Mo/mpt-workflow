@@ -5,6 +5,7 @@ import { findRoot, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
 import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
+import { isMarkdownPath } from './markdown-allow.js';
 import { QUESTION_STATUS_HELP } from './questions.js';
 import { type RoleLease, readRoleLease, sessionLabel } from './session.js';
 import { readApproval } from './state.js';
@@ -173,13 +174,31 @@ function runPretoolInner(): number {
       : repoId
         ? wf.repoRef(repoId).abs
         : path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId ?? '', repoAbs, repos);
-    if (!d.allowed) {
+    const d = checkAcl(
+      lease.role,
+      abs,
+      wf.root,
+      repoId ?? '',
+      repoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+    );
+    const owned = wf.repoForPath(abs);
+    const rel = owned ? path.relative(owned.abs, abs).split(path.sep).join('/') : '';
+    const markdownGrant =
+      lease.role === 'main' &&
+      owned !== null &&
+      isMarkdownPath(rel) &&
+      wf.markdownWriteAllowed(owned.id, rel).allowed;
+    if (!d.allowed && !markdownGrant) {
       process.stderr.write(
         `[workflow] 拒绝写入：${d.reason}\n` +
           `角色 ${lease.role}` +
           (lease.repo ? `（绑定 ${lease.repo}）` : '') +
-          `\n如果这是必要的跨角色操作，请让用户执行，或向对应 agent 提问。\n`,
+          `\n如果这是必要的跨角色操作，请让用户执行，或向对应 agent 提问。\n` +
+          (lease.role === 'main'
+            ? 'Markdown 可加入白名单，或用 markdown_allow 申请一次性写审批。\n'
+            : ''),
       );
       return 2;
     }
@@ -298,10 +317,10 @@ function guardBash(
       : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需要用户批准）。\n';
   }
   const cliOp =
-    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel)\b/.test(
       cmd,
     ) ||
-    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel)\b/.test(
       cmd,
     );
   if (lease.role !== 'user' && cliOp) {
@@ -320,8 +339,25 @@ function guardBash(
       : repoId
         ? wf.repoRef(repoId).abs
         : path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId ?? '', repoAbs, repos);
-    if (!d.allowed) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
+    const d = checkAcl(
+      lease.role,
+      abs,
+      wf.root,
+      repoId ?? '',
+      repoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+    );
+    const ownedTarget = wf.repoForPath(abs);
+    const relTarget = ownedTarget
+      ? path.relative(ownedTarget.abs, abs).split(path.sep).join('/')
+      : '';
+    const markdownGrant =
+      lease.role === 'main' &&
+      ownedTarget !== null &&
+      isMarkdownPath(relTarget) &&
+      wf.markdownWriteAllowed(ownedTarget.id, relTarget).allowed;
+    if (!d.allowed && !markdownGrant) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
     if (lease.role !== 'user' && planOrTodoPath(wf, abs)) {
       return '[workflow] PLAN.md / TODO-Mn.md 必须用 Write/Edit 工具写入，以便校验格式。\n';
     }
@@ -541,7 +577,7 @@ export function runPreCommit(): number {
   for (const f of files) {
     if (skipped(f)) continue;
     const abs = path.join(owned.abs, f);
-    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos);
+    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos, wf.mainMarkdownAllow());
     if (!d.allowed) violations.push(`${f}: ${d.reason}`);
   }
 

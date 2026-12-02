@@ -295,6 +295,27 @@ and ad-hoc files. The approval is bound to the working tree and staged hashes
 like any other commit; a later edit makes it stale. Root commits are local only;
 `git push` stays a human action.
 
+### Main writing Markdown in a component repo
+
+`main` can always write `PLAN.md`, `TODO-*.md`, `docs/**` and `MS-*/**`. For
+other Markdown (for example `README.md` or `CHANGELOG.md`), there are two ways:
+
+```text
+# standing permission: propose a whitelist change (needs user approval)
+markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
+               reason="main maintains the repo README")
+# one-off: request exact-path write access for 30 minutes
+markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
+               reason="update the release note")
+# user approves with: mpt-workflow markdown-approve md-...
+```
+
+The whitelist lives in `.workflow/program.yaml` as `main_markdown_allow`
+(global repo-relative globs). Approving a whitelist request writes the config
+immediately, but the change still appears in the next umbrella commit approval.
+Direct `Write` to `program.yaml` is refused for `main`; use the config tools.
+Granted paths must still pass the normal commit approval.
+
 ### Ops actions (deploy/restart/rollback)
 
 Irreversible commands use a separate one-shot approval:
@@ -451,6 +472,7 @@ state threshold.
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
+| `markdown_allow` | main, user | list Markdown access, request a one-off write or a whitelist change |
 | `ops_request` | todo, main | request user approval for a deploy/restart/rollback |
 | `ops_apply` | todo, main, user | execute an approved, unexpired ops action once |
 | `ops_approvals` | todo, main, user | list pending/approved/expired ops approvals |
@@ -508,7 +530,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (29 tools)
+src/mcp/      MCP server (30 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

@@ -98,10 +98,18 @@ is refused unless `accept_previous=true`, in which case the old phase moves to
 
 | Role | Address | Write scope |
 |---|---|---|
-| `main` | `main` | umbrella `docs/**`, `CLAUDE.md`, `.workflow/program.yaml`, and repo `PLAN.md`/`TODO-*.md`/`docs/**`; no source |
+| `main` | `main` | umbrella `docs/**`, `CLAUDE.md`, and repo `PLAN.md`/`TODO-*.md`/`docs/**`; extra Markdown via `main_markdown_allow` or an approved write grant; no source |
 | `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**`; no source, no other repos |
 | `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`; no umbrella |
 | `user` | `user` | everything |
+
+`main` may write additional Markdown in a component repo when the repo-relative
+path matches `main_markdown_allow`, or after an approved `markdown_allow`
+write grant (30-minute window, exact paths). Whitelist changes are themselves
+approved requests; the tool writes `program.yaml`, and the config diff still
+appears in the next umbrella commit. `.git/**`, `.claude/**`, `.mcp.json`,
+`.workflow/**`, `docs/agent-questions.md` and `docs/evidence/**` stay refused
+even when a whitelist glob matches.
 
 Paths inside **any** configured repo are normalised relative to that repo, so a
 rule is repo-relative for all repos, not just the bound one. Deny rules win over

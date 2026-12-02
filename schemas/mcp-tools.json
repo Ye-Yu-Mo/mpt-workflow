@@ -397,6 +397,50 @@
         }
       }
     },
+    "markdown_allow": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "list（默认）查看；request-write 申请单文件写权限；request-whitelist 申请白名单变更",
+            "type": "string",
+            "enum": [
+              "list",
+              "request-write",
+              "request-whitelist"
+            ]
+          },
+          "repo": {
+            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "type": "string"
+          },
+          "paths": {
+            "description": "write：仓库相对 .md 路径；whitelist：仓库相对 glob",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "whitelist_action": {
+            "description": "白名单变更方式，默认 add",
+            "type": "string",
+            "enum": [
+              "add",
+              "remove",
+              "set"
+            ]
+          },
+          "reason": {
+            "description": "为什么需要这次权限",
+            "type": "string"
+          }
+        }
+      }
+    },
     "milestone_accept": {
       "roles": [
         "plan",
