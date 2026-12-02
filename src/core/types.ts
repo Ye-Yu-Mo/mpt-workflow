@@ -5,9 +5,9 @@
  * docs/agent-questions.md). Everything here is a derived, in-memory view.
  */
 
-export type Role = 'main' | 'plan' | 'todo' | 'user';
+export type Role = 'main' | 'plan' | 'todo' | 'ops' | 'user';
 
-export const ROLES: readonly Role[] = ['main', 'plan', 'todo', 'user'];
+export const ROLES: readonly Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
 
 export function isRole(value: unknown): value is Role {
   return typeof value === 'string' && (ROLES as readonly string[]).includes(value);

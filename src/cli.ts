@@ -60,7 +60,7 @@ function usage(): string {
   mpt-workflow markdown-approve <md-id> [--root DIR]
   mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
   mpt-workflow activate <repo|-> [--root DIR]
-  mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID] [--root DIR]
+  mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
   mpt-workflow mcp [--root DIR] [--role ROLE] [--repo NAME]
@@ -429,13 +429,15 @@ async function main() {
         const fromRole = ((flags.from as string) || lease?.role || 'user') as Role;
         const fromRepo =
           (flags['from-repo'] as string) ||
-          (fromRole === 'plan' || fromRole === 'todo' ? lease?.repo : undefined);
+          (fromRole === 'plan' || fromRole === 'todo' || fromRole === 'ops'
+            ? lease?.repo
+            : undefined);
         if (!flags.to)
-          throw new Error('用法: mpt-workflow send --to <main|plan|todo|user> --subject TEXT');
+          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops|user> --subject TEXT');
         const toRole = String(flags.to);
         const toRepo =
           (flags['to-repo'] as string) ||
-          (toRole === 'plan' || toRole === 'todo' ? lease?.repo : undefined);
+          (toRole === 'plan' || toRole === 'todo' || toRole === 'ops' ? lease?.repo : undefined);
         let refs: Record<string, string> = {};
         if (typeof flags.refs === 'string') {
           try {
@@ -709,9 +711,9 @@ async function main() {
       case 'role': {
         const wf = resolveWorkflow(flags);
         const role = (positional[1] || '') as Role;
-        if (!['main', 'plan', 'todo', 'user'].includes(role)) {
+        if (!['main', 'plan', 'todo', 'ops', 'user'].includes(role)) {
           throw new Error(
-            '用法: mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID]',
+            '用法: mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID]',
           );
         }
         const repo = typeof flags.repo === 'string' ? flags.repo : undefined;
@@ -727,7 +729,7 @@ async function main() {
       case 'acl': {
         const role = positional[1] || 'todo';
         if (!isRole(role)) {
-          throw new Error('用法: mpt-workflow acl <main|plan|todo|user>');
+          throw new Error('用法: mpt-workflow acl <main|plan|todo|ops|user>');
         }
         console.log(describeAcl(role));
         return;

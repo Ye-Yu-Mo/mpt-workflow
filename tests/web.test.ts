@@ -176,6 +176,7 @@ test('dashboard renders from a live API', async () => {
     // message panel shows the unread message and explains read vs ack
     assert.match(doc.querySelector('#messages')?.textContent || '', /review M1/);
     assert.match(doc.querySelector('#messages')?.textContent || '', /确认已处理/);
+    assert.ok(doc.querySelector('#messages [data-cancel-msg]'), 'message cancel button');
     assert.ok(
       doc.querySelector('#messages [data-approval]'),
       'approval_request message links to the approval',

@@ -87,6 +87,21 @@ export const ACL: Record<Role, RoleAcl> = {
     ],
   },
 
+  ops: {
+    // A dedicated ops agent plans and executes inside its own ops repo; it
+    // cannot accept its own work (accept/reject stays plan/main).
+    allow: [{ base: 'repo', glob: '**' }],
+    deny: [
+      { base: 'root', glob: '**' },
+      { base: 'repo', glob: '.claude/**' },
+      { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.git/**' },
+      { base: 'repo', glob: '.workflow/**' },
+      { base: 'repo', glob: 'docs/agent-questions.md' },
+      { base: 'repo', glob: 'docs/evidence/**' },
+    ],
+  },
+
   todo: {
     allow: [{ base: 'repo', glob: '**' }],
     deny: [

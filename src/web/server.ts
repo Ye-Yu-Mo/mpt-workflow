@@ -191,7 +191,14 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           // Code session; the dashboard returns a ready-to-paste prompt.
           const targets: Actor[] = [{ role: 'main' }];
           for (const r of wf.cfg.repos) {
-            targets.push({ role: 'plan', repo: r.id }, { role: 'todo', repo: r.id });
+            targets.push(
+              ...(r.id === 'ops'
+                ? [{ role: 'ops' as const, repo: r.id }]
+                : [
+                    { role: 'plan' as const, repo: r.id },
+                    { role: 'todo' as const, repo: r.id },
+                  ]),
+            );
           }
           // Read-only: do not promote/expire here. `forActor({unreadOnly})`
           // already includes queued messages, and a polled GET should not change
@@ -249,6 +256,7 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
             | 'main'
             | 'plan'
             | 'todo'
+            | 'ops'
             | 'user';
           const repo = url.searchParams.get('repo') || undefined;
           const target = { role, repo };
@@ -260,23 +268,38 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
             blocking: wf.msgs.blockingFor(target),
             messages: wf.msgs.forActor(target, {
               includeAcked: url.searchParams.get('all') === '1',
+              includeCanceled: url.searchParams.get('all') === '1',
               unreadOnly: url.searchParams.get('unread') === '1',
               limit: Number(url.searchParams.get('limit') || 100),
             }),
           });
         }
-        if (req.method === 'POST' && /^\/api\/message\/[A-Za-z0-9-]+\/(ack|read)$/.test(p)) {
+        if (req.method === 'POST' && /^\/api\/message\/[A-Za-z0-9-]+\/(ack|read|cancel)$/.test(p)) {
           const [, , , id, action] = p.split('/');
-          const body = action === 'ack' ? await readBody(req) : {};
+          const body = action === 'read' ? {} : await readBody(req);
           const m =
             action === 'ack'
               ? wf.msgs.ack(id, body.note ? String(body.note) : undefined)
-              : wf.msgs.markRead(id);
+              : action === 'cancel'
+                ? wf.msgs.cancel(
+                    id,
+                    { role: 'user' },
+                    body.reason ? String(body.reason) : undefined,
+                  )
+                : wf.msgs.markRead(id);
           if (!m) return json(res, { error: `no such message ${id}` }, 404);
           if (action === 'ack') {
             logEvent(wf.root, {
               role: 'user',
               tool: 'web_message_ack',
+              ok: true,
+              detail: { message: id },
+            });
+          }
+          if (action === 'cancel') {
+            logEvent(wf.root, {
+              role: 'user',
+              tool: 'web_message_cancel',
               ok: true,
               detail: { message: id },
             });

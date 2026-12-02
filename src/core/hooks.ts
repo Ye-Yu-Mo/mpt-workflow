@@ -50,14 +50,14 @@ function repoFor(wf: Workflow, abs: string, lease: RoleLease | null): string | n
 }
 
 function leaseBoundRepo(wf: Workflow, lease: RoleLease): { id: string; abs: string } | null {
-  if (lease.role !== 'plan' && lease.role !== 'todo') return null;
+  if (lease.role !== 'plan' && lease.role !== 'todo' && lease.role !== 'ops') return null;
   if (!lease.repo) return null;
   return wf.repoRefs().find((r) => r.id === lease.repo) ?? null;
 }
 
 function leaseError(wf: Workflow, lease: RoleLease): string | null {
-  if (!isRole(lease.role)) return `无效角色 ${String(lease.role)}；允许 main/plan/todo/user`;
-  if (lease.role === 'plan' || lease.role === 'todo') {
+  if (!isRole(lease.role)) return `无效角色 ${String(lease.role)}；允许 main/plan/todo/ops/user`;
+  if (lease.role === 'plan' || lease.role === 'todo' || lease.role === 'ops') {
     if (!lease.repo) return `角色 ${lease.role} 没有绑定仓库（WF_REPO）`;
     if (!wf.repoRefs().some((r) => r.id === lease.repo)) {
       return `角色 ${lease.role} 绑定的仓库 ${lease.repo} 不存在`;
@@ -274,14 +274,15 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
 
 /** Open blocking questions stop the implementer, for every mutating tool. */
 function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
-  if (lease.role !== 'todo') return null;
+  if (lease.role !== 'todo' && lease.role !== 'ops') return null;
+  const target = lease.role === 'ops' ? 'main' : 'plan';
   const blocking = wf
     .allQuestions()
     .filter(
       (q) =>
         q.blocking &&
         q.status === 'open' &&
-        String(q.to).toLowerCase() === 'plan' &&
+        String(q.to).toLowerCase() === target &&
         (!q.repo || q.repo === lease.repo),
     );
   if (!blocking.length) return null;
@@ -547,7 +548,7 @@ export function runPreCommit(): number {
   }
   const role: Role = roleRaw;
   const bound = lease ? leaseBoundRepo(wf, lease) : null;
-  if ((role === 'plan' || role === 'todo') && !bound) {
+  if ((role === 'plan' || role === 'todo' || role === 'ops') && !bound) {
     process.stderr.write(`[workflow] 角色 ${role} 没有有效的绑定仓库；拒绝提交\n`);
     return 1;
   }
@@ -585,7 +586,7 @@ export function runPreCommit(): number {
   // scope check (plan/main may add planning docs).
   const st = wf.repoState(owned.id);
   const m = st.currentMilestone;
-  if (role === 'todo' && m?.todoFile) {
+  if ((role === 'todo' || role === 'ops') && m?.todoFile) {
     const todo = path.join(wf.root, m.todoFile);
     const todoDoc = parseTodoSafe(todo);
     if (todoDoc?.allowedFiles.length) {

@@ -838,20 +838,22 @@ export class Workflow {
       return out;
     }
 
+    const worker: Role = activeId === 'ops' ? 'ops' : 'todo';
+    const planner: Role = activeId === 'ops' ? 'ops' : 'plan';
     const base = { repo: activeId, milestone: m.id, blocking: false };
     switch (m.status) {
       case 'planned':
         out.push({
           ...base,
-          actor: 'plan',
+          actor: planner,
           action: `写 TODO-${m.id}.md`,
-          detail: `${activeId} / ${m.id}「${m.title}」还没有 TODO；PLAN agent 按 PLAN 生成`,
+          detail: `${activeId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
         });
         break;
       case 'todo_ready':
         out.push({
           ...base,
-          actor: 'todo',
+          actor: worker,
           action: `claim 并实现 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」TODO 已就绪`,
         });
@@ -859,7 +861,7 @@ export class Workflow {
       case 'implementing':
         out.push({
           ...base,
-          actor: 'todo',
+          actor: worker,
           action: `实现并用 evidence_run 记录证据`,
           detail: `${activeId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
         });
@@ -867,7 +869,7 @@ export class Workflow {
       case 'review':
         out.push({
           ...base,
-          actor: 'plan',
+          actor: activeId === 'ops' ? 'main' : 'plan',
           action: `验收 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
         });
@@ -875,7 +877,7 @@ export class Workflow {
       case 'rejected':
         out.push({
           ...base,
-          actor: 'todo',
+          actor: worker,
           action: `按打回意见返工 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」已被打回`,
         });
@@ -1015,7 +1017,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: 'plan', repo: repoId }],
+      to: [role === 'ops' ? { role: 'main' } : { role: 'plan', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 开始实现`,
       refs: { repo: repoId, milestone },
@@ -1053,7 +1055,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: 'plan', repo: repoId }],
+      to: [role === 'ops' ? { role: 'main' } : { role: 'plan', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 实现完成，待验收`,
       body: `证据 ${evidence.length} 条；最后一条 ${evidence[evidence.length - 1]?.command || '-'}`,
@@ -1321,7 +1323,7 @@ export class Workflow {
     role: Role = 'todo',
     opts: { enforceAcl?: boolean; files?: string[] } = {},
   ) {
-    const enforceAcl = opts.enforceAcl ?? role === 'todo';
+    const enforceAcl = opts.enforceAcl ?? (role === 'todo' || role === 'ops');
     const ref = this.repoRef(repoId);
     const changed = opts.files ?? allChangedFiles(ref.abs);
     const st = this.repoState(repoId);
@@ -1371,7 +1373,8 @@ export class Workflow {
       outOfScope,
       violations,
       warnings,
-      pass: violations.length === 0 && !(role === 'todo' && outOfScope.length > 0),
+      pass:
+        violations.length === 0 && !((role === 'todo' || role === 'ops') && outOfScope.length > 0),
     };
   }
 
@@ -1882,7 +1885,7 @@ export class Workflow {
     rollback?: string;
     timeoutMs?: number;
   }): OpsApproval {
-    if (input.role !== 'todo' && input.role !== 'main') {
+    if (input.role !== 'todo' && input.role !== 'ops' && input.role !== 'main') {
       throw new Error(`只有 ops agent(todo)/main 能请求运维操作；当前角色 ${input.role}`);
     }
     this.repoRef(input.repoId);
@@ -2041,7 +2044,7 @@ export class Workflow {
     dirty: boolean;
     evidenceFile: string;
   }> {
-    if (!['todo', 'main', 'user'].includes(input.role)) {
+    if (!['todo', 'ops', 'main', 'user'].includes(input.role)) {
       throw new Error(`角色 ${input.role} 不能执行运维操作`);
     }
     const a = resolveOpsApproval(this.root, input.id);
@@ -2364,7 +2367,7 @@ export class Workflow {
 
 /** Keep `next` focused for repo-bound roles; blocking items always surface. */
 export function nextForRole(next: NextAction[], role: Role, repo?: string | null): NextAction[] {
-  if (role !== 'plan' && role !== 'todo') return next;
+  if (role !== 'plan' && role !== 'todo' && role !== 'ops') return next;
   return next.filter((n) => {
     if (n.blocking) return true;
     if (n.repo) return n.repo === repo;
@@ -2473,7 +2476,7 @@ function assertCommitScope(
 ): void {
   // The TODO file list describes implementation scope. A plan/main commit that
   // adds planning docs is not scope creep, so only enforce it for the implementer.
-  const outOfScope = role === 'todo' ? scope.outOfScope : [];
+  const outOfScope = role === 'todo' || role === 'ops' ? scope.outOfScope : [];
   if (!scope.violations.length && !outOfScope.length) return;
   const lines = [
     ...scope.violations.map((v) => `${v.file}: ${v.reason}`),

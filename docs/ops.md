@@ -43,24 +43,21 @@ ops/
 
 | Actor | Role | Responsibility |
 |---|---|---|
-| `main` | `main` | activate `ops`, write PLAN/TODO, accept a run, request the commit |
-| ops agent | `todo@ops` | claim a run, execute preflight/package/deploy/smoke through `evidence_run`, write run summary and decisions |
+| `main` | `main` | activate `ops`, coordinate, accept a run, request the commit |
+| ops agent | `ops@ops` | write PLAN/TODO/docs and source in the ops repo, claim a run, execute preflight/package/deploy/smoke through `evidence_run`, write run summary and decisions |
 | user | `user` | approve the runbook and every irreversible action, approve the commit, push |
 
-This preserves the two invariants that matter: the implementer does not accept
-its own work, and `main` remains the coordinator. A separate `plan@ops` session
-is optional; for a one-person ops setup, `main` can write the TODO.
-
-If a single agent must both plan and execute, consider a future `ops` role
-(write PLAN/TODO/docs + claim/complete, no self-accept). Until then, keep the
-split.
+The dedicated `ops` role replaces the old `todo@ops` / `plan@ops` split. It can
+plan and execute inside its own ops repo, but it still cannot accept its own
+milestones: `milestone_accept`/`milestone_reject` remain `main`/`plan`. `main`
+stays the coordinator.
 
 ## The run loop
 
 ```text
 main:  phase_activate(repo="ops")          # serial lock; accept_previous if needed
-main:  write ops/TODO-M1.md                # exact impact files + checklist
-ops:   bootstrap(todo, ops) → milestone_claim(M1)
+ops:   write ops/TODO-M1.md                # exact impact files + checklist
+ops:   bootstrap(ops, ops) → milestone_claim(M1)
 ops:   evidence_run(preflight) → evidence_run(package)   # record artifact SHA256
 ops:   ops_request(target, summary, command, reason, artifact, rollback) → user approves
 ops:   ops_apply(op-id) → starts the deploy and records OPS.jsonl

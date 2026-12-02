@@ -51,7 +51,7 @@ export interface ServerOptions {
   repo?: string;
 }
 
-const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'user'];
+const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
 
 function text(s: string) {
   return { content: [{ type: 'text' as const, text: s }] };
@@ -155,13 +155,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         '声明本会话的 agent 角色并取得权限矩阵、当前状态和建议下一步。开始工作前先调用一次。',
       roles: READ_ROLES,
       schema: {
-        role: z.enum(['main', 'plan', 'todo', 'user']).describe('本会话角色'),
+        role: z.enum(['main', 'plan', 'todo', 'ops', 'user']).describe('本会话角色'),
         repo: z.string().optional().describe('绑定的仓库 id（plan/todo 必填）'),
       },
       handler: async (args, ctx) => {
         const role = args.role as Role;
         const repo = (args.repo as string | undefined) || ctx.repo || null;
-        if ((role === 'plan' || role === 'todo') && !repo) {
+        if ((role === 'plan' || role === 'todo' || role === 'ops') && !repo) {
           return err(`角色 ${role} 必须指定 repo`);
         }
         if (repo) ctx.wf.repoRef(repo);
@@ -340,7 +340,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           : (args.repo as string) || ctx.repo || ctx.wf.cfg.active_repo;
         if (!toUserFromMain && !repoId) return err('需要指定 repo');
         if (
-          (ctx.role === 'plan' || ctx.role === 'todo') &&
+          (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
           repoId !== null &&
           repoId !== ctx.repo
         ) {
@@ -428,7 +428,11 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       handler: (args, ctx) => {
         const q = ctx.wf.findQuestion(String(args.id));
         if (!q) return err(`找不到问题 ${args.id}`);
-        if ((ctx.role === 'plan' || ctx.role === 'todo') && q.repo && q.repo !== ctx.repo) {
+        if (
+          (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
+          q.repo &&
+          q.repo !== ctx.repo
+        ) {
           return err(
             `角色 ${ctx.role} 绑定在 ${ctx.repo ?? '(未绑定)'}，不能回答 ${q.repo} 的问题`,
           );
@@ -472,7 +476,11 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       handler: (args, ctx) => {
         const q = ctx.wf.findQuestion(String(args.id));
         if (!q) return err(`找不到问题 ${args.id}`);
-        if ((ctx.role === 'plan' || ctx.role === 'todo') && q.repo && q.repo !== ctx.repo) {
+        if (
+          (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
+          q.repo &&
+          q.repo !== ctx.repo
+        ) {
           return err(
             `角色 ${ctx.role} 绑定在 ${ctx.repo ?? '(未绑定)'}，不能关闭 ${q.repo} 的问题`,
           );
@@ -509,7 +517,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       description: '向另一个 agent 定向发送工作流消息（持久化、可查、可 ack）。受发送 ACL 限制。',
       roles: READ_ROLES,
       schema: {
-        to: z.enum(['main', 'plan', 'todo', 'user']),
+        to: z.enum(['main', 'plan', 'todo', 'ops', 'user']),
         to_repo: z.string().optional().describe('plan/todo 的仓库；默认自己的仓'),
         kind: z
           .enum(['question', 'answer', 'event', 'handoff', 'alert', 'approval_request'])
@@ -548,7 +556,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         '列出消息。默认当前 actor；main/user 可查任意 role。会顺带把 queued 提升为 unread。',
       roles: READ_ROLES,
       schema: {
-        role: z.enum(['main', 'plan', 'todo', 'user']).optional(),
+        role: z.enum(['main', 'plan', 'todo', 'ops', 'user']).optional(),
         repo: z.string().optional(),
         unread_only: z.boolean().optional(),
         include_acked: z.boolean().optional(),
@@ -619,7 +627,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         '长轮询等待新消息（默认 30s，最长 120s）。收到后自动标记已读。适合空闲的 plan/todo 会话。',
       roles: READ_ROLES,
       schema: {
-        role: z.enum(['main', 'plan', 'todo', 'user']).optional(),
+        role: z.enum(['main', 'plan', 'todo', 'ops', 'user']).optional(),
         repo: z.string().optional(),
         timeout_ms: z.number().optional(),
       },
@@ -703,7 +711,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'milestone_claim',
       description: '领取一个 M，状态 todo_ready → implementing。',
-      roles: ['todo', 'main'],
+      roles: ['todo', 'ops', 'main'],
       schema: { milestone: msParam, repo: repoParam },
       handler: (args, ctx) => {
         const repo = requireRepo(args, ctx);
@@ -714,7 +722,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'milestone_complete',
       description: '实现完成，状态 implementing → review。要求至少一条证据。',
-      roles: ['todo', 'main'],
+      roles: ['todo', 'ops', 'main'],
       schema: { milestone: msParam, repo: repoParam },
       handler: (args, ctx) => {
         const repo = requireRepo(args, ctx);
@@ -726,7 +734,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       name: 'evidence_run',
       description:
         '在仓库内执行命令并自动记录证据（退出码、SHA、tree oid、输出），写入 docs/evidence/<M>.jsonl。用这个而不是手写证据。',
-      roles: ['todo', 'plan', 'main'],
+      roles: ['todo', 'plan', 'ops', 'main'],
       schema: {
         command: z.string().describe('要执行的命令，如 cargo test --workspace --locked'),
         milestone: msParam,
@@ -784,22 +792,23 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'scope_check',
-      description: '检查当前改动是否越界：TODO 声明的「影响文件」+（todo 角色）ACL。',
+      description: '检查当前改动是否越界：TODO 声明的「影响文件」+（todo/ops 角色）ACL。',
       roles: READ_ROLES,
       schema: {
         milestone: msParam.optional(),
         repo: repoParam,
         as_role: z
-          .enum(['todo', 'plan', 'main'])
+          .enum(['todo', 'ops', 'plan', 'main'])
           .optional()
           .describe('按哪个角色检查 ACL；默认实现者(todo)，PLAN 验收时用这个看实现方视角'),
       },
       handler: (args, ctx) => {
         const repo = requireRepo(args, ctx);
         const asRole =
-          (args.as_role as Role | undefined) || (ctx.role === 'todo' ? 'todo' : 'plan');
+          (args.as_role as Role | undefined) ||
+          (ctx.role === 'todo' || ctx.role === 'ops' ? ctx.role : 'plan');
         const r = ctx.wf.scopeCheck(repo, args.milestone as string | undefined, asRole, {
-          enforceAcl: asRole === 'todo',
+          enforceAcl: asRole === 'todo' || asRole === 'ops',
         });
         const lines = [
           `${r.pass ? 'PASS' : 'FAIL'} ${r.repo}${r.milestone ? '/' + r.milestone : ''}`,
@@ -998,7 +1007,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       name: 'ops_request',
       description:
         '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。返回 op id；用户批准后用 ops_apply 执行。',
-      roles: ['todo', 'main'],
+      roles: ['todo', 'ops', 'main'],
       schema: {
         target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
         command: z.string().describe('要执行的完整 shell 命令（用户会在看板 review）'),
@@ -1044,14 +1053,14 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       name: 'ops_apply',
       description:
         '执行已批准、未过期、未使用的一次性运维操作；自动记录证据到 docs/evidence/OPS.jsonl。',
-      roles: ['todo', 'main', 'user'],
+      roles: ['todo', 'ops', 'main', 'user'],
       schema: {
         approval: z.string().describe('运维审批 id（可用唯一前缀）'),
         repo: repoParam,
       },
       handler: async (args, ctx) => {
         let repo: string | undefined;
-        if (ctx.role === 'todo') {
+        if (ctx.role === 'todo' || ctx.role === 'ops') {
           if (!ctx.repo) return err('todo 还没有绑定仓库；先 bootstrap(todo, repo)');
           repo = ctx.repo;
           if (args.repo && String(args.repo) !== ctx.repo) {
@@ -1078,7 +1087,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       name: 'ops_approvals',
       description:
         '列出运维审批及其状态（pending/approved/running/expired/used/canceled）；running 表示已启动但结果尚未写回。',
-      roles: ['todo', 'main', 'user'],
+      roles: ['todo', 'ops', 'main', 'user'],
       schema: {},
       handler: (_args, ctx) => {
         const list = ctx.wf.opsApprovals();
@@ -1142,7 +1151,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
 
 function requireRepo(args: Record<string, unknown>, ctx: Ctx): string {
   const explicit = typeof args.repo === 'string' ? args.repo : undefined;
-  if (ctx.role === 'plan' || ctx.role === 'todo') {
+  if (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') {
     if (!ctx.repo) throw new Error(`角色 ${ctx.role} 还没有绑定仓库；先 bootstrap(role, repo)`);
     ctx.wf.repoRef(ctx.repo);
     if (explicit && explicit !== ctx.repo) {
@@ -1175,6 +1184,7 @@ function commitRepo(args: Record<string, unknown>, ctx: Ctx): string {
     !explicit &&
     ctx.role !== 'plan' &&
     ctx.role !== 'todo' &&
+    ctx.role !== 'ops' &&
     sameDir(process.cwd(), ctx.wf.root)
   ) {
     return ROOT_REPO_ID;
@@ -1187,7 +1197,7 @@ function meActor(ctx: Ctx): Actor {
 }
 
 function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
-  if (role === 'plan' || role === 'todo') {
+  if (role === 'plan' || role === 'todo' || role === 'ops') {
     return { role, repo: repo || ctx.repo || ctx.wf.cfg.active_repo || undefined };
   }
   return { role: role as Actor['role'] };
@@ -1210,7 +1220,9 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
   const envRepo = process.env.WF_REPO;
   const requested = opts.role ?? envRole;
   if (requested !== undefined && !isRole(requested)) {
-    process.stderr.write(`[workflow] 无效的 role ${requested}；允许：main, plan, todo, user\n`);
+    process.stderr.write(
+      `[workflow] 无效的 role ${requested}；允许：main, plan, todo, ops, user\n`,
+    );
     process.exit(1);
   }
   const role: Role = (requested as Role | undefined) ?? 'user';
@@ -1223,7 +1235,7 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
       process.exit(1);
     }
   }
-  if ((role === 'plan' || role === 'todo') && !repo) {
+  if ((role === 'plan' || role === 'todo' || role === 'ops') && !repo) {
     process.stderr.write(`[workflow] 角色 ${role} 必须通过 --repo 或 WF_REPO 绑定仓库\n`);
     process.exit(1);
   }
@@ -1241,7 +1253,7 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
       capabilities: { tools: {} },
       instructions: [
         '这是多 agent / 多仓开发的工作流状态机。开始任何工作前，先调用 bootstrap 声明本会话角色：',
-        'bootstrap(role="main" | "plan" | "todo" | "user", repo="<仓库 id>")。',
+        'bootstrap(role="main" | "plan" | "todo" | "ops" | "user", repo="<仓库 id>")。',
         '然后调用 status 看全局、next 看下一步。',
         '规则：不要手改 PLAN.md / TODO-*.md 里的状态（由工具维护）；有歧义用 ask 提问；',
         '问题状态：open → answered（提问方应用结论并回写 PLAN/TODO/decisions）→ closed；只 answer 不 close 会一直未闭合。',

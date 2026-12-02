@@ -15,7 +15,7 @@ git diff 审阅；工具负责状态、门禁、跨会话可见性。
 ─────────                  ──────────────────────────────────
 PLAN.md / TODO-Mn.md   →   解析、状态推导、下一步
 docs/agent-questions.md →  问答板、阻塞判定、前端回答
-角色边界（main/plan/todo）→  MCP 工具权限 + Claude Code hook 拦截
+角色边界（main/plan/todo/ops）→  MCP 工具权限 + Claude Code hook 拦截
 验收与提交               →  证据自动记录、禁止自验、一次性审批
 ```
 
@@ -124,6 +124,7 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 - **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 user 和 main。
 - **幂等**：带 `idempotency_key` 的重复发送只产生一条。
 - **ACL**：`todo@repo → plan@同仓`；`todo → main` 仅 `alert`；`plan → main`；`plan → todo@同仓`；
+  `ops → main`；`ops → user` 仅 `alert`；
   `plan → user` 仅 `alert`；`main`/`user`/`system` 不受限；跨仓必须经 main。
 - **唤醒另一个 agent**：交互式 Claude Code 会话无法被本进程注入文本。用看板
   **中转站**：它按收件人汇总待处理消息，并生成含 bootstrap、消息 ID、ack/close
@@ -189,7 +190,7 @@ claim/complete/accept/reject。
 
 - 看板：`http://127.0.0.1:7788`
   - 问题收件箱：直接选选项、写决定 → 回写 Markdown，agent 下一次 `questions` 就能看到。**不用再复制粘贴转发。**
-  - 消息：未读 / blocking / 审批请求，点“标记已处理”即 ack。
+  - 消息：未读 / blocking / 审批请求，点“标记已处理”即 ack；也可以直接“取消消息”。
   - 批准提交：review 完 diff 点“批准”，agent 才能 `commit`。
   - 切换 active repo。
 - 终端等价物：`mpt-workflow answer Q-005 --answer "..."`、`mpt-workflow approve <id>`、
@@ -319,17 +320,17 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `status` / `next` / `doctor` | 全部 | 状态、下一步、环境体检 |
 | `questions` | 全部 | 列出问题 |
 | `ask` / `answer` / `close` | 全部（按被问方） | 问答生命周期 |
-| `milestone_claim` | todo/main | 领取 M |
+| `milestone_claim` | todo/ops/main | 领取 M |
 | `milestone_complete` | todo/main | 实现完成 → 待验收 |
-| `evidence_run` | todo/plan/main | 执行命令并记录证据 |
+| `evidence_run` | todo/plan/ops/main | 执行命令并记录证据 |
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请一次性写权限或白名单变更 |
-| `ops_request` | todo/main | 请求用户批准部署/重启/回滚 |
-| `ops_apply` | todo/main/user | 执行已批准、未过期的一次性运维操作 |
-| `ops_approvals` | todo/main/user | 列出运维审批状态 |
+| `ops_request` | todo/ops/main | 请求用户批准部署/重启/回滚 |
+| `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
+| `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
 | `phase_activate` | main/user | 激活仓（串行锁）；切阶段需显式 `accept_previous` |
 | `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | 定向消息 |
 | `wait_message` | 全部 | 长轮询等新消息（30–120s） |
@@ -357,7 +358,7 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
   新的 `commit_request` 会让同一仓的旧待批准请求失效；已失效的请求默认隐藏在“显示已失效”后。
 - 自动刷新不会抢输入焦点；写失败用固定 toast 提示；仓库卡片可直接“设为 active”。
 
-唯一写操作：回答问题、关闭问题、批准提交、批准/取消运维操作、ack / 标记已读消息、切换 active repo。
+唯一写操作：回答问题、关闭问题、批准提交、批准/取消运维操作、ack/取消/标记已读消息、切换 active repo。
 
 ## 运维
 

@@ -40,9 +40,9 @@ output is human-facing and may be reworded; agents must not parse it.
 | `broadcast` | `main` | `kind`, `subject`, `body`, `refs` |
 | `presence` | all | `session` |
 | `escalate` | all | `id`, `reason` |
-| `milestone_claim` | `todo`, `main` | `milestone`, `repo` |
-| `milestone_complete` | `todo`, `main` | `milestone`, `repo` |
-| `evidence_run` | `todo`, `plan`, `main` | `command`, `milestone`, `repo`, `cwd`, `timeout_ms` |
+| `milestone_claim` | `todo`, `ops`, `main` | `milestone`, `repo` |
+| `milestone_complete` | `todo`, `ops`, `main` | `milestone`, `repo` |
+| `evidence_run` | `todo`, `plan`, `ops`, `main` | `command`, `milestone`, `repo`, `cwd`, `timeout_ms` |
 | `milestone_accept` | `plan`, `main` | `milestone`, `repo`, `note`, `force` |
 | `milestone_reject` | `plan`, `main` | `milestone`, `reason`, `repo` |
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
@@ -50,9 +50,9 @@ output is human-facing and may be reworded; agents must not parse it.
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
 | `commit_whitelist` | `main`, `user` | `action`, `paths` |
 | `markdown_allow` | `main`, `user` | `action`, `repo`, `paths`, `whitelist_action`, `reason` |
-| `ops_request` | `todo`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
-| `ops_apply` | `todo`, `main`, `user` | `approval`, `repo` |
-| `ops_approvals` | `todo`, `main`, `user` | — |
+| `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
+| `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
+| `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_activate` | `main`, `user` | `repo`, `phase`, `accept_previous` |
 
 New optional inputs may be added in a minor release. New tools may be added.

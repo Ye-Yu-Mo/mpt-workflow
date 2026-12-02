@@ -85,7 +85,7 @@ legacy derived state for hand-written files. The asker owns the final step:
 apply the answer to `PLAN.md`/`TODO-Mn.md`/`decisions`, then `close`; an
 answered-but-unclosed question stays visible in `next`.
 
-**Message**: `queued → unread → read → acked`, plus `expired` / `failed`.
+**Message**: `queued → unread → read → acked`, plus `expired` / `failed` / `canceled`.
 Delivery is at-least-once: the message is written before any wake-up attempt.
 
 **Program phase**: `planned → active → accepted → done`. Only one repository is
@@ -101,6 +101,7 @@ is refused unless `accept_previous=true`, in which case the old phase moves to
 | `main` | `main` | umbrella `docs/**`, `CLAUDE.md`, and repo `PLAN.md`/`TODO-*.md`/`docs/**`; extra Markdown via `main_markdown_allow` or an approved write grant; no source |
 | `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**`; no source, no other repos |
 | `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`; no umbrella |
+| `ops` | `ops@repo` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones |
 | `user` | `user` | everything |
 
 `main` may write additional Markdown in a component repo when the repo-relative
@@ -205,6 +206,7 @@ ever justifies it.
 
 - **Send ACL** mirrors the role model: `todo@repo → plan@repo`,
   `todo → main` (alert only), `plan → main`, `plan → todo@repo`,
+  `ops → main`, `ops → user` (alert only),
   `plan → user` (alert only); `main`, `user`, `system` unrestricted.
 - **Idempotency** is keyed by an explicit `idempotency_key`. Workflow-emitted
   events derive a key from `program:repo:event:milestone[:sha][:actor]`, so
