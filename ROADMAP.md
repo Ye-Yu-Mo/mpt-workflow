@@ -81,6 +81,7 @@ larger feature surface.
   Bash redirects, so missing milestones, status, impact files or acceptance
   checks cannot land silently.
 - [x] Release `1.8.0`.
+- [x] Release `1.8.1` (commit_request on an unborn HEAD).
 
 ## 1.7 — editable commit whitelist
 
