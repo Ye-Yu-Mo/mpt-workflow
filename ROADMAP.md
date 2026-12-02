@@ -75,6 +75,13 @@ larger feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.9 — roles and message control
+
+- [x] Dedicated `ops` role for ops repos.
+- [x] main Markdown whitelist and one-off write grants with dedicated approval.
+- [x] Cancel sent messages from the dashboard/API.
+- [x] Release `1.9.0`.
+
 ## 1.8 — PLAN/TODO format enforcement
 
 - [x] `pretool` validates PLAN/TODO content from Write/Edit and refuses agent
