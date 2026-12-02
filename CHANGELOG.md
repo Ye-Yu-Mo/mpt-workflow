@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Messages can be canceled from the dashboard or API (`canceled` status), by the
+  sender or the user. Canceled messages leave the inbox/relay, stop blocking,
+  and keep an audit record.
+- Dedicated `ops` role for ops repos: it can write PLAN/TODO/docs/source in its
+  bound repo, claim/complete milestones, run evidence and request/apply ops
+  actions, but cannot accept its own milestones. Replaces the `todo@ops` /
+  `plan@ops` split.
+- `main` can write additional component-repo Markdown through a global
+  `main_markdown_allow` whitelist or a 30-minute exact-path write grant.
+  `markdown_allow` requests either form; users approve with
+  `mpt-workflow markdown-approve` or the dashboard card. Whitelist changes are
+  separate approvals and write `program.yaml`; direct `main` writes to
+  `program.yaml` are refused. Protected paths stay refused.
+
 ## [1.8.1] - 2026-12-02
 
 ### Fixed

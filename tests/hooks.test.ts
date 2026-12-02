@@ -256,6 +256,49 @@ test('blocking questions block mutating tools only in their repo', {
   assert.equal(hookStatus('todo', 'repo-b', b, 'Bash', { command: 'ls' }).status, 0);
 });
 
+test('main can write Markdown after whitelist or a write grant', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  const wf = new Workflow(root);
+  const readme = path.join(a, 'README.md');
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: readme, content: '# r\n' }).status,
+    2,
+  );
+
+  const wl = wf.requestMarkdown({
+    kind: 'whitelist',
+    paths: ['README.md'],
+    whitelistAction: 'add',
+    reason: 'main owns README',
+    role: 'main',
+  });
+  wf.approveMarkdown(wl.id);
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: readme, content: '# r\n' }).status,
+    0,
+  );
+
+  const changelog = path.join(a, 'CHANGELOG.md');
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: changelog, content: '# c\n' }).status,
+    2,
+  );
+  const grant = wf.requestMarkdown({
+    kind: 'write',
+    repoId: 'repo-a',
+    paths: ['CHANGELOG.md'],
+    reason: 'one-off changelog edit',
+    role: 'main',
+  });
+  wf.approveMarkdown(grant.id);
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: changelog, content: '# c\n' }).status,
+    0,
+  );
+});
+
 test('pretool validates PLAN/TODO format before writing', {
   skip: !fs.existsSync(CLI),
 }, () => {

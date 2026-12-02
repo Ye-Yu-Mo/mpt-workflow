@@ -5,6 +5,7 @@ import { findRoot, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
 import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
+import { isMarkdownPath } from './markdown-allow.js';
 import { QUESTION_STATUS_HELP } from './questions.js';
 import { type RoleLease, readRoleLease, sessionLabel } from './session.js';
 import { readApproval } from './state.js';
@@ -49,14 +50,14 @@ function repoFor(wf: Workflow, abs: string, lease: RoleLease | null): string | n
 }
 
 function leaseBoundRepo(wf: Workflow, lease: RoleLease): { id: string; abs: string } | null {
-  if (lease.role !== 'plan' && lease.role !== 'todo') return null;
+  if (lease.role !== 'plan' && lease.role !== 'todo' && lease.role !== 'ops') return null;
   if (!lease.repo) return null;
   return wf.repoRefs().find((r) => r.id === lease.repo) ?? null;
 }
 
 function leaseError(wf: Workflow, lease: RoleLease): string | null {
-  if (!isRole(lease.role)) return `无效角色 ${String(lease.role)}；允许 main/plan/todo/user`;
-  if (lease.role === 'plan' || lease.role === 'todo') {
+  if (!isRole(lease.role)) return `无效角色 ${String(lease.role)}；允许 main/plan/todo/ops/user`;
+  if (lease.role === 'plan' || lease.role === 'todo' || lease.role === 'ops') {
     if (!lease.repo) return `角色 ${lease.role} 没有绑定仓库（WF_REPO）`;
     if (!wf.repoRefs().some((r) => r.id === lease.repo)) {
       return `角色 ${lease.role} 绑定的仓库 ${lease.repo} 不存在`;
@@ -173,13 +174,31 @@ function runPretoolInner(): number {
       : repoId
         ? wf.repoRef(repoId).abs
         : path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId ?? '', repoAbs, repos);
-    if (!d.allowed) {
+    const d = checkAcl(
+      lease.role,
+      abs,
+      wf.root,
+      repoId ?? '',
+      repoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+    );
+    const owned = wf.repoForPath(abs);
+    const rel = owned ? path.relative(owned.abs, abs).split(path.sep).join('/') : '';
+    const markdownGrant =
+      lease.role === 'main' &&
+      owned !== null &&
+      isMarkdownPath(rel) &&
+      wf.markdownWriteAllowed(owned.id, rel).allowed;
+    if (!d.allowed && !markdownGrant) {
       process.stderr.write(
         `[workflow] 拒绝写入：${d.reason}\n` +
           `角色 ${lease.role}` +
           (lease.repo ? `（绑定 ${lease.repo}）` : '') +
-          `\n如果这是必要的跨角色操作，请让用户执行，或向对应 agent 提问。\n`,
+          `\n如果这是必要的跨角色操作，请让用户执行，或向对应 agent 提问。\n` +
+          (lease.role === 'main'
+            ? 'Markdown 可加入白名单，或用 markdown_allow 申请一次性写审批。\n'
+            : ''),
       );
       return 2;
     }
@@ -255,14 +274,15 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
 
 /** Open blocking questions stop the implementer, for every mutating tool. */
 function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
-  if (lease.role !== 'todo') return null;
+  if (lease.role !== 'todo' && lease.role !== 'ops') return null;
+  const target = lease.role === 'ops' ? 'main' : 'plan';
   const blocking = wf
     .allQuestions()
     .filter(
       (q) =>
         q.blocking &&
         q.status === 'open' &&
-        String(q.to).toLowerCase() === 'plan' &&
+        String(q.to).toLowerCase() === target &&
         (!q.repo || q.repo === lease.repo),
     );
   if (!blocking.length) return null;
@@ -298,10 +318,10 @@ function guardBash(
       : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需要用户批准）。\n';
   }
   const cliOp =
-    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel)\b/.test(
       cmd,
     ) ||
-    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel)\b/.test(
+    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel)\b/.test(
       cmd,
     );
   if (lease.role !== 'user' && cliOp) {
@@ -320,8 +340,25 @@ function guardBash(
       : repoId
         ? wf.repoRef(repoId).abs
         : path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId ?? '', repoAbs, repos);
-    if (!d.allowed) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
+    const d = checkAcl(
+      lease.role,
+      abs,
+      wf.root,
+      repoId ?? '',
+      repoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+    );
+    const ownedTarget = wf.repoForPath(abs);
+    const relTarget = ownedTarget
+      ? path.relative(ownedTarget.abs, abs).split(path.sep).join('/')
+      : '';
+    const markdownGrant =
+      lease.role === 'main' &&
+      ownedTarget !== null &&
+      isMarkdownPath(relTarget) &&
+      wf.markdownWriteAllowed(ownedTarget.id, relTarget).allowed;
+    if (!d.allowed && !markdownGrant) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
     if (lease.role !== 'user' && planOrTodoPath(wf, abs)) {
       return '[workflow] PLAN.md / TODO-Mn.md 必须用 Write/Edit 工具写入，以便校验格式。\n';
     }
@@ -511,7 +548,7 @@ export function runPreCommit(): number {
   }
   const role: Role = roleRaw;
   const bound = lease ? leaseBoundRepo(wf, lease) : null;
-  if ((role === 'plan' || role === 'todo') && !bound) {
+  if ((role === 'plan' || role === 'todo' || role === 'ops') && !bound) {
     process.stderr.write(`[workflow] 角色 ${role} 没有有效的绑定仓库；拒绝提交\n`);
     return 1;
   }
@@ -541,7 +578,7 @@ export function runPreCommit(): number {
   for (const f of files) {
     if (skipped(f)) continue;
     const abs = path.join(owned.abs, f);
-    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos);
+    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos, wf.mainMarkdownAllow());
     if (!d.allowed) violations.push(`${f}: ${d.reason}`);
   }
 
@@ -549,7 +586,7 @@ export function runPreCommit(): number {
   // scope check (plan/main may add planning docs).
   const st = wf.repoState(owned.id);
   const m = st.currentMilestone;
-  if (role === 'todo' && m?.todoFile) {
+  if ((role === 'todo' || role === 'ops') && m?.todoFile) {
     const todo = path.join(wf.root, m.todoFile);
     const todoDoc = parseTodoSafe(todo);
     if (todoDoc?.allowedFiles.length) {

@@ -13,6 +13,7 @@ import {
   setRoleLease,
 } from './core/hooks.js';
 import { formatInitResult, init } from './core/init.js';
+import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, type MessageKind } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
@@ -55,8 +56,11 @@ function usage(): string {
   mpt-workflow ops-approve <op-id> [--root DIR]
   mpt-workflow ops-run <op-id> [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
+  mpt-workflow markdown-list [--root DIR]
+  mpt-workflow markdown-approve <md-id> [--root DIR]
+  mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
   mpt-workflow activate <repo|-> [--root DIR]
-  mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID] [--root DIR]
+  mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
   mpt-workflow mcp [--root DIR] [--role ROLE] [--repo NAME]
@@ -425,13 +429,15 @@ async function main() {
         const fromRole = ((flags.from as string) || lease?.role || 'user') as Role;
         const fromRepo =
           (flags['from-repo'] as string) ||
-          (fromRole === 'plan' || fromRole === 'todo' ? lease?.repo : undefined);
+          (fromRole === 'plan' || fromRole === 'todo' || fromRole === 'ops'
+            ? lease?.repo
+            : undefined);
         if (!flags.to)
-          throw new Error('用法: mpt-workflow send --to <main|plan|todo|user> --subject TEXT');
+          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops|user> --subject TEXT');
         const toRole = String(flags.to);
         const toRepo =
           (flags['to-repo'] as string) ||
-          (toRole === 'plan' || toRole === 'todo' ? lease?.repo : undefined);
+          (toRole === 'plan' || toRole === 'todo' || toRole === 'ops' ? lease?.repo : undefined);
         let refs: Record<string, string> = {};
         if (typeof flags.refs === 'string') {
           try {
@@ -604,6 +610,52 @@ async function main() {
         return;
       }
 
+      case 'markdown-list': {
+        const wf = resolveWorkflow(flags);
+        const globs = wf.mainMarkdownAllow();
+        console.log('Markdown 白名单:');
+        if (!globs.length) console.log('  （空）');
+        for (const g of globs) console.log(`  - ${g}`);
+        const list = wf.markdownRequests();
+        if (!list.length) {
+          console.log('没有 Markdown 审批。');
+          return;
+        }
+        console.log('Markdown 审批:');
+        for (const r of list) {
+          const state = markdownRequestState(r);
+          console.log(
+            `${r.id} [${state}] ${r.kind}${r.repo ? ` ${r.repo}:` : ':'} ${r.paths.join(', ')}`,
+          );
+          console.log(`    reason: ${r.reason}`);
+          if (r.grant_expires_at) console.log(`    写权限至: ${r.grant_expires_at}`);
+        }
+        return;
+      }
+
+      case 'markdown-approve': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow markdown-approve <md-id>');
+        const r = wf.approveMarkdown(id, 'user');
+        console.log(
+          r.kind === 'whitelist'
+            ? `已应用 Markdown 白名单变更 ${r.id}。记得通过 root commit 提交 program.yaml。`
+            : `已批准 Markdown 写权限 ${r.id}（30 分钟）。`,
+        );
+        return;
+      }
+
+      case 'markdown-cancel': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow markdown-cancel <md-id> [--reason TEXT]');
+        const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
+        const r = wf.cancelMarkdown(id, 'user', reason);
+        console.log(`已取消 Markdown 审批 ${r.id}。`);
+        return;
+      }
+
       case 'ops-cancel': {
         const wf = resolveWorkflow(flags);
         const id = positional[1];
@@ -659,9 +711,9 @@ async function main() {
       case 'role': {
         const wf = resolveWorkflow(flags);
         const role = (positional[1] || '') as Role;
-        if (!['main', 'plan', 'todo', 'user'].includes(role)) {
+        if (!['main', 'plan', 'todo', 'ops', 'user'].includes(role)) {
           throw new Error(
-            '用法: mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID]',
+            '用法: mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID]',
           );
         }
         const repo = typeof flags.repo === 'string' ? flags.repo : undefined;
@@ -677,7 +729,7 @@ async function main() {
       case 'acl': {
         const role = positional[1] || 'todo';
         if (!isRole(role)) {
-          throw new Error('用法: mpt-workflow acl <main|plan|todo|user>');
+          throw new Error('用法: mpt-workflow acl <main|plan|todo|ops|user>');
         }
         console.log(describeAcl(role));
         return;

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { realPath, relTo, within } from './fsutil.js';
 import { matchGlob } from './glob.js';
+import { isMarkdownPath } from './markdown-allow.js';
 import type { Role } from './types.js';
 
 export interface AclRule {
@@ -48,6 +49,9 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'root', glob: '.mcp.json' },
       { base: 'root', glob: '.git/**' },
       { base: 'root', glob: '.workflow/runtime/**' },
+      // main changes config through tools, so the Markdown whitelist cannot be
+      // edited without the dedicated approval flow.
+      { base: 'root', glob: '.workflow/program.yaml' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
       { base: 'repo', glob: '.git/**' },
@@ -73,6 +77,21 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: 'Cargo.lock' },
       { base: 'repo', glob: 'rust-toolchain.toml' },
       { base: 'repo', glob: 'config/**' },
+      { base: 'root', glob: '**' },
+      { base: 'repo', glob: '.claude/**' },
+      { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.git/**' },
+      { base: 'repo', glob: '.workflow/**' },
+      { base: 'repo', glob: 'docs/agent-questions.md' },
+      { base: 'repo', glob: 'docs/evidence/**' },
+    ],
+  },
+
+  ops: {
+    // A dedicated ops agent plans and executes inside its own ops repo; it
+    // cannot accept its own work (accept/reject stays plan/main).
+    allow: [{ base: 'repo', glob: '**' }],
+    deny: [
       { base: 'root', glob: '**' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
@@ -150,6 +169,7 @@ export function checkAcl(
   repoId: string,
   repoAbs: string,
   allRepos: { id: string; abs: string }[] = [],
+  mainMarkdownAllow: string[] = [],
 ): AclDecision {
   const acl = ACL[role];
   const { scope, normalized, ownerRepo } = resolveScope(absPath, root, repoId, repoAbs, allRepos);
@@ -172,6 +192,26 @@ export function checkAcl(
   // `.Claude/settings.json` cannot slip past the `.claude/**` deny rule.
   const matchPath = normalized.toLowerCase();
   const matches = (r: AclRule) => r.base === scope && matchGlob(matchPath, r.glob.toLowerCase());
+
+  // main may write extra Markdown from a global whitelist, but never in the
+  // enforcement plane or machine-managed evidence/status files.
+  const markdownProtected = [
+    '.git/**',
+    '.claude/**',
+    '.mcp.json',
+    '.workflow/**',
+    'docs/agent-questions.md',
+    'docs/evidence/**',
+  ].some((g) => matchGlob(matchPath, g));
+  if (
+    role === 'main' &&
+    scope === 'repo' &&
+    isMarkdownPath(normalized) &&
+    !markdownProtected &&
+    mainMarkdownAllow.some((g) => matchGlob(matchPath, g.toLowerCase()))
+  ) {
+    return { ...base, allowed: true, reason: `允许 main 写白名单 Markdown: ${normalized}` };
+  }
 
   if (acl.deny.some(matches)) {
     return {

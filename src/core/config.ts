@@ -71,6 +71,9 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
     root_commit_allow: Array.isArray(cfg.root_commit_allow)
       ? cfg.root_commit_allow.map((g) => String(g).trim()).filter(Boolean)
       : undefined,
+    main_markdown_allow: Array.isArray(cfg.main_markdown_allow)
+      ? cfg.main_markdown_allow.map((g) => String(g).trim()).filter(Boolean)
+      : undefined,
   };
 }
 
@@ -91,6 +94,9 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
     phases: cfg.phases,
     contracts: cfg.contracts,
     ...(cfg.root_commit_allow !== undefined ? { root_commit_allow: cfg.root_commit_allow } : {}),
+    ...(cfg.main_markdown_allow !== undefined
+      ? { main_markdown_allow: cfg.main_markdown_allow }
+      : {}),
   };
 
   // Update only the keys that changed, so hand-written comments and unknown

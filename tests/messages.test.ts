@@ -116,6 +116,35 @@ test('offline delivery: queued -> unread on next bootstrap, then acked', () => {
   assert.ok(wf2.msgs.get(message.id)?.read_at, 'ack implies read');
 });
 
+test('a sent message can be canceled by the user or sender', () => {
+  const { wf } = fixture();
+  const { message } = wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'cancel me',
+    blocking: true,
+  });
+  assert.ok(wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.throws(
+    () => wf.msgs.cancel(message.id, { role: 'plan', repo: 'repo-a' }),
+    /只有发送方或用户/,
+  );
+  const canceled = wf.msgs.cancel(message.id, { role: 'user' }, 'not needed');
+  assert.equal(canceled?.status, 'canceled');
+  assert.ok(!wf.msgs.forActor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.ok(!wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+
+  const second = wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'acked',
+  }).message;
+  wf.msgs.ack(second.id);
+  assert.throws(() => wf.msgs.cancel(second.id, { role: 'user' }), /已 ack/);
+});
+
 test('idempotency key produces one message', () => {
   const { wf } = fixture();
   const a = wf.msgs.send({

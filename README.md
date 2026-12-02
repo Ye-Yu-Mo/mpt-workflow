@@ -59,7 +59,7 @@ evidence, one-shot commit approvals, and persistent messaging between agents.
                                  │            │           │
                             ┌────▼────────────▼───────────▼────┐
                             │  Claude Code sessions by role    │
-                            │  main · plan@repo · todo@repo    │
+                            │ main · plan@repo · todo@repo · ops@repo │
                             └───────────────┬──────────────────┘
                                             │
                                    ┌────────▼─────────┐
@@ -271,7 +271,7 @@ commit(repo="root", approval="ap-...")
 ```
 
 `repo` may be omitted when the MCP process runs at the umbrella root. Only
-`main` and `user` may commit it — `plan`/`todo` are refused, and `root` does not
+`main` and `user` may commit it — `plan`/`todo`/`ops` are refused, and `root` does not
 change the repo binding of a session.
 
 A root commit may contain **only** these paths:
@@ -294,6 +294,27 @@ repositories/gitlinks, `.workflow/runtime/**`, `.mcp.json`, `.claude/**`, `.git/
 and ad-hoc files. The approval is bound to the working tree and staged hashes
 like any other commit; a later edit makes it stale. Root commits are local only;
 `git push` stays a human action.
+
+### Main writing Markdown in a component repo
+
+`main` can always write `PLAN.md`, `TODO-*.md`, `docs/**` and `MS-*/**`. For
+other Markdown (for example `README.md` or `CHANGELOG.md`), there are two ways:
+
+```text
+# standing permission: propose a whitelist change (needs user approval)
+markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
+               reason="main maintains the repo README")
+# one-off: request exact-path write access for 30 minutes
+markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
+               reason="update the release note")
+# user approves with: mpt-workflow markdown-approve md-...
+```
+
+The whitelist lives in `.workflow/program.yaml` as `main_markdown_allow`
+(global repo-relative globs). Approving a whitelist request writes the config
+immediately, but the change still appears in the next umbrella commit approval.
+Direct `Write` to `program.yaml` is refused for `main`; use the config tools.
+Granted paths must still pass the normal commit approval.
 
 ### Ops actions (deploy/restart/rollback)
 
@@ -375,6 +396,7 @@ mpt-workflow watch --role main
   to `user` and `main`.
 - **Send ACL.** `todo@repo → plan@same-repo`; `todo → main` only for `alert`;
   `plan → main`; `plan → todo@same-repo`; `plan → user` only for `alert`;
+  `ops → main`; `ops → user` only for `alert`;
   `main`, `user` and `system` are unrestricted. Cross-repo traffic goes through
   `main`.
 - **Waking another agent.** An interactive Claude Code session cannot be
@@ -395,7 +417,7 @@ mpt-workflow watch --role main
 - repo cards with a milestone track, evidence and current state
 - question inbox — answer inline (writes back to Markdown, notifies the asker),
   adopt the recommendation, or copy a relay message
-- message panel with read/ack and **未读 / blocking / 全部** filters
+- message panel with read/ack/cancel and **未读 / blocking / 全部** filters
 - **Relay station** — pending messages for `plan@repo`, `todo@repo` and `main`
   grouped by recipient, each with a ready-to-paste prompt (bootstrap, message
   IDs, ack and question-close rules). Interactive Claude Code sessions cannot be
@@ -445,15 +467,16 @@ state threshold.
 | `status` / `next` / `doctor` | all | state, recommended action, environment checks |
 | `questions` | all | list questions |
 | `ask` / `answer` / `close` | by addressee | question lifecycle |
-| `milestone_claim` / `milestone_complete` | todo, main | start / finish implementation |
-| `evidence_run` | todo, plan, main | execute a command, record exit code + tree oid + output |
+| `milestone_claim` / `milestone_complete` | todo, ops, main | start / finish implementation |
+| `evidence_run` | todo, plan, ops, main | execute a command, record exit code + tree oid + output |
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
-| `ops_request` | todo, main | request user approval for a deploy/restart/rollback |
-| `ops_apply` | todo, main, user | execute an approved, unexpired ops action once |
-| `ops_approvals` | todo, main, user | list pending/approved/expired ops approvals |
+| `markdown_allow` | main, user | list Markdown access, request a one-off write or a whitelist change |
+| `ops_request` | todo, ops, main | request user approval for a deploy/restart/rollback |
+| `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
+| `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
 | `phase_activate` | main, user | serial repo lock; phase switch is explicit (`accept_previous`) |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages |
 | `wait_message` | all | long-poll for the next message |
@@ -508,7 +531,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (29 tools)
+src/mcp/      MCP server (30 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

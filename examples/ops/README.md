@@ -1,8 +1,8 @@
 # Ops example
 
 A dedicated `ops` repository for packaging, deployment, pre-flight checks, smoke
-tests, run summaries and decisions. The ops agent is a normal `todo@ops` session;
-`main` plans the run, activates the repo, accepts and requests the commit.
+tests, run summaries and decisions. The ops agent uses the dedicated `ops` role;
+`main` activates the repo, accepts the run and requests the commit.
 
 ```bash
 cd examples/ops/ops
@@ -15,7 +15,7 @@ mpt-workflow activate ops
 
 What to try:
 
-1. `WF_ROLE=todo WF_REPO=ops claude` — run `bootstrap(todo, ops)`, claim `M1`,
+1. `WF_ROLE=ops WF_REPO=ops claude` — run `bootstrap(ops, ops)`, claim `M1`,
    run `scripts/preflight.sh` through `evidence_run`, and follow the TODO.
 2. Before the deploy step, call
    `ops_request(target="staging", summary="用 v1.2.3 artifact 重启 service",
