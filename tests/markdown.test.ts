@@ -74,6 +74,13 @@ test('main Markdown whitelist is empty by default and can be approved', () => {
     wf.mainMarkdownAllow(),
   );
   assert.equal(after.allowed, true);
+  assert.equal(
+    checkAcl('main', path.join(root, '.workflow/program.yaml'), root, '', root, [
+      { id: 'repo-a', abs: repo },
+    ]).allowed,
+    false,
+    'main cannot edit the whitelist config directly',
+  );
 });
 
 test('a write grant is path-level, temporary and can be canceled', () => {
