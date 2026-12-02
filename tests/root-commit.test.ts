@@ -96,6 +96,33 @@ test('main can commit umbrella docs through the approval flow', () => {
   assert.ok(!wf.programStatus().next.some((n) => n.action === '提交伞仓文档'));
 });
 
+test('root commit works before the first commit (unborn HEAD)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-root-unborn-'));
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.workflow'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# umbrella\n');
+  fs.writeFileSync(path.join(root, 'docs/a.md'), 'a\n');
+  fs.writeFileSync(path.join(root, '.workflow/.gitignore'), 'runtime/\n');
+  fs.writeFileSync(
+    path.join(root, '.workflow/program.yaml'),
+    'program: unborn\nschema_version: 1\nrepos: []\nphases: []\nactive_repo: null\ncontracts: []\n',
+  );
+  for (const args of [
+    ['init', '-q'],
+    ['config', 'user.email', 't@example.com'],
+    ['config', 'user.name', 't'],
+  ]) {
+    git(root, args);
+  }
+  const wf = new Workflow(root);
+  const req = wf.requestCommit({ repoId: 'root', message: 'docs: initial', role: 'main' });
+  assert.ok(req.files.includes('CLAUDE.md'));
+  wf.approve(req.approval.id);
+  const res = wf.commitApproved({ repoId: 'root', approvalId: req.approval.id, role: 'main' });
+  assert.ok('head' in res && res.head);
+  assert.equal(git(root, ['log', '-1', '--format=%s']).trim(), 'docs: initial');
+});
+
 test('main can edit the root commit whitelist', () => {
   const { root, wf } = fixture();
   fs.mkdirSync(path.join(root, 'release'), { recursive: true });
