@@ -1272,7 +1272,9 @@ export class Workflow {
     opts: { staged?: boolean; env?: NodeJS.ProcessEnv; tree?: string } = {},
   ): void {
     const gi = gitInfo(this.root);
-    if (!gi.available) throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+    if (!gi.available && gi.error !== 'no commits yet') {
+      throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+    }
     if (files.length === 0) throw new Error('伞仓没有可提交的改动');
     const allow = this.rootCommitAllow();
     const bad = files.filter((f) => !isRootCommitAllowed(f, allow));
@@ -1327,7 +1329,9 @@ export class Workflow {
         throw new Error(`只有 main/user 能提交伞仓；当前角色 ${input.role}`);
       }
       const gi = gitInfo(this.root);
-      if (!gi.available) throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+      if (!gi.available && gi.error !== 'no commits yet') {
+        throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+      }
       const changed = allChangedFiles(this.root);
       if (changed.length === 0) throw new Error('伞仓没有可提交的改动');
       const selected = this.normalizeSelected(input.files);

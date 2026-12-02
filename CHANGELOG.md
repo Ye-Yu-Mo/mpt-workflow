@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `commit_request` works in a repository whose HEAD is unborn (no first commit):
+  the temporary index starts empty instead of running `git read-tree` on an
+  empty object name. Both component repos and the umbrella root are covered.
+
 ## [1.8.0] - 2026-12-02
 
 ### Added
