@@ -126,6 +126,8 @@ test('dashboard renders from a live API', async () => {
     beforeParse(window) {
       window.fetch = ((input: string | URL, init?: RequestInit) =>
         fetch(new URL(String(input), base), init)) as typeof window.fetch;
+      window.AbortController =
+        globalThis.AbortController as unknown as typeof window.AbortController;
       window.matchMedia = ((q: string) => ({
         matches: false,
         media: q,
@@ -286,7 +288,11 @@ test('dashboard renders from a live API', async () => {
     }
     assert.equal((doc.querySelector('#modal') as HTMLElement).hidden, false, 'diff modal opens');
     assert.match(doc.querySelector('#modal-body')?.textContent || '', /feat: web-diff/);
+    const diffText = Array.from(doc.querySelectorAll('#modal-body .diff'))
+      .map((n) => n.textContent || '')
+      .join('\n');
     assert.ok(doc.querySelector('#modal-body .diff'), 'diff pre rendered');
+    assert.match(diffText, /fn f\(\) \{ 2 \}/);
     (doc.querySelector('#modal-close') as HTMLElement).dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -356,6 +362,28 @@ test('dashboard rejects encoded path traversal ids', async () => {
   }
 });
 
+test('dashboard security headers and hardlink guard', async () => {
+  const { root, abs, wf } = fixture();
+  const server = await startWebServer(wf, 0);
+  try {
+    const page = await fetch(`${server.url}/`);
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    assert.match(page.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+
+    const outside = path.join(root, 'outside-secret.txt');
+    fs.writeFileSync(outside, 'TOP-SECRET\n');
+    const link = path.join(abs, 'docs/hardlink.txt');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.linkSync(outside, link);
+    const res = await fetch(
+      `${server.url}/api/files?repo=repo-a&path=${encodeURIComponent('docs/hardlink.txt')}`,
+    );
+    assert.equal(res.status, 403);
+  } finally {
+    await server.close();
+  }
+});
+
 test('approval API tracks the staged snapshot, not worktree noise', async () => {
   const { abs, wf } = fixture();
   fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 3 }\n');
@@ -370,7 +398,7 @@ test('approval API tracks the staged snapshot, not worktree noise', async () => 
     res = await fetch(`${server.url}/api/approvals`);
     list = (await res.json()) as { stale?: boolean; worktree_changed?: boolean }[];
     assert.equal(list[0]?.stale, false, 'staging does not change the snapshot');
-    assert.equal(list[0]?.worktree_changed, false);
+    assert.equal(list[0]?.worktree_changed, true);
 
     git(abs, ['commit', '-qm', 'advance']);
     res = await fetch(`${server.url}/api/approvals`);

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Dashboard approval diff now renders the approved staged snapshot, not the
+  real index; a stale/late diff response can no longer overwrite a newer modal.
+- Frontend QA hardening: bounded relay/message lists, expandable long messages,
+  long-id wrapping, initial card placeholders, refresh queueing, CSP/X-Frame-Options,
+  hardlink-safe `/api/files`, read-only messages GET, success/confirmation
+  feedback, keyboard-scrollable diff/command/timeout regions, contrast and
+  draft-key fixes. `/api/approvals` filters resolved approvals before git work,
+  `worktree_changed` compares the approval snapshot, and `/api/status` no longer
+  ships full evidence output.
+
 ## [1.10.0] - 2026-12-03
 
 ### Fixed
