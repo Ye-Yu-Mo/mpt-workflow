@@ -75,6 +75,14 @@ larger feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.10 — intake, incidents and QA hardening
+
+- [x] `main` intake rule with blocking user questions before large plans.
+- [x] Incident break-glass with mandatory `docs/incidents/<id>.md` postmortem.
+- [x] QA hardening for ops role, Markdown grants, message cancellation and
+  dashboard layout.
+- [x] Release `1.10.0`.
+
 ## 1.9 — roles and message control
 
 - [x] Dedicated `ops` role for ops repos.
