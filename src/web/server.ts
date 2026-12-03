@@ -7,10 +7,11 @@ import { exists, readText, realPath, within } from '../core/fsutil.js';
 import {
   diffStat,
   diffStatStaged,
+  diffStatTree,
   diffUnified,
   diffUnifiedStaged,
+  diffUnifiedTree,
   gitInfo,
-  hasUnstagedChanges,
   recentLog,
   treeExists,
   workingTreeHash,
@@ -58,6 +59,8 @@ function json(res: http.ServerResponse, data: unknown, code = 200) {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
   });
   res.end(body);
 }
@@ -107,6 +110,9 @@ function serveStatic(res: http.ServerResponse, rel: string) {
   res.writeHead(200, {
     'content-type': types[ext] || 'application/octet-stream',
     'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'content-security-policy':
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
   });
   fs.createReadStream(realAbs).pipe(res);
 }
@@ -157,7 +163,13 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
     try {
       if (p.startsWith('/api/')) {
         if (req.method === 'GET' && p === '/api/status') {
-          return json(res, { ...wf.programStatus(), version: VERSION });
+          const st = wf.programStatus();
+          for (const repo of st.repos) {
+            for (const m of repo.milestones) {
+              if (m.evidence) m.evidence = m.evidence.map((e) => ({ ...e, outputTail: '' }));
+            }
+          }
+          return json(res, { ...st, version: VERSION });
         }
         if (req.method === 'GET' && p === '/api/questions') {
           return json(res, wf.allQuestions());
@@ -167,24 +179,36 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           return json(res, readEvents(wf.root, limit));
         }
         if (req.method === 'GET' && p === '/api/approvals') {
-          const approvals = wf.approvals().map((a) => {
-            try {
-              const ref = wf.repoRef(a.repo);
-              const head = gitInfo(ref.abs).head;
-              const stale = a.staged_tree
-                ? Boolean(a.base_head && head !== a.base_head) ||
-                  !treeExists(ref.abs, a.staged_tree)
-                : workingTreeHash(ref.abs) !== a.tree_hash;
-              return {
-                ...a,
-                stale,
-                // Worktree-only edits are not part of a snapshot approval.
-                worktree_changed: hasUnstagedChanges(ref.abs),
-              };
-            } catch {
-              return { ...a, stale: true, worktree_changed: true };
-            }
-          });
+          const infoCache = new Map<string, ReturnType<typeof gitInfo>>();
+          const infoFor = (repo: string) => {
+            const key = repo;
+            const cached = infoCache.get(key);
+            if (cached) return cached;
+            const info = gitInfo(wf.repoRef(repo).abs);
+            infoCache.set(key, info);
+            return info;
+          };
+          const approvals = wf
+            .approvals()
+            .filter((a) => !a.used_at && !a.superseded_at && !a.canceled_at)
+            .map((a) => {
+              try {
+                const ref = wf.repoRef(a.repo);
+                const head = infoFor(a.repo).head;
+                const stale = a.staged_tree
+                  ? Boolean(a.base_head && head !== a.base_head) ||
+                    !treeExists(ref.abs, a.staged_tree)
+                  : workingTreeHash(ref.abs) !== a.tree_hash;
+                return {
+                  ...a,
+                  stale,
+                  // Worktree-only edits are not part of a snapshot approval.
+                  worktree_changed: workingTreeHash(ref.abs) !== a.tree_hash,
+                };
+              } catch {
+                return { ...a, stale: true, worktree_changed: true };
+              }
+            });
           return json(res, approvals);
         }
         if (req.method === 'GET' && p === '/api/relay') {
@@ -261,8 +285,6 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
             | 'user';
           const repo = url.searchParams.get('repo') || undefined;
           const target = { role, repo };
-          wf.msgs.promoteQueued(target);
-          wf.msgs.expireDue();
           return json(res, {
             actor: target,
             unread: wf.msgs.unreadCount(target),
@@ -314,6 +336,18 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const repo = url.searchParams.get('repo') || '';
           if (!repo) return json(res, { error: 'repo required' }, 400);
           const ref = wf.repoRef(repo);
+          const approvalId = url.searchParams.get('approval') || '';
+          const approval = approvalId ? wf.approvals().find((a) => a.id === approvalId) : undefined;
+          if (approval?.staged_tree && approval.repo === repo) {
+            const full = diffUnifiedTree(ref.abs, approval.base_head || '', approval.staged_tree);
+            return json(res, {
+              stat: diffStatTree(ref.abs, approval.base_head || '', approval.staged_tree),
+              diff: full,
+              truncated: false,
+              staged: true,
+              log: recentLog(ref.abs, 8),
+            });
+          }
           const stagedView = url.searchParams.get('staged') === '1';
           const full = stagedView ? diffUnifiedStaged(ref.abs) : diffUnified(ref.abs);
           const limit = 200_000;
@@ -458,6 +492,13 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const realAbs = realPath(abs);
           const realRepo = realPath(ref.abs);
           if (!within(realRepo, realAbs)) return json(res, { error: 'outside repo' }, 403);
+          const st = fs.statSync(realAbs);
+          if (st.nlink > 1) {
+            return json(res, { error: 'hardlinked file is not readable via the dashboard' }, 403);
+          }
+          if (st.size > 1024 * 1024) {
+            return json(res, { error: 'file is too large for the dashboard' }, 413);
+          }
           const relPosix = path.relative(realRepo, realAbs).split(path.sep).join('/');
           const allowed =
             relPosix === 'PLAN.md' ||

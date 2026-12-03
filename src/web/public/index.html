@@ -17,8 +17,8 @@
   --muted: #6f6e69;
   --grid: #e1e0d9;
   --line: #c3c2b7;
-  --ring: rgba(11,11,11,0.10);
-  --blue: #2a78d6;
+  --ring: rgba(11,11,11,0.16);
+  --blue: #1f6fcf;
   --yellow: #eda100;
   --violet: #6250d6;
   --good: #0ca30c;
@@ -94,6 +94,8 @@ header.top {
   padding: 20px 0 16px; border-bottom: 1px solid var(--grid); margin-bottom: 20px;
   flex-wrap: wrap;
 }
+.brand { min-width: 0; }
+.brand h1, .brand .sub, .top-tools, .pill, #active-repo, #incident-msg, #incident-msg code { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 220px; }
 .brand .mark {
   width: 26px; height: 26px; border-radius: 7px;
@@ -121,7 +123,7 @@ header.top {
   border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px;
 }
 .btn:hover { border-color: var(--line); }
-.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.btn.primary { background: #1f6fce; border-color: #1f6fce; color: #fff; }
 .btn.primary:hover { filter: brightness(1.06); }
 .btn.ghost { background: transparent; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -192,6 +194,7 @@ section.card {
 .legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 
 details.ms-detail { margin-top: 10px; }
+details.repo-meta > summary { min-height: 24px; padding: 3px 0; }
 details.ms-detail summary {
   cursor: pointer; color: var(--ink-2); font-size: 12px; list-style: none;
   display: inline-flex; align-items: center; gap: 6px;
@@ -263,9 +266,9 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .doctor-row { display: flex; gap: 9px; padding: 9px 16px; border-top: 1px solid var(--grid); font-size: 12.5px; }
 .doctor-row:first-child { border-top: 0; }
 .doctor-row .lv { font-weight: 700; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; height: fit-content; }
-.lv.FAIL { background: color-mix(in srgb, var(--critical) 16%, transparent); color: var(--critical); }
+.lv.FAIL { background: color-mix(in srgb, var(--critical) 16%, transparent); color: var(--ink); }
 .lv.WARN { background: color-mix(in srgb, var(--warning) 22%, transparent); color: var(--ink); }
-.lv.OK { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good-text); }
+.lv.OK { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--ink); }
 .empty { padding: 16px; color: var(--muted); font-size: 12.5px; }
 .empty b { color: var(--ink); }
 .empty pre {
@@ -298,6 +301,8 @@ details.ms-detail[open] summary::before { content: "▾"; }
 }
 .toast[hidden] { display: none; }
 .pill input[type="checkbox"] { margin: 0; }
+#relay, #messages { max-height: min(60vh, 560px); overflow-y: auto; }
+.tiles { min-height: 92px; }
 .msg-filters { display: flex; gap: 6px; padding: 9px 16px; border-bottom: 1px solid var(--grid); flex-wrap: wrap; }
 .msg-help {
   padding: 9px 16px; border-bottom: 1px solid var(--grid);
@@ -490,7 +495,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 
       <section class="card">
         <div class="card-head"><h2>时间线</h2><span class="count">最近 60 条</span></div>
-        <div class="timeline" id="timeline"></div>
+        <div class="timeline" id="timeline" tabindex="0" role="region" aria-label="事件时间线"></div>
       </section>
     </aside>
   </div>
@@ -511,7 +516,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
       <h2 id="modal-title">提交详情</h2>
       <button class="btn ghost" id="modal-close">关闭</button>
     </div>
-    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-body" id="modal-body" tabindex="0" role="region" aria-label="详情内容"></div>
   </div>
 </div>
 
@@ -547,6 +552,8 @@ let relayData = { targets: [] };
 let opsData = null;
 let markdownData = null;
 let incidentData = null;
+let lastIncidentSignature = '';
+let diffToken = 0;
 let messageFilter = 'unread';
 let autoRefresh = storeGet('wf-auto') !== 'off';
 let openDetail = null;
@@ -578,11 +585,15 @@ async function post(path, body) {
 }
 async function fetchJson(path, init = {}) {
   let timer;
+  const ctrl = new AbortController();
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('请求超时')), 15000);
+    timer = setTimeout(() => {
+      ctrl.abort();
+      reject(new Error('请求超时'));
+    }, 15000);
   });
   try {
-    const r = await Promise.race([fetch(path, init), timeout]);
+    const r = await Promise.race([fetch(path, { ...init, signal: ctrl.signal }), timeout]);
     if (!r.ok) {
       const text = await r.text();
       let message = text;
@@ -593,6 +604,9 @@ async function fetchJson(path, init = {}) {
       throw new Error(message);
     }
     return await r.json();
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new Error('请求超时');
+    throw e;
   } finally {
     clearTimeout(timer);
   }
@@ -622,30 +636,33 @@ function isEditing() {
 function captureFocus() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
+  const refocus = (node) => (node ?? $('#refresh'))?.focus();
   for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-activate', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel', 'data-md-approve', 'data-md-cancel', 'data-cancel-msg']) {
     const v = a.getAttribute(attr);
     if (v) {
       return () => {
         const next = [...document.querySelectorAll(`[${attr}]`)].find((n) => n.getAttribute(attr) === v);
-        next?.focus();
+        refocus(next);
       };
     }
   }
   if (a.tagName === 'SUMMARY' && a.parentElement?.dataset.approval) {
     const id = a.parentElement.dataset.approval;
-    return () => document.querySelector(`details[data-approval="${id}"] summary`)?.focus();
+    return () => refocus(document.querySelector(`details[data-approval="${id}"] summary`));
   }
-  if (a.id) return () => document.getElementById(a.id)?.focus();
+  if (a.id) return () => refocus(document.getElementById(a.id));
   return null;
 }
 
 function updateAutoState() {
   const box = $('#auto-state');
   if (!box) return;
-  if (!autoRefresh) box.textContent = '自动刷新已关闭';
-  else if (document.visibilityState === 'hidden') box.textContent = '自动刷新暂停（页面隐藏）';
-  else if (isEditing()) box.textContent = '自动刷新暂停（正在编辑）';
-  else box.textContent = '自动刷新 15s';
+  let next;
+  if (!autoRefresh) next = '自动刷新已关闭';
+  else if (document.visibilityState === 'hidden') next = '自动刷新暂停（页面隐藏）';
+  else if (isEditing()) next = '自动刷新暂停（正在编辑）';
+  else next = '自动刷新 15s';
+  if (box.textContent !== next) box.textContent = next;
 }
 
 function showError(msg) {
@@ -660,9 +677,9 @@ function hideError() {
 function showToast(msg, kind = 'error') {
   const box = $('#toast');
   if (!box) return;
-  box.textContent = msg;
   box.className = kind === 'ok' ? 'toast ok' : 'toast';
   box.hidden = false;
+  box.textContent = msg;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.hidden = true; }, 6000);
 }
@@ -689,6 +706,7 @@ function openModal(title, html) {
 
 function closeModal() {
   if (!modalOpen) return;
+  diffToken++;
   modalOpen = false;
   $('#modal').hidden = true;
   if (lastFocus && lastFocus.focus) lastFocus.focus();
@@ -825,6 +843,12 @@ function appendDetail(wrap, repo, m) {
   const d = el('details', 'ms-detail');
   d.dataset.ms = m.id;
   d.open = true;
+  d.addEventListener('toggle', () => {
+    if (!d.open && openDetail && openDetail.repo === repo.id && openDetail.ms === m.id) {
+      openDetail = null;
+      updateAutoState();
+    }
+  });
   const evs = (m.evidence || []).map(e => `
     <div class="ev">
       <div class="cmd">${esc(e.command || '(未记录命令)')} <span class="tag ${e.exitCode === 0 ? 'ok' : 'bad'}">exit ${e.exitCode}</span></div>
@@ -859,11 +883,15 @@ function toggleDetail(wrap, repo, m) {
   appendDetail(wrap, repo, m);
 }
 
+function qKey(q) {
+  return `${q.repo || 'root'}--${q.id}`;
+}
+
 function renderQuestions(st) {
   const box = $('#questions');
   // Preserve half-written answers across refreshes.
   box.querySelectorAll('.q').forEach(qn => {
-    const id = qn.dataset.qid;
+    const id = qn.dataset.qkey;
     if (!id) return;
     const ta = qn.querySelector('textarea');
     const input = qn.querySelector('input');
@@ -883,14 +911,15 @@ function renderQuestions(st) {
     return;
   }
   for (const q of list) {
+    const key = qKey(q);
     if (q.status === 'closed' || q.status === 'canceled') {
-      openForms.delete(q.id);
-      drafts.delete(q.id);
+      openForms.delete(key);
+      drafts.delete(key);
     }
     const n = el('div', 'q');
-    n.dataset.qid = q.id;
+    n.dataset.qkey = key;
     const opts = q.options.map(o => `<div class="q-opt"><b>${esc(o.id)}</b><span>${esc(o.text)}</span></div>`).join('');
-    const draft = drafts.get(q.id) || { answer: '', resolution: '' };
+    const draft = drafts.get(key) || { answer: '', resolution: '' };
     n.innerHTML = `
       <div class="q-head">
         <span class="q-id">${esc(q.id)}</span>
@@ -903,13 +932,13 @@ function renderQuestions(st) {
       ${q.recommendation ? '<div class="q-rec">建议：' + esc(q.recommendation) + '</div>' : ''}
       ${q.answer ? '<div class="q-rec" style="border-color:var(--good)">回答：' + esc(q.answer) + '</div>' : ''}
       <div class="q-actions">
-        ${q.status !== 'closed' ? `<button class="btn primary" data-act="answer" aria-expanded="${openForms.has(q.id)}" aria-controls="q-form-${esc(q.id)}">回答</button>` : ''}
+        ${q.status !== 'closed' ? `<button class="btn primary" data-act="answer" aria-expanded="${openForms.has(key)}" aria-controls="q-form-${esc(key)}" aria-label="回答 ${esc(q.id)}">回答</button>` : ''}
         ${q.recommendation && q.status !== 'closed' ? '<button class="btn" data-act="rec">采纳建议</button>' : ''}
-        ${q.status !== 'closed' ? '<button class="btn" data-act="close">关闭</button>' : ''}
-        <button class="btn ghost" data-act="expand">展开/收起</button>
-        <button class="btn ghost" data-act="relay">复制转发文本</button>
+        ${q.status !== 'closed' ? '<button class="btn" data-act="close" aria-label="关闭问题 ${esc(q.id)}">关闭</button>' : ''}
+        <button class="btn ghost" data-act="expand" aria-expanded="true" aria-label="展开或收起 ${esc(q.id)}">展开/收起</button>
+        <button class="btn ghost" data-act="relay" aria-label="复制 ${esc(q.id)} 转发文本">复制转发文本</button>
       </div>
-      <div class="q-form${openForms.has(q.id) ? ' open' : ''}" id="q-form-${esc(q.id)}">
+      <div class="q-form${openForms.has(key) ? ' open' : ''}" id="q-form-${esc(key)}">
         <textarea aria-label="回答内容" placeholder="写下决定（会写入 docs/agent-questions.md 的 answer 字段）">${esc(draft.answer)}</textarea>
         <input aria-label="resolution 位置" placeholder="resolution（回写 PLAN/TODO/decisions 的位置，可选）" value="${esc(draft.resolution)}" />
         <div class="row"><button class="btn primary" data-act="submit">提交回答</button><span class="repo-meta" data-msg></span></div>
@@ -918,7 +947,7 @@ function renderQuestions(st) {
     const msg = n.querySelector('[data-msg]');
     const ta = form.querySelector('textarea');
     const input = form.querySelector('input');
-    const sync = () => drafts.set(q.id, { answer: ta.value, resolution: input.value });
+    const sync = () => drafts.set(key, { answer: ta.value, resolution: input.value });
     ta.addEventListener('input', sync);
     input.addEventListener('input', sync);
     n.querySelectorAll('[data-act]').forEach(b => {
@@ -936,12 +965,12 @@ function renderQuestions(st) {
           const opening = !form.classList.contains('open');
           form.classList.toggle('open', opening);
           b.setAttribute('aria-expanded', String(opening));
-          if (opening) { openForms.add(q.id); ta.focus(); }
-          else openForms.delete(q.id);
+          if (opening) { openForms.add(key); ta.focus(); }
+          else openForms.delete(key);
           return;
         }
         if (act === 'rec') {
-          openForms.add(q.id);
+          openForms.add(key);
           form.classList.add('open');
           n.querySelector('[data-act="answer"]')?.setAttribute('aria-expanded', 'true');
           ta.value = q.recommendation || '';
@@ -960,8 +989,8 @@ function renderQuestions(st) {
             await post(`/api/question/${encodeURIComponent(q.id)}/answer`, { answer, resolution });
             showToast(`已回答 ${q.id}`, 'ok');
           }
-          drafts.delete(q.id);
-          openForms.delete(q.id);
+          drafts.delete(key);
+          openForms.delete(key);
           await load();
         } catch (e) {
           showToast('失败：' + e.message);
@@ -1048,7 +1077,7 @@ function renderRelay(relay) {
       const t = relayData.targets[Number(b.dataset.relayView)];
       if (!t) return;
       const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '');
-      openModal(`转发给 ${name}`, `<pre class="diff">${esc(t.prompt)}</pre>`);
+      openModal(`转发给 ${name}`, `<pre class="diff" tabindex="0" role="region" aria-label="提交差异">${esc(t.prompt)}</pre>`);
     };
   });
 }
@@ -1113,7 +1142,7 @@ function renderMessages() {
           <b>${esc(m.subject)}</b>
         </div>
         <div class="repo-meta">${esc(m.kind)} · ${esc(m.from.role)}${m.from.repo ? '@' + esc(m.from.repo) : ''} → ${esc(m.to.role)}${m.to.repo ? '@' + esc(m.to.repo) : ''} · ${esc(ago(m.created_at))}</div>
-        ${!isApproval && m.body ? '<div class="q-context clamp" style="margin:5px 0;font-size:12.5px">' + esc(m.body) + '</div>' : ''}
+        ${!isApproval && m.body ? '<div class="q-context clamp" data-msg-body style="margin:5px 0;font-size:12.5px">' + esc(m.body) + '</div>' : ''}
         ${isApproval ? '<div class="repo-meta" style="margin:5px 0">审批详情和操作在右侧「待批准提交」；批准后会自动 ack 这条通知。</div>' : ''}
         ${refs.length ? '<div class="repo-meta">' + refs.map(([k, v]) => esc(k) + '=' + esc(Array.isArray(v) ? v.join(',') : v)).join(' · ') + '</div>' : ''}
         <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -1121,6 +1150,7 @@ function renderMessages() {
           ${done ? '<span class="tag ok">已处理</span>' : (!isApproval && !terminal ? `<button class="btn" data-ack="${esc(m.id)}" title="ack 后才会解除 blocking，并记录处理时间">确认已处理</button>` : '')}
           ${m.status === 'unread' || m.status === 'queued' ? `<button class="btn ghost" data-read="${esc(m.id)}" title="只改变未读状态；不会解除 blocking，也不会批准提交">仅标记已读</button>` : ''}
           ${!terminal && !['question', 'approval_request'].includes(m.kind) ? `<button class="btn ghost" data-cancel-msg="${esc(m.id)}" aria-label="取消消息 ${esc(m.id)}：${esc(m.subject)}" title="取消后不再出现在未读/中转站，也不会继续 blocking">取消消息</button>` : ''}
+          ${!isApproval && m.body && m.body.length > 180 ? `<button class="btn ghost" data-expand-msg="${esc(m.id)}">展开</button>` : ''}
         </div>
       </div>`;
     const ap = r.querySelector('[data-approval]');
@@ -1131,20 +1161,28 @@ function renderMessages() {
     };
     const ack = r.querySelector('[data-ack]');
     if (ack) ack.onclick = async () => {
+      if (!window.confirm('标记为已处理？')) return;
       ack.disabled = true;
-      try { await post(`/api/message/${encodeURIComponent(m.id)}/ack`, {}); await load(); }
+      try { await post(`/api/message/${encodeURIComponent(m.id)}/ack`, {}); showToast(`已处理 ${m.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); ack.disabled = false; }
     };
     const cancelMsg = r.querySelector('[data-cancel-msg]');
     if (cancelMsg) cancelMsg.onclick = async () => {
       if (!window.confirm('取消这条消息？取消后不可恢复。')) return;
       cancelMsg.disabled = true;
-      try { await post(`/api/message/${encodeURIComponent(m.id)}/cancel`, { reason: 'cancelled in dashboard' }); await load(); }
+      try { await post(`/api/message/${encodeURIComponent(m.id)}/cancel`, { reason: 'cancelled in dashboard' }); showToast(`已取消 ${m.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); cancelMsg.disabled = false; }
+    };
+    const expandMsg = r.querySelector('[data-expand-msg]');
+    if (expandMsg) expandMsg.onclick = () => {
+      const body = r.querySelector('[data-msg-body]');
+      if (!body) return;
+      const clamped = body.classList.toggle('clamp');
+      expandMsg.textContent = clamped ? '展开' : '收起';
     };
     const rd = r.querySelector('[data-read]');
     if (rd) rd.onclick = async () => {
-      try { await post(`/api/message/${encodeURIComponent(m.id)}/read`, {}); await load(); }
+      try { await post(`/api/message/${encodeURIComponent(m.id)}/read`, {}); showToast(`已标记已读 ${m.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); }
     };
     box.appendChild(r);
@@ -1191,9 +1229,11 @@ function diffLines(diff) {
 }
 
 async function openDiff(a) {
+  const token = ++diffToken;
   openModal(`提交 ${a.id}`, '<div class="empty">正在加载 diff…</div>');
   try {
-    const d = await get(`/api/diff?repo=${encodeURIComponent(a.repo)}${a.staged_tree ? '&staged=1' : ''}`);
+    const d = await get(`/api/diff?repo=${encodeURIComponent(a.repo)}${a.id ? `&approval=${encodeURIComponent(a.id)}` : (a.staged_tree ? '&staged=1' : '')}`);
+    if (token !== diffToken || !modalOpen) return;
     const files = (a.files || []).map(f => `<li><code>${esc(f)}</code></li>`).join('');
     const log = (d.log || []).map(x => `<div class="repo-meta">${esc(x)}</div>`).join('');
     const repoLabel = a.repo === 'root' ? 'root（伞仓文档）' : a.repo;
@@ -1206,22 +1246,24 @@ async function openDiff(a) {
         ${a.stale ? `<span class="tag bad">${staleLabel}</span>` : a.approved_at ? '<span class="tag ok">已批准</span>' : '<button class="btn primary" id="modal-approve">批准这个提交</button>'}
         <span class="repo-meta">${a.stale ? '当前 diff 不是审批快照；请重新 commit_request。' : a.staged_tree ? '批准绑定暂存快照；批准后工作区的新改动不会进入本次提交。' : '批准绑定当前工作区 hash；批准后 agent 才能 commit。'}</span>
       </div>
-      ${a.worktree_changed && !a.stale ? '<div class="repo-meta" style="color:var(--serious)">工作区还有未暂存改动，不会进入本次提交。</div>' : ''}
+      ${a.worktree_changed && !a.stale ? '<div class="repo-meta" style="color:var(--serious)">工作区与审批快照不同；本次提交仍使用已批准快照。</div>' : ''}
       <h3 style="font-size:12px;margin:14px 0 6px">改动文件</h3>
       <ul style="margin:0;padding-left:18px;font-size:12px">${files}</ul>
       <h3 style="font-size:12px;margin:14px 0 6px">diff 摘要</h3>
-      <pre class="diff">${esc(d.stat || '(no stat)')}</pre>
+      <pre class="diff" tabindex="0" role="region" aria-label="提交差异">${esc(d.stat || '(no stat)')}</pre>
       <h3 style="font-size:12px;margin:14px 0 6px">diff</h3>
-      <pre class="diff">${diffLines(d.diff || '')}</pre>
+      <pre class="diff" tabindex="0" role="region" aria-label="提交差异">${diffLines(d.diff || '')}</pre>
       ${log ? '<h3 style="font-size:12px;margin:14px 0 6px">最近提交</h3>' + log : ''}`;
     const btn = $('#modal-approve');
     if (btn) btn.onclick = async () => {
+      if (!window.confirm('批准这个提交？')) return;
       btn.disabled = true;
       btn.textContent = '批准中…';
-      try { await post('/api/approve', { id: a.id }); closeModal(); await load(); }
+      try { await post('/api/approve', { id: a.id }); if (token !== diffToken) return; closeModal(); showToast(`已批准 ${a.id}`, 'ok'); await load(); }
       catch (e) { btn.disabled = false; btn.textContent = '批准提交'; showToast(e.message); }
     };
   } catch (e) {
+    if (token !== diffToken || !modalOpen) return;
     $('#modal-body').innerHTML = '<div class="empty">加载 diff 失败：' + esc(e.message) + '</div>';
   }
 }
@@ -1231,6 +1273,11 @@ function renderIncidentBanner() {
   const msg = $('#incident-msg');
   if (!banner || !msg) return;
   const active = (incidentData || []).find(i => i.state === 'open' || i.state === 'expired');
+  const signature = active
+    ? `${active.id}|${active.state}|${active.summary}|${active.expires_at}|${active.doc_path}`
+    : '';
+  if (signature === lastIncidentSignature) return;
+  lastIncidentSignature = signature;
   if (!active) {
     banner.hidden = true;
     return;
@@ -1240,8 +1287,9 @@ function renderIncidentBanner() {
     `窗口至 ${esc(new Date(active.expires_at).toLocaleString())} · 文档 <code>${esc(active.doc_path)}</code>`;
   const btn = $('#incident-abort');
   if (btn) btn.onclick = async () => {
+    if (!window.confirm(`中止事故 ${active.id}？`)) return;
     btn.disabled = true;
-    try { await post('/api/incident/abort', { id: active.id, reason: 'aborted in dashboard' }); await load(); }
+    try { await post('/api/incident/abort', { id: active.id, reason: 'aborted in dashboard' }); showToast(`已中止 ${active.id}`, 'ok'); await load(); }
     catch (e) { showToast(e.message); btn.disabled = false; }
   };
 }
@@ -1287,14 +1335,15 @@ function renderMarkdownApprovals() {
       </div>`;
     const approve = row.querySelector('[data-md-approve]');
     if (approve) approve.onclick = async () => {
+      if (!window.confirm(`批准 ${r.id}？`)) return;
       approve.disabled = true;
-      try { await post('/api/markdown/approve', { id: r.id }); await load(); }
+      try { await post('/api/markdown/approve', { id: r.id }); showToast(`已批准 ${r.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); try { await load(); } catch { approve.disabled = false; } }
     };
     const cancel = row.querySelector('[data-md-cancel]');
     if (cancel) cancel.onclick = async () => {
       cancel.disabled = true;
-      try { await post('/api/markdown/cancel', { id: r.id }); await load(); }
+      try { await post('/api/markdown/cancel', { id: r.id }); showToast(`已取消 ${r.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); try { await load(); } catch { cancel.disabled = false; } }
     };
     box.appendChild(row);
@@ -1353,7 +1402,7 @@ function renderOpsApprovals() {
         </div>
         ${inFlight ? '<div class="ops-meta">命令已经启动，结果尚未写回。若进程已崩溃，超时后可以清理；确认前不要重复执行。</div>' : ''}
         <div class="ops-label">命令（批准后原样执行一次）</div>
-        <pre class="ops-command">${esc(a.command)}</pre>
+        <pre class="ops-command" tabindex="0" role="region" aria-label="待执行命令">${esc(a.command)}</pre>
         <div class="ops-meta"><b>为什么现在执行：</b>${esc(a.reason)}</div>
         ${a.artifact ? `<div class="ops-meta"><b>artifact：</b>${esc(a.artifact)}</div>` : ''}
         ${a.rollback ? `<div class="ops-meta"><b>回滚：</b>${esc(a.rollback)}</div>` : ''}
@@ -1364,8 +1413,9 @@ function renderOpsApprovals() {
       </div>`;
     const approve = r.querySelector('[data-ops-approve]');
     if (approve) approve.onclick = async () => {
+      if (!window.confirm(`批准 ${a.target} 执行：\n${a.command}`)) return;
       approve.disabled = true;
-      try { await post('/api/ops/approve', { id: a.id, hash: a.content_hash }); await load(); }
+      try { await post('/api/ops/approve', { id: a.id, hash: a.content_hash }); showToast(`已批准 ${a.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); try { await load(); } catch { approve.disabled = false; } }
     };
     const cancel = r.querySelector('[data-ops-cancel]');
@@ -1421,9 +1471,10 @@ function renderApprovals() {
     if (diffBtn) diffBtn.onclick = () => openDiff(a);
     const b = r.querySelector('[data-approve]');
     if (b) b.onclick = async () => {
+      if (!window.confirm(`批准 ${a.id}？`)) return;
       b.disabled = true;
       b.textContent = '批准中…';
-      try { await post('/api/approve', { id: a.id }); await load(); }
+      try { await post('/api/approve', { id: a.id }); showToast(`已批准 ${a.id}`, 'ok'); await load(); }
       catch (e) { showToast(e.message); b.disabled = false; b.textContent = '批准提交'; }
     };
     box.appendChild(r);
@@ -1504,7 +1555,7 @@ async function load(opts = {}) {
     messagesData = messages;
     opsData = opsRes.status === 'fulfilled' ? opsRes.value : null;
     markdownData = mdRes.status === 'fulfilled' ? mdRes.value : null;
-    incidentData = incRes.status === 'fulfilled' ? incRes.value : null;
+    incidentData = incRes.status === 'fulfilled' ? incRes.value : incidentData;
     renderTiles(st);
     renderRepos(st);
     renderQuestions(st);
@@ -1521,7 +1572,7 @@ async function load(opts = {}) {
     // must not stay on screen. Panel failures get their own empty state.
     hideError();
     if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected' || mdRes.status === 'rejected' || incRes.status === 'rejected') {
-      showToast('部分面板加载失败（doctor/events/relay/ops/markdown），可点「刷新」重试');
+      showToast('部分面板加载失败（doctor/events/relay/ops/markdown/incidents），可点「刷新」重试');
     }
     $('#generated').textContent = `更新于 ${new Date(st.generatedAt).toLocaleTimeString()} · 配置 ${st.config?.version ?? '?'}` +
       (st.config?.error ? '（解析失败）' : '');
