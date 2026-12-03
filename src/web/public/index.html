@@ -342,7 +342,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 }
 .ops-label { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
 .ops-head { overflow-wrap: anywhere; word-break: break-word; }
-.relay-cancel { padding: 2px 8px; font-size: 11px; margin-left: 6px; }
+.relay-cancel { min-height: 28px; padding: 4px 10px; font-size: 12px; margin-left: 6px; }
 .ops-command {
   background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
   padding: 10px; margin: 0; max-height: 260px; overflow: auto;
@@ -414,7 +414,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
     <div class="list" id="relay"></div>
   </section>
 
-  <section class="card" id="ops-card" style="margin-bottom:20px">
+  <section class="card" id="ops-card" style="margin-bottom:20px" hidden>
     <div class="card-head"><h2>运维审批 · 部署/重启/回滚</h2><span class="count" id="ops-count"></span></div>
     <div class="msg-help">
       不可逆操作必须由用户批准。确认目标、命令、artifact 和回滚方案后再批准；批准后 agent 才能
@@ -423,10 +423,10 @@ details.ms-detail[open] summary::before { content: "▾"; }
     <div class="list" id="ops-approvals"></div>
   </section>
 
-  <section class="card" id="markdown-card" style="margin-bottom:20px">
+  <section class="card" id="markdown-card" style="margin-bottom:20px" hidden>
     <div class="card-head"><h2>Markdown 权限 · main 写子仓</h2><span class="count" id="markdown-count"></span></div>
     <div class="msg-help">
-      main 默认只能写 PLAN/TODO/docs 等固定路径。其他 Markdown 需要白名单，或由 main 申请一次性写权限；
+      main 默认只能写 PLAN/TODO/docs 等固定路径。其他 Markdown 需要白名单，或由 main 申请 30 分钟写权限；
       白名单变更必须经用户批准。
     </div>
     <div class="list" id="markdown-approvals"></div>
@@ -553,6 +553,7 @@ let openDetail = null;
 let modalOpen = false;
 let lastFocus = null;
 let loading = false;
+let queuedManual = false;
 let reloadQueued = false;
 let toastTimer = null;
 const drafts = new Map();
@@ -1009,10 +1010,12 @@ function renderRelay(relay) {
   targets.forEach((t, i) => {
     const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '');
     const r = el('div', 'row-item');
-    const subjects = (t.messages || []).slice(0, 4).map(m => {
+    const subjects = (t.messages || []).map(m => {
       const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}`;
       const to = `${m.to.role}${m.to.repo ? '@' + m.to.repo : ''}`;
-      return `<div class="repo-meta">${esc(m.id)} · ${esc(from)} → ${esc(to)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''} · ${esc(m.subject)} <button class="btn ghost relay-cancel" data-cancel-msg="${esc(m.id)}" title="取消这条消息">取消</button></div>`;
+      const canCancel = !['question', 'approval_request', 'acked', 'canceled', 'expired', 'failed'].includes(m.kind) &&
+        !['acked', 'canceled', 'expired', 'failed'].includes(m.status);
+      return `<div class="repo-meta">${esc(m.id)} · ${esc(from)} → ${esc(to)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''} · ${esc(m.subject)}${canCancel ? ` <button class="btn ghost relay-cancel" data-cancel-msg="${esc(m.id)}" aria-label="取消消息 ${esc(m.id)}：${esc(m.subject)}" title="取消这条消息">取消</button>` : ''}</div>`;
     }).join('');
     r.innerHTML = `
       <div class="v" style="flex:1">
@@ -1034,6 +1037,7 @@ function renderRelay(relay) {
   });
   box.querySelectorAll('[data-cancel-msg]').forEach(b => {
     b.onclick = async () => {
+      if (!window.confirm('取消这条消息？取消后不可恢复。')) return;
       b.disabled = true;
       try { await post(`/api/message/${encodeURIComponent(b.dataset.cancelMsg)}/cancel`, { reason: 'cancelled in relay' }); await load(); }
       catch (e) { showToast(e.message); b.disabled = false; }
@@ -1077,7 +1081,7 @@ function renderMessages() {
   }
   const list = all.filter(m => {
     if (messageFilter === 'all') return true;
-    if (messageFilter === 'blocking') return m.blocking && !['acked', 'expired'].includes(m.status);
+    if (messageFilter === 'blocking') return m.blocking && !['acked', 'expired', 'canceled', 'failed'].includes(m.status);
     return m.status === 'queued' || m.status === 'unread';
   });
   $('#message-count').textContent = `${messagesData.unread} 未读` +
@@ -1100,6 +1104,7 @@ function renderMessages() {
     // a post-commit event carries approval_id for audit and is not an approval.
     const approvalId = isApproval ? String((m.refs && m.refs.approval_id) || '') : '';
     const done = m.status === 'acked';
+    const terminal = ['acked', 'canceled', 'expired', 'failed'].includes(m.status);
     r.innerHTML = `
       <div class="v" style="flex:1">
         <div>
@@ -1113,9 +1118,9 @@ function renderMessages() {
         ${refs.length ? '<div class="repo-meta">' + refs.map(([k, v]) => esc(k) + '=' + esc(Array.isArray(v) ? v.join(',') : v)).join(' · ') + '</div>' : ''}
         <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           ${approvalId ? `<button class="btn" data-approval="${esc(approvalId)}">查看待批准提交</button>` : ''}
-          ${done ? '<span class="tag ok">已处理</span>' : (!isApproval ? `<button class="btn" data-ack="${esc(m.id)}" title="ack 后才会解除 blocking，并记录处理时间">确认已处理</button>` : '')}
+          ${done ? '<span class="tag ok">已处理</span>' : (!isApproval && !terminal ? `<button class="btn" data-ack="${esc(m.id)}" title="ack 后才会解除 blocking，并记录处理时间">确认已处理</button>` : '')}
           ${m.status === 'unread' || m.status === 'queued' ? `<button class="btn ghost" data-read="${esc(m.id)}" title="只改变未读状态；不会解除 blocking，也不会批准提交">仅标记已读</button>` : ''}
-          ${m.status !== 'acked' && m.status !== 'canceled' ? `<button class="btn ghost" data-cancel-msg="${esc(m.id)}" title="取消后不再出现在未读/中转站，也不会继续 blocking">取消消息</button>` : ''}
+          ${!terminal && !['question', 'approval_request'].includes(m.kind) ? `<button class="btn ghost" data-cancel-msg="${esc(m.id)}" aria-label="取消消息 ${esc(m.id)}：${esc(m.subject)}" title="取消后不再出现在未读/中转站，也不会继续 blocking">取消消息</button>` : ''}
         </div>
       </div>`;
     const ap = r.querySelector('[data-approval]');
@@ -1132,6 +1137,7 @@ function renderMessages() {
     };
     const cancelMsg = r.querySelector('[data-cancel-msg]');
     if (cancelMsg) cancelMsg.onclick = async () => {
+      if (!window.confirm('取消这条消息？取消后不可恢复。')) return;
       cancelMsg.disabled = true;
       try { await post(`/api/message/${encodeURIComponent(m.id)}/cancel`, { reason: 'cancelled in dashboard' }); await load(); }
       catch (e) { showToast(e.message); cancelMsg.disabled = false; }
@@ -1224,13 +1230,13 @@ function renderIncidentBanner() {
   const banner = $('#incident-banner');
   const msg = $('#incident-msg');
   if (!banner || !msg) return;
-  const active = (incidentData || []).find(i => i.state === 'open');
+  const active = (incidentData || []).find(i => i.state === 'open' || i.state === 'expired');
   if (!active) {
     banner.hidden = true;
     return;
   }
   banner.hidden = false;
-  msg.innerHTML = `<b>事故进行中 ${esc(active.id)}</b> · ${esc(active.kind)} · ${esc(active.summary)} · ` +
+  msg.innerHTML = `<b>${active.state === 'expired' ? '事故窗口已过期未关闭' : '事故进行中'} ${esc(active.id)}</b> · ${esc(active.kind)} · ${esc(active.summary)} · ` +
     `窗口至 ${esc(new Date(active.expires_at).toLocaleString())} · 文档 <code>${esc(active.doc_path)}</code>`;
   const btn = $('#incident-abort');
   if (btn) btn.onclick = async () => {
@@ -1260,7 +1266,7 @@ function renderMarkdownApprovals() {
   box.appendChild(el('div', 'repo-meta ops-head', `当前白名单：${whitelist.length ? whitelist.map(esc).join('、') : '（空）'}`));
   if (!list.length) return;
   for (const r of list) {
-    const what = r.kind === 'write' ? '一次性写权限' : '白名单变更';
+    const what = r.kind === 'write' ? '30 分钟写权限' : '白名单变更';
     const stateLabel = r.state === 'approved' ? (r.kind === 'write' ? '已批准，可写入' : '已生效') : r.state === 'expired' ? '已过期' : '待批准';
     const tag = r.state === 'approved' ? 'ok' : r.state === 'expired' ? 'bad' : '';
     const expiry = r.kind === 'write' && r.grant_expires_at
@@ -1341,7 +1347,7 @@ function renderOpsApprovals() {
     r.innerHTML = `
       <div class="v" style="flex:1">
         <div class="ops-head"><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
-        <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${esc(when)}${timeout}</div>
+        <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${esc(when)}${timeout}${a.incident_id ? ` · 事故 ${esc(a.incident_id)}` : ''}</div>
         <div class="ops-summary">
           ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
         </div>
@@ -1461,13 +1467,20 @@ function renderTimeline(events) {
 }
 
 async function load(opts = {}) {
+  const refreshBtn = $('#refresh');
+  const manual = !opts.auto && !opts.silent;
   if (loading) {
     reloadQueued = true;
+    if (manual) {
+      queuedManual = true;
+      if (refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = '刷新中…';
+      }
+    }
     return;
   }
   loading = true;
-  const refreshBtn = $('#refresh');
-  const manual = !opts.auto && !opts.silent;
   if (manual && refreshBtn) {
     refreshBtn.disabled = true;
     refreshBtn.textContent = '刷新中…';
@@ -1528,7 +1541,9 @@ async function load(opts = {}) {
     updateAutoState();
     if (reloadQueued) {
       reloadQueued = false;
-      void load(opts);
+      const nextOpts = queuedManual ? {} : opts;
+      queuedManual = false;
+      void load(nextOpts);
     }
   }
 }
@@ -1575,7 +1590,7 @@ document.addEventListener('visibilitychange', () => {
 const saved = storeGet('wf-theme');
 if (saved) document.documentElement.setAttribute('data-theme', saved);
 
-load();
+load({ silent: true });
 setInterval(() => {
   if (!autoRefresh || document.visibilityState === 'hidden' || isEditing() || modalOpen) {
     updateAutoState();

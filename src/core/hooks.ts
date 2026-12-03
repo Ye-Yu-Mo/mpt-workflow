@@ -3,6 +3,7 @@ import path from 'node:path';
 import { checkAcl } from './acl.js';
 import { findRoot, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
+import { realPath, within } from './fsutil.js';
 import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
 import { isMarkdownPath } from './markdown-allow.js';
@@ -183,12 +184,24 @@ function runPretoolInner(): number {
       repos,
       wf.mainMarkdownAllow(),
     );
+    const grantAbs = realPath(abs);
     const owned = wf.repoForPath(abs);
-    const rel = owned ? path.relative(owned.abs, abs).split(path.sep).join('/') : '';
+    const ownedReal = owned ? realPath(owned.abs) : '';
+    const rel =
+      owned && within(ownedReal, grantAbs)
+        ? path.relative(ownedReal, grantAbs).split(path.sep).join('/')
+        : '';
+    let hardLinked = false;
+    try {
+      hardLinked = fs.lstatSync(grantAbs).nlink > 1;
+    } catch {
+      /* new file */
+    }
     const markdownGrant =
       lease.role === 'main' &&
       owned !== null &&
       isMarkdownPath(rel) &&
+      !hardLinked &&
       wf.markdownWriteAllowed(owned.id, rel).allowed;
     if (!d.allowed && !markdownGrant) {
       process.stderr.write(
@@ -215,6 +228,16 @@ function runPretoolInner(): number {
               '\n修正后用 Write/Edit 重试。\n',
           );
           return 2;
+        }
+        if (docKind === 'todo' && lease.role === 'ops') {
+          const old = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+          const accepted = /状态[：:]\s*[^\n]*已验收|status:\s*['"]?accepted/i;
+          if (accepted.test(content) && !accepted.test(old)) {
+            process.stderr.write(
+              '[workflow] ops 不能自行把 TODO 改成已验收；验收必须由 plan/main 调用 milestone_accept。\n',
+            );
+            return 2;
+          }
         }
       }
     }
@@ -274,8 +297,8 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
 
 /** Open blocking questions stop the implementer, for every mutating tool. */
 function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
-  if (lease.role !== 'todo' && lease.role !== 'ops') return null;
-  const target = lease.role === 'ops' ? 'main' : 'plan';
+  if (lease.role !== 'todo' && lease.role !== 'ops' && lease.role !== 'main') return null;
+  const target = lease.role === 'todo' ? 'plan' : lease.role === 'ops' ? 'main' : 'user';
   const blocking = wf
     .allQuestions()
     .filter(
@@ -283,7 +306,7 @@ function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
         q.blocking &&
         q.status === 'open' &&
         String(q.to).toLowerCase() === target &&
-        (!q.repo || q.repo === lease.repo),
+        (!q.repo || !lease.repo || q.repo === lease.repo),
     );
   if (!blocking.length) return null;
   return (
@@ -318,10 +341,10 @@ function guardBash(
       : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需要用户批准）。\n';
   }
   const cliOp =
-    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel)\b/.test(
+    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel|incident-open|incident-close|incident-abort)\b/.test(
       cmd,
     ) ||
-    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel)\b/.test(
+    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel|incident-open|incident-close|incident-abort)\b/.test(
       cmd,
     );
   if (lease.role !== 'user' && cliOp) {
@@ -349,14 +372,24 @@ function guardBash(
       repos,
       wf.mainMarkdownAllow(),
     );
+    const grantTargetAbs = realPath(abs);
     const ownedTarget = wf.repoForPath(abs);
-    const relTarget = ownedTarget
-      ? path.relative(ownedTarget.abs, abs).split(path.sep).join('/')
-      : '';
+    const ownedTargetReal = ownedTarget ? realPath(ownedTarget.abs) : '';
+    const relTarget =
+      ownedTarget && within(ownedTargetReal, grantTargetAbs)
+        ? path.relative(ownedTargetReal, grantTargetAbs).split(path.sep).join('/')
+        : '';
+    let targetHardLinked = false;
+    try {
+      targetHardLinked = fs.lstatSync(grantTargetAbs).nlink > 1;
+    } catch {
+      /* new file */
+    }
     const markdownGrant =
       lease.role === 'main' &&
       ownedTarget !== null &&
       isMarkdownPath(relTarget) &&
+      !targetHardLinked &&
       wf.markdownWriteAllowed(ownedTarget.id, relTarget).allowed;
     if (!d.allowed && !markdownGrant) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
     if (lease.role !== 'user' && planOrTodoPath(wf, abs)) {
@@ -416,10 +449,10 @@ export function runSessionStart(): number {
     lines.push('');
     lines.push('## Main intake rule');
     lines.push(
-      '大需求先向 user 提问（新程序/新仓、跨仓契约、不可逆操作、架构或范围取舍、验收不清）；',
+      '大需求先向 user 提问（新程序/新仓、跨仓契约、公共接口变更、依赖或兼容性取舍、不可逆操作、架构或范围取舍、验收或数据归属不清）。',
     );
     lines.push(
-      '列选项/代价/建议，得到答复前不要写 PLAN/TODO 或自行拍板。详见 docs/main-intake.md。',
+      '列选项/代价/建议，用 ask(to="user", blocking=true) 留痕；得到答复前不要写 PLAN/TODO 或自行拍板。详见 docs/main-intake.md。',
     );
   }
 

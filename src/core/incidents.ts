@@ -46,7 +46,8 @@ export function incidentsDocDir(root: string): string {
 export function incidentState(inc: Incident, now = Date.now()): IncidentState {
   if (inc.aborted_at) return 'aborted';
   if (inc.closed_at) return 'closed';
-  return new Date(inc.expires_at).getTime() <= now ? 'expired' : 'open';
+  const expires = Date.parse(inc.expires_at);
+  return !Number.isFinite(expires) || expires <= now ? 'expired' : 'open';
 }
 
 export function activeIncident(root: string, now = Date.now()): Incident | null {
@@ -129,7 +130,7 @@ export function listIncidents(root: string): Incident[] {
       }
     })
     .filter((x): x is Incident => !!x)
-    .sort((a, b) => b.opened_at.localeCompare(a.opened_at));
+    .sort((a, b) => String(b.opened_at ?? '').localeCompare(String(a.opened_at ?? '')));
 }
 
 export function resolveIncident(root: string, idOrPrefix: string): Incident | null {

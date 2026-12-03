@@ -262,7 +262,7 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 # 长期权限：申请白名单变更（需要用户单独批准）
 markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
                reason="main 维护仓库 README")
-# 一次性：申请精确路径的 30 分钟写权限
+# 限时：申请精确路径的 30 分钟写权限
 markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
                reason="补发布说明")
 # 用户批准：mpt-workflow markdown-approve md-...
@@ -270,7 +270,7 @@ markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
 
 白名单保存在 `.workflow/program.yaml` 的 `main_markdown_allow`（全局、仓库相对
 glob）。白名单批准后立即写入配置，但配置变更仍会进入下一次伞仓提交审批。`main`
-不能直接 `Write` `program.yaml`，必须走配置工具。一次性授权只放行写操作，最终提交
+不能直接 `Write` `program.yaml`，必须走配置工具。限时授权只放行写操作，最终提交
 仍要经过 commit 审批。
 
 ### 运维操作（部署/重启/回滚）
@@ -335,13 +335,13 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `questions` | 全部 | 列出问题 |
 | `ask` / `answer` / `close` | 全部（按被问方） | 问答生命周期 |
 | `milestone_claim` | todo/ops/main | 领取 M |
-| `milestone_complete` | todo/main | 实现完成 → 待验收 |
+| `milestone_complete` | todo/ops/main | 实现完成 → 待验收 |
 | `evidence_run` | todo/plan/ops/main | 执行命令并记录证据 |
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
-| `markdown_allow` | main/user | 查看 Markdown 权限，申请一次性写权限或白名单变更 |
+| `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
 | `incident_open` / `incident_close` / `incident_abort` | main/user | 事故窗口；main 开事故后可直接执行运维 |
 | `incident_status` | 全部 | 列出事故状态和文档路径 |
 | `ops_request` | todo/ops/main | 请求用户批准部署/重启/回滚 |

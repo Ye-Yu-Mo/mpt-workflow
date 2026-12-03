@@ -52,6 +52,8 @@ export const ACL: Record<Role, RoleAcl> = {
       // main changes config through tools, so the Markdown whitelist cannot be
       // edited without the dedicated approval flow.
       { base: 'root', glob: '.workflow/program.yaml' },
+      // Questions are created/answered through tools, not by hand.
+      { base: 'root', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
       { base: 'repo', glob: '.git/**' },

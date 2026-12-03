@@ -23,9 +23,10 @@ must be stated explicitly and kept easy to revert.
 2. **Ask 3–7 concrete questions.** Each question should be answerable, not
    rhetorical. For real choices, include options, tradeoffs and a recommendation.
 3. **Use the blocking path for decisions.** In Claude Code, use
-   `ask(to="user", blocking=true, context=..., options=[...], recommendation=...)`
-   or ask directly in chat. A blocking question must have a clear owner and be
-   closed with a resolution.
+   `ask(to="user", blocking=true, context=..., options=[...], recommendation=...)`.
+   A blocking question is recorded and blocks `main` Edit/Write/Bash until it is
+   answered. Direct chat is fine for small clarifications, but it does not
+   satisfy the blocking gate; record the decision with `ask` before planning.
 4. **Do not fill silence with defaults.** If the user has not answered, stop or
    ask again; do not assume an architecture, scope or migration path.
 5. **Record the decision.** Put the chosen direction and its reason in
@@ -49,7 +50,8 @@ Bad: "要不要我继续？" or silently choosing an option and reporting it lat
 ## Enforcement
 
 - `bootstrap(main)` and `session-start` inject this rule into every main session.
-- The dashboard relay and messages keep the blocking question visible.
+- A blocking `ask(to="user")` blocks `main` Edit/Write/Bash until answered; the
+  dashboard relay and messages keep it visible.
 - A future governance gate may require an answered user question before adding a
   new milestone; until then this is a prompt-level rule plus review.
 - This is a guardrail, not a sandbox: a determined agent can ignore instructions.

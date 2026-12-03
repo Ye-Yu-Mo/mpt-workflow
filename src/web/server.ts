@@ -193,7 +193,7 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const targets: Actor[] = [{ role: 'main' }];
           for (const r of wf.cfg.repos) {
             targets.push(
-              ...(r.id === 'ops'
+              ...(wf.repoIsOps(r.id)
                 ? [{ role: 'ops' as const, repo: r.id }]
                 : [
                     { role: 'plan' as const, repo: r.id },

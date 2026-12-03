@@ -187,6 +187,7 @@ touched. From a source checkout, `./scripts/demo.sh` does the same.
 | `main` | `main` | umbrella docs, decisions, `PLAN.md`/`TODO-*.md` | source code, tests, manifests |
 | `plan` | `plan@repo` | repo `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**` | source, manifests, other repos |
 | `todo` | `todo@repo` | anything in the bound repo | `PLAN.md`, `TODO-*.md`, umbrella |
+| `ops` | `ops@repo` | the bound ops repo, including PLAN/TODO/docs/source | umbrella, self-accept |
 | `user` | `user` | everything (final authority) | — |
 
 The umbrella root is a **sentinel** (`root`), not a configured repo: no role can
@@ -304,7 +305,7 @@ other Markdown (for example `README.md` or `CHANGELOG.md`), there are two ways:
 # standing permission: propose a whitelist change (needs user approval)
 markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
                reason="main maintains the repo README")
-# one-off: request exact-path write access for 30 minutes
+# time-boxed: request exact-path write access for 30 minutes
 markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
                reason="update the release note")
 # user approves with: mpt-workflow markdown-approve md-...
@@ -314,7 +315,9 @@ The whitelist lives in `.workflow/program.yaml` as `main_markdown_allow`
 (global repo-relative globs). Approving a whitelist request writes the config
 immediately, but the change still appears in the next umbrella commit approval.
 Direct `Write` to `program.yaml` is refused for `main`; use the config tools.
-Granted paths must still pass the normal commit approval.
+Granted paths must still pass the normal commit approval. The dashboard is
+localhost-only and same-user, so approvals are a workflow guardrail, not an
+authorization boundary; use OS separation for a hard boundary.
 
 ### Ops actions (deploy/restart/rollback)
 
@@ -413,7 +416,7 @@ mpt-workflow watch --role main
   to `user` and `main`.
 - **Send ACL.** `todo@repo → plan@same-repo`; `todo → main` only for `alert`;
   `plan → main`; `plan → todo@same-repo`; `plan → user` only for `alert`;
-  `ops → main`; `ops → user` only for `alert`;
+  `ops → main`; `ops → user` only for `alert`; `main → ops`;
   `main`, `user` and `system` are unrestricted. Cross-repo traffic goes through
   `main`.
 - **Waking another agent.** An interactive Claude Code session cannot be
@@ -490,7 +493,7 @@ state threshold.
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
-| `markdown_allow` | main, user | list Markdown access, request a one-off write or a whitelist change |
+| `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |
 | `incident_open` / `incident_close` / `incident_abort` | main, user | incident window; main may run ops directly after explicit open |
 | `incident_status` | all | list incident state and postmortem path |
 | `ops_request` | todo, ops, main | request user approval for a deploy/restart/rollback |

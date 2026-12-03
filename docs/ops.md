@@ -1,7 +1,7 @@
 # Running operations as a dedicated repo
 
-> A pattern, not a new tool. It works with the current `main` / `plan` / `todo`
-> roles and the normal approval flow; no extra MCP server or role is required.
+> A pattern, not a new MCP server. It uses the dedicated `ops` role, the
+> normal approval flow and the same local dashboard.
 
 ## Why
 
@@ -20,6 +20,7 @@ umbrella root):
 repos:
   - id: ops
     path: ops
+    role: ops          # explicit; the conventional id `ops` also works
 ```
 
 Suggested layout:

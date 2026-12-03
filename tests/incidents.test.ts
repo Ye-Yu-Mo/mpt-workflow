@@ -91,6 +91,24 @@ test('incident mode auto-approves main ops and requires a complete postmortem', 
   assert.equal(wf.incidents().find((i) => i.id === inc.id)?.closed_at !== undefined, true);
 });
 
+test('aborting an incident revokes its unused auto-approved ops', async () => {
+  const { wf } = fixture();
+  const inc = wf.openIncident({ kind: 'ops', summary: 'revoke me', role: 'main' });
+  const a = wf.requestOps({
+    repoId: 'repo-a',
+    target: 'staging',
+    command: 'echo should-not-run',
+    reason: 'incident action',
+    role: 'main',
+  });
+  assert.ok(a.approved_at);
+  wf.abortIncident(inc.id, 'user', 'stop');
+  await assert.rejects(
+    wf.applyOps({ id: a.id, role: 'main', repo: 'repo-a' }),
+    /事故.*已结束|已取消/,
+  );
+});
+
 test('aborting or expiring an incident stops auto-approval', () => {
   const { root, wf } = fixture();
   const inc = wf.openIncident({ kind: 'dev', summary: 'bad deploy', role: 'main' });

@@ -190,6 +190,10 @@ test('acl: roles cannot cross boundaries', () => {
   assert.equal(checkAcl('todo', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, false);
   assert.equal(checkAcl('main', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, true);
   assert.equal(checkAcl('main', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, false);
+  assert.equal(
+    checkAcl('main', '/r/docs/agent-questions.md', root, 'repo-a', repo, repos).allowed,
+    false,
+  );
   assert.equal(checkAcl('user', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, true);
   // Case-insensitive filesystems must not let a different spelling bypass deny.
   assert.equal(

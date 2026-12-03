@@ -134,6 +134,19 @@ test('a sent message can be canceled by the user or sender', () => {
   assert.equal(canceled?.status, 'canceled');
   assert.ok(!wf.msgs.forActor({ role: 'user' }).some((m) => m.id === message.id));
   assert.ok(!wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.throws(() => wf.msgs.ack(message.id), /已取消/);
+
+  const expiredByTtl = wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'cancel before ttl',
+    blocking: true,
+    expires_at: new Date(0).toISOString(),
+  }).message;
+  wf.msgs.cancel(expiredByTtl.id, { role: 'user' });
+  wf.msgs.expireDue();
+  assert.equal(wf.msgs.get(expiredByTtl.id)?.status, 'canceled');
 
   const second = wf.msgs.send({
     from: { role: 'main' },
@@ -312,6 +325,14 @@ test('session-start hook injects unread messages', () => {
   });
   assert.match(out, /未读消息/);
   assert.match(out, /needs your review/);
+
+  const mainOut = execFileSync(process.execPath, [CLI, 'hook', 'session-start'], {
+    cwd: abs,
+    env: { ...process.env, WF_ROLE: 'main', WF_REPO: '', CLAUDE_PROJECT_DIR: abs },
+    encoding: 'utf8',
+  });
+  assert.match(mainOut, /Main intake rule/);
+  assert.match(mainOut, /ask\(to="user", blocking=true/);
 });
 
 /* -------------------------------- CLI ----------------------------------- */

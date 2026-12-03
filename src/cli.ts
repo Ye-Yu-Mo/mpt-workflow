@@ -432,17 +432,18 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const lease = readRoleLease(wf.root);
         const fromRole = ((flags.from as string) || lease?.role || 'user') as Role;
+        const opsRepo = wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
         const fromRepo =
           (flags['from-repo'] as string) ||
-          (fromRole === 'plan' || fromRole === 'todo' || fromRole === 'ops'
-            ? lease?.repo
-            : undefined);
+          (fromRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
+          (fromRole === 'plan' || fromRole === 'todo' ? lease?.repo : undefined);
         if (!flags.to)
           throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops|user> --subject TEXT');
         const toRole = String(flags.to);
         const toRepo =
           (flags['to-repo'] as string) ||
-          (toRole === 'plan' || toRole === 'todo' || toRole === 'ops' ? lease?.repo : undefined);
+          (toRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
+          (toRole === 'plan' || toRole === 'todo' ? lease?.repo : undefined);
         let refs: Record<string, string> = {};
         if (typeof flags.refs === 'string') {
           try {
@@ -688,6 +689,7 @@ async function main() {
 
       case 'incident-open': {
         const wf = resolveWorkflow(flags);
+        const role = readRoleLease(wf.root)?.role ?? 'user';
         const kind = flags.kind === 'dev' ? 'dev' : flags.kind === 'ops' ? 'ops' : null;
         const summary = typeof flags.summary === 'string' ? flags.summary : '';
         if (!kind || !summary) {
@@ -699,7 +701,7 @@ async function main() {
           kind,
           summary,
           severity: typeof flags.severity === 'string' ? flags.severity : undefined,
-          role: 'user',
+          role,
           ttlMinutes:
             typeof flags['ttl-minutes'] === 'string' ? Number(flags['ttl-minutes']) : undefined,
         });
@@ -710,11 +712,12 @@ async function main() {
 
       case 'incident-close': {
         const wf = resolveWorkflow(flags);
+        const role = readRoleLease(wf.root)?.role ?? 'user';
         const id = positional[1];
         if (!id) throw new Error('用法: mpt-workflow incident-close <inc-id> [--summary TEXT]');
         const inc = wf.closeIncident(
           id,
-          'user',
+          role,
           typeof flags.summary === 'string' ? flags.summary : undefined,
         );
         console.log(`事故已关闭: ${inc.id}`);
@@ -723,11 +726,12 @@ async function main() {
 
       case 'incident-abort': {
         const wf = resolveWorkflow(flags);
+        const role = readRoleLease(wf.root)?.role ?? 'user';
         const id = positional[1];
         if (!id) throw new Error('用法: mpt-workflow incident-abort <inc-id> [--reason TEXT]');
         const inc = wf.abortIncident(
           id,
-          'user',
+          role,
           typeof flags.reason === 'string' ? flags.reason : undefined,
         );
         console.log(`事故已中止: ${inc.id}`);

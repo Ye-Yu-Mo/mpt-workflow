@@ -934,7 +934,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'markdown_allow',
       description:
-        '查看 Markdown 白名单，或申请一次性写权限/白名单变更；仅 main/user。白名单变更需用户单独批准后生效。',
+        '查看 Markdown 白名单，或申请 30 分钟写权限/白名单变更；仅 main/user。白名单变更需用户单独批准后生效。',
       roles: ['main', 'user'],
       schema: {
         action: z
@@ -1291,7 +1291,16 @@ function meActor(ctx: Ctx): Actor {
 
 function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
   if (role === 'plan' || role === 'todo' || role === 'ops') {
-    return { role, repo: repo || ctx.repo || ctx.wf.cfg.active_repo || undefined };
+    const opsRepo = ctx.wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
+    return {
+      role,
+      repo:
+        repo ||
+        ctx.repo ||
+        (role === 'ops' ? opsRepo : undefined) ||
+        ctx.wf.cfg.active_repo ||
+        undefined,
+    };
   }
   return { role: role as Actor['role'] };
 }
