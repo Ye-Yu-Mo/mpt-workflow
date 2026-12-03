@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-03
+
+### Fixed
+
+- The Markdown whitelist row uses the same horizontal padding as message rows,
+  so it aligns with the card content.
+- Static dashboard files are served with `Cache-Control: no-cache`, so upgrading
+  the CLI does not keep an old `index.html` with outdated behavior or wording.
+
 ## [1.10.1] - 2026-12-03
 
 ### Fixed
@@ -670,7 +679,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.1...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.2...HEAD
+[1.10.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.1...v1.10.2
 [1.10.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.1...v1.9.0
