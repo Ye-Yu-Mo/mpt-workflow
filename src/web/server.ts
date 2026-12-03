@@ -109,6 +109,7 @@ function serveStatic(res: http.ServerResponse, rel: string) {
   };
   res.writeHead(200, {
     'content-type': types[ext] || 'application/octet-stream',
+    'cache-control': 'no-cache',
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'content-security-policy':
