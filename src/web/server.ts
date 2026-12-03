@@ -15,6 +15,7 @@ import {
   treeExists,
   workingTreeHash,
 } from '../core/git.js';
+import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
 import { type Actor, relayPrompt } from '../core/messages.js';
 import { opsApprovalState } from '../core/ops.js';
@@ -192,7 +193,7 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const targets: Actor[] = [{ role: 'main' }];
           for (const r of wf.cfg.repos) {
             targets.push(
-              ...(r.id === 'ops'
+              ...(wf.repoIsOps(r.id)
                 ? [{ role: 'ops' as const, repo: r.id }]
                 : [
                     { role: 'plan' as const, repo: r.id },
@@ -386,6 +387,27 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const reason = body.reason ? String(body.reason) : undefined;
           const a = wf.cancelOps(String(body.id), 'user', reason);
           return json(res, a);
+        }
+        if (req.method === 'GET' && p === '/api/incidents') {
+          return json(
+            res,
+            wf.incidents().map((i) => ({ ...i, state: incidentState(i) })),
+          );
+        }
+        if (req.method === 'POST' && p === '/api/incident/abort') {
+          const body = await readBody(req);
+          const inc = wf.abortIncident(
+            String(body.id),
+            'user',
+            body.reason ? String(body.reason) : undefined,
+          );
+          logEvent(wf.root, {
+            role: 'user',
+            tool: 'web_incident_abort',
+            ok: true,
+            detail: { incident: inc.id },
+          });
+          return json(res, inc);
         }
         if (req.method === 'GET' && p === '/api/markdown-approvals') {
           return json(res, {

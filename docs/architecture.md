@@ -205,7 +205,7 @@ store would be a drop-in replacement behind the same interface if the volume
 ever justifies it.
 
 - **Send ACL** mirrors the role model: `todo@repo → plan@repo`,
-  `todo → main` (alert only), `plan → main`, `plan → todo@repo`,
+  `todo → main` (alert only), `plan → main`, `plan → todo@repo`, `main → ops`,
   `ops → main`, `ops → user` (alert only),
   `plan → user` (alert only); `main`, `user`, `system` unrestricted.
 - **Idempotency** is keyed by an explicit `idempotency_key`. Workflow-emitted

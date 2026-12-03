@@ -47,9 +47,31 @@ export function isMarkdownPath(rel: string): boolean {
   return /\.mdx?$/i.test(rel);
 }
 
+function normalizeRel(rel: string): string {
+  const posix = String(rel).replace(/\\/g, '/');
+  const norm = path.posix.normalize(posix).replace(/^\.\//, '');
+  return norm === '.' ? '' : norm;
+}
+
+/** Paths that stay refused even when a grant/whitelist would match. */
+export function isProtectedMarkdownRel(rel: string): boolean {
+  const p = normalizeRel(rel);
+  return (
+    p === '.mcp.json' ||
+    p === 'docs/agent-questions.md' ||
+    p.startsWith('docs/evidence/') ||
+    p === '.git' ||
+    p.startsWith('.git/') ||
+    p === '.claude' ||
+    p.startsWith('.claude/') ||
+    p === '.workflow' ||
+    p.startsWith('.workflow/')
+  );
+}
+
 /** Validate repo-relative globs for the main Markdown whitelist. */
 export function validateMarkdownGlobs(paths: string[]): string[] {
-  const out = [...new Set(paths.map((p) => String(p).trim()).filter(Boolean))];
+  const out = [...new Set(paths.map((p) => normalizeRel(String(p).trim())).filter(Boolean))];
   for (const glob of out) {
     if (glob.startsWith('/') || glob.includes('\\') || glob.split('/').includes('..')) {
       throw new Error(`Markdown 白名单必须是仓库相对 glob，不能包含 .. 或反斜杠: ${glob}`);
@@ -60,20 +82,22 @@ export function validateMarkdownGlobs(paths: string[]): string[] {
 
 /** Validate exact repo-relative Markdown paths for a write grant. */
 export function validateMarkdownWritePaths(paths: string[]): string[] {
-  const out = [...new Set(paths.map((p) => String(p).trim()).filter(Boolean))];
+  const out = [...new Set(paths.map((p) => normalizeRel(String(p).trim())).filter(Boolean))];
   if (!out.length) throw new Error('至少需要一个 Markdown 路径');
   for (const rel of out) {
     if (rel.startsWith('/') || rel.includes('\\') || rel.split('/').includes('..')) {
       throw new Error(`Markdown 路径必须是仓库相对路径: ${rel}`);
     }
     if (!isMarkdownPath(rel)) throw new Error(`只允许 Markdown 文件: ${rel}`);
+    if (isProtectedMarkdownRel(rel)) throw new Error(`受保护路径不能申请 Markdown 写权限: ${rel}`);
   }
   return out;
 }
 
 export function markdownAllowedBy(globs: string[], rel: string): boolean {
-  const target = rel.toLowerCase();
-  return globs.some((g) => matchGlob(target, g.toLowerCase()));
+  const target = normalizeRel(rel).toLowerCase();
+  if (!target || isProtectedMarkdownRel(target)) return false;
+  return globs.some((g) => matchGlob(target, normalizeRel(g).toLowerCase()));
 }
 
 export function createMarkdownRequest(
@@ -168,7 +192,9 @@ export function markdownGrantFor(
     if (req.kind !== 'write' || req.repo !== repo || req.canceled_at || !req.approved_at) continue;
     if (!req.grant_expires_at) continue;
     if (new Date(req.grant_expires_at).getTime() <= now) continue;
-    if (req.paths.includes(rel)) return req;
+    const target = normalizeRel(rel);
+    if (!target || isProtectedMarkdownRel(target)) return null;
+    if (req.paths.map(normalizeRel).includes(target)) return req;
   }
   return null;
 }

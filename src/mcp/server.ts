@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { describeAcl } from '../core/acl.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
+import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
 import {
   type Actor,
@@ -193,6 +194,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ...blocking.map((m) => `  [blocking] ${m.id} ${m.subject}`),
           ...(unread ? recent.map((m) => `  ${m.id} [${m.status}] ${m.subject}`) : []),
           '',
+          ...(role === 'main'
+            ? [
+                '',
+                'Main intake rule：大需求（新程序/新仓、跨仓契约、不可逆操作、架构或范围取舍、验收不清）先向 user 提问，列选项/代价/建议，得到答复前不要写 PLAN/TODO 或自行拍板。',
+                '用 ask(to="user", blocking=true, ...) 留痕；答案以用户决定为准。详见 docs/main-intake.md。',
+              ]
+            : []),
           '下一步：status 看全局，next 看该做什么，inbox 看消息。',
           `问题协议：${QUESTION_STATUS_HELP}`,
         ].join('\n');
@@ -926,7 +934,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'markdown_allow',
       description:
-        '查看 Markdown 白名单，或申请一次性写权限/白名单变更；仅 main/user。白名单变更需用户单独批准后生效。',
+        '查看 Markdown 白名单，或申请 30 分钟写权限/白名单变更；仅 main/user。白名单变更需用户单独批准后生效。',
       roles: ['main', 'user'],
       schema: {
         action: z
@@ -1042,8 +1050,15 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             : '注意：未提供 summary。看板无法说明命令用途，建议取消后带 summary 重新 request。',
           a.artifact ? `artifact: ${a.artifact}` : '',
           '',
-          `请用户执行: mpt-workflow ops-approve ${a.id}`,
-          '（或在前端看板点“批准运维操作”）批准后再调用 ops_apply。',
+          ...(a.incident_id
+            ? [
+                `事故模式 ${a.incident_id}：已由 main 自动批准（用户已收到通知）。`,
+                `直接调用 ops_apply(approval="${a.id}")；事故结束后写 ${`docs/incidents/${a.incident_id}.md`} 并 incident_close。`,
+              ]
+            : [
+                `请用户执行: mpt-workflow ops-approve ${a.id}`,
+                '（或在前端看板点“批准运维操作”）批准后再调用 ops_apply。',
+              ]),
         ]
           .filter(Boolean)
           .join('\n');
@@ -1100,6 +1115,84 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${what}`;
           })
           .join('\n');
+      },
+    },
+    {
+      name: 'incident_open',
+      description:
+        '开启开发/运维事故窗口（main/user）。窗口内 main 的 ops_request 自动批准；必须写 docs/incidents/ 并在 close 前通过校验。',
+      roles: ['main', 'user'],
+      schema: {
+        kind: z.enum(['dev', 'ops']).describe('事故类型'),
+        summary: z.string().describe('一句话事故摘要'),
+        severity: z.string().optional().describe('严重级别，例如 sev1/sev2'),
+        ttl_minutes: z.number().optional().describe('窗口时长，默认 120 分钟，最大 480'),
+      },
+      handler: (args, ctx) => {
+        const inc = ctx.wf.openIncident({
+          kind: args.kind as 'dev' | 'ops',
+          summary: String(args.summary),
+          severity: args.severity ? String(args.severity) : undefined,
+          role: ctx.role,
+          ttlMinutes: args.ttl_minutes as number | undefined,
+        });
+        return [
+          `事故已开启: ${inc.id}（${inc.kind}）`,
+          `窗口至: ${inc.expires_at}`,
+          `事故文档: ${inc.doc_path}`,
+          '窗口内 main 的 ops_request 将自动批准；用户已收到通知，可 incident_abort 中止。',
+        ].join('\n');
+      },
+    },
+    {
+      name: 'incident_status',
+      description: '列出事故窗口及状态（open/closed/aborted/expired）。',
+      roles: READ_ROLES,
+      schema: {},
+      handler: (_args, ctx) => {
+        const list = ctx.wf.incidents();
+        if (!list.length) return '没有事故记录。';
+        return list
+          .map((i) => {
+            const state = incidentState(i);
+            return `${i.id} [${state}] ${i.kind} · ${i.summary} · ${i.doc_path}`;
+          })
+          .join('\n');
+      },
+    },
+    {
+      name: 'incident_close',
+      description:
+        '关闭事故（main/user）。要求 docs/incidents/ 的事故文档包含时间线/根因/操作/证据/回滚/后续且在对应标题下有内容。',
+      roles: ['main', 'user'],
+      schema: {
+        id: z.string().describe('事故 id（可用唯一前缀）'),
+        summary: z.string().optional().describe('关闭摘要'),
+      },
+      handler: (args, ctx) => {
+        const inc = ctx.wf.closeIncident(
+          String(args.id),
+          ctx.role,
+          args.summary ? String(args.summary) : undefined,
+        );
+        return `事故已关闭: ${inc.id}\n文档: ${inc.doc_path}`;
+      },
+    },
+    {
+      name: 'incident_abort',
+      description: '中止事故窗口（main/user）；主要用于误报或用户叫停。',
+      roles: ['main', 'user'],
+      schema: {
+        id: z.string().describe('事故 id'),
+        reason: z.string().optional().describe('中止原因'),
+      },
+      handler: (args, ctx) => {
+        const inc = ctx.wf.abortIncident(
+          String(args.id),
+          ctx.role,
+          args.reason ? String(args.reason) : undefined,
+        );
+        return `事故已中止: ${inc.id}`;
       },
     },
     {
@@ -1198,7 +1291,16 @@ function meActor(ctx: Ctx): Actor {
 
 function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
   if (role === 'plan' || role === 'todo' || role === 'ops') {
-    return { role, repo: repo || ctx.repo || ctx.wf.cfg.active_repo || undefined };
+    const opsRepo = ctx.wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
+    return {
+      role,
+      repo:
+        repo ||
+        ctx.repo ||
+        (role === 'ops' ? opsRepo : undefined) ||
+        ctx.wf.cfg.active_repo ||
+        undefined,
+    };
   }
   return { role: role as Actor['role'] };
 }

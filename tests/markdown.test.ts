@@ -134,6 +134,30 @@ test('only main/user can request Markdown permissions', () => {
     /只有 main\/user/,
   );
   assert.throws(() => validateMarkdownWritePaths(['README.txt']), /只允许 Markdown/);
+  assert.throws(() => validateMarkdownWritePaths(['.claude/settings.md']), /受保护/);
+  assert.throws(() => validateMarkdownWritePaths(['docs/agent-questions.md']), /受保护/);
+  assert.deepEqual(validateMarkdownWritePaths(['./README.md']), ['README.md']);
   assert.throws(() => validateMarkdownGlobs(['../outside.md']), /相对/);
   assert.throws(() => validateMarkdownGlobs(['/abs.md']), /相对/);
+});
+
+test('concurrent whitelist approvals do not overwrite each other', () => {
+  const { wf } = fixture();
+  const a = wf.requestMarkdown({
+    kind: 'whitelist',
+    paths: ['README.md'],
+    whitelistAction: 'add',
+    reason: 'readme',
+    role: 'main',
+  });
+  const b = wf.requestMarkdown({
+    kind: 'whitelist',
+    paths: ['CHANGELOG.md'],
+    whitelistAction: 'add',
+    reason: 'changelog',
+    role: 'main',
+  });
+  wf.approveMarkdown(a.id);
+  wf.approveMarkdown(b.id);
+  assert.deepEqual(wf.mainMarkdownAllow().sort(), ['CHANGELOG.md', 'README.md']);
 });

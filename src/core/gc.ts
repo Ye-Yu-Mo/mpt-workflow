@@ -123,6 +123,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
         status?: string;
         created_at?: string;
         acked_at?: string;
+        canceled_at?: string;
         expires_at?: string;
       }>(p);
       if (!m) continue;
@@ -130,9 +131,13 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       const ts =
         m.status === 'acked'
           ? m.acked_at || m.created_at
-          : m.status === 'expired'
-            ? m.expires_at || m.created_at
-            : undefined;
+          : m.status === 'canceled'
+            ? m.canceled_at || m.created_at
+            : m.status === 'expired'
+              ? m.expires_at || m.created_at
+              : m.status === 'failed'
+                ? m.created_at
+                : undefined;
       if (olderThan(ts, cutoffMs)) {
         messages.removable.push(p);
         messages.bytes += fileSize(p);

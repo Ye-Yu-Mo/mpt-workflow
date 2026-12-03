@@ -57,6 +57,17 @@ import {
   workingTreeOid,
 } from './git.js';
 import { matchGlob } from './glob.js';
+import {
+  activeIncident,
+  createIncident,
+  type Incident,
+  incidentState,
+  listIncidents,
+  readIncident,
+  resolveIncident,
+  validateIncidentDoc,
+  writeIncident,
+} from './incidents.js';
 import { appendToSection } from './markdown.js';
 import {
   createMarkdownRequest,
@@ -303,6 +314,11 @@ export class Workflow {
     const c = this.cfg.repos.find((r) => r.id === id);
     if (!c) throw new Error(`未知仓库 ${id}`);
     return c;
+  }
+
+  /** Is this a dedicated ops repo? `role: ops` in config, or the conventional id. */
+  repoIsOps(repoId: string): boolean {
+    return repoId === 'ops' || this.cfg.repos.some((r) => r.id === repoId && r.role === 'ops');
   }
 
   /** Map an absolute path to the repo that owns it. */
@@ -555,11 +571,15 @@ export class Workflow {
 
   /** main/user only; the tool layer enforces the role before calling this. */
   setRootCommitAllow(paths: string[], role: Role = 'main'): string[] {
-    const next = validateRootCommitAllow(paths);
-    this.cfg.root_commit_allow = next;
-    this.save();
-    logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
-    return next;
+    return withLock(this.root, 'program', () => {
+      const fresh = loadConfig(this.root);
+      if (fresh) this.cfg = fresh;
+      const next = validateRootCommitAllow(paths);
+      this.cfg.root_commit_allow = next;
+      this.save();
+      logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
+      return next;
+    });
   }
 
   /** Global repo-relative Markdown globs main may write without a grant. */
@@ -568,11 +588,38 @@ export class Workflow {
   }
 
   setMainMarkdownAllow(paths: string[], role: Role = 'main'): string[] {
-    const next = validateMarkdownGlobs(paths);
-    this.cfg.main_markdown_allow = next;
-    this.save();
-    logEvent(this.root, { role, tool: 'markdown_whitelist', ok: true });
-    return next;
+    return withLock(this.root, 'program', () => {
+      const fresh = loadConfig(this.root);
+      if (fresh) this.cfg = fresh;
+      const next = validateMarkdownGlobs(paths);
+      this.cfg.main_markdown_allow = next;
+      this.save();
+      logEvent(this.root, { role, tool: 'markdown_whitelist', ok: true });
+      return next;
+    });
+  }
+
+  private changeMainMarkdownAllow(
+    action: MarkdownWhitelistAction,
+    paths: string[],
+    role: Role,
+  ): string[] {
+    return withLock(this.root, 'program', () => {
+      const fresh = loadConfig(this.root);
+      if (fresh) this.cfg = fresh;
+      const current = this.mainMarkdownAllow();
+      const next =
+        action === 'add'
+          ? [...new Set([...current, ...paths])]
+          : action === 'remove'
+            ? current.filter((g) => !paths.includes(g))
+            : paths;
+      const checked = validateMarkdownGlobs(next);
+      this.cfg.main_markdown_allow = checked;
+      this.save();
+      logEvent(this.root, { role, tool: 'markdown_whitelist', ok: true });
+      return checked;
+    });
   }
 
   markdownRequests(): MarkdownRequest[] {
@@ -660,15 +707,7 @@ export class Workflow {
       if (req.kind === 'write') {
         req.grant_expires_at = new Date(Date.now() + grantWindowMs()).toISOString();
       } else {
-        const current = this.mainMarkdownAllow();
-        const action = req.whitelist_action ?? 'add';
-        const next =
-          action === 'add'
-            ? [...new Set([...current, ...req.paths])]
-            : action === 'remove'
-              ? current.filter((g) => !req.paths.includes(g))
-              : req.paths;
-        this.setMainMarkdownAllow(next, 'user');
+        this.changeMainMarkdownAllow(req.whitelist_action ?? 'add', req.paths, 'user');
       }
       writeMarkdownRequest(this.root, req);
       try {
@@ -719,6 +758,151 @@ export class Workflow {
     } finally {
       lock.release();
     }
+  }
+
+  /* ----------------------------- incidents ---------------------------- */
+
+  incidents(): Incident[] {
+    return listIncidents(this.root);
+  }
+
+  private cancelIncidentOps(incidentId: string, reason: string): void {
+    const at = isoNow();
+    for (const a of listOpsApprovals(this.root)) {
+      if (a.incident_id !== incidentId || a.used_at || a.canceled_at || a.started_at) continue;
+      a.canceled_at = at;
+      a.cancel_reason = reason;
+      writeOpsApproval(this.root, a);
+    }
+  }
+
+  openIncident(input: {
+    kind: 'dev' | 'ops';
+    summary: string;
+    severity?: string;
+    role: Role;
+    ttlMinutes?: number;
+  }): Incident {
+    return withLock(this.root, 'incident', () => this.openIncidentLocked(input));
+  }
+
+  private openIncidentLocked(input: {
+    kind: 'dev' | 'ops';
+    summary: string;
+    severity?: string;
+    role: Role;
+    ttlMinutes?: number;
+  }): Incident {
+    if (input.role !== 'main' && input.role !== 'user') {
+      throw new Error(`只有 main/user 能开启事故；当前角色 ${input.role}`);
+    }
+    const summary = input.summary.trim();
+    if (!summary) throw new Error('事故 summary 不能为空');
+    const inc = createIncident(this.root, {
+      kind: input.kind,
+      summary: summary.split('\n')[0],
+      severity: input.severity,
+      opened_by: input.role,
+      ttlMs: input.ttlMinutes ? Math.min(Math.max(input.ttlMinutes, 1), 480) * 60_000 : undefined,
+    });
+    this.notifyEvent({
+      from: input.role,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故开启 ${inc.id}（${inc.kind}）：${inc.summary}`,
+      body: [
+        `main 在事故窗口内可直接执行运维操作；窗口至 ${inc.expires_at}。`,
+        `事故文档：${inc.doc_path}`,
+        `用户可执行: mpt-workflow incident-abort ${inc.id} --reason ...`,
+      ].join('\n'),
+      refs: { incident_id: inc.id },
+      key: `incident:open:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: input.role,
+      tool: 'incident_open',
+      ok: true,
+      detail: { incident: inc.id, kind: inc.kind },
+    });
+    return inc;
+  }
+
+  closeIncident(id: string, by: Role = 'main', summary?: string): Incident {
+    return withLock(this.root, 'incident', () => this.closeIncidentLocked(id, by, summary));
+  }
+
+  private closeIncidentLocked(id: string, by: Role, summary?: string): Incident {
+    const inc = resolveIncident(this.root, id);
+    if (!inc) throw new Error(`事故 ${id} 不存在`);
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能关闭事故');
+    const state = incidentState(inc);
+    if (state === 'closed') return inc;
+    if (state === 'aborted') throw new Error(`事故 ${inc.id} 已中止`);
+    const expectedDoc = `docs/incidents/${inc.id}.md`;
+    if (inc.doc_path !== expectedDoc) {
+      throw new Error(`事故文档路径非法: ${inc.doc_path}（应为 ${expectedDoc}）`);
+    }
+    const docAbs = path.join(this.root, inc.doc_path);
+    if (!within(this.root, docAbs)) throw new Error(`事故文档路径逃出工作区: ${inc.doc_path}`);
+    if (!exists(docAbs)) throw new Error(`缺少事故文档: ${inc.doc_path}`);
+    const errors = validateIncidentDoc(readText(docAbs));
+    if (errors.length) {
+      throw new Error(
+        `事故文档未完成（${inc.doc_path}）:\n` + errors.map((e) => `- ${e}`).join('\n'),
+      );
+    }
+    inc.closed_at = isoNow();
+    inc.close_summary = summary?.trim() || undefined;
+    writeIncident(this.root, inc);
+    this.cancelIncidentOps(inc.id, 'incident closed');
+    this.notifyEvent({
+      from: by,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故关闭 ${inc.id}`,
+      body: `文档：${inc.doc_path}${summary ? `\n${summary}` : ''}`,
+      refs: { incident_id: inc.id },
+      key: `incident:close:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: by,
+      tool: 'incident_close',
+      ok: true,
+      detail: { incident: inc.id, doc: inc.doc_path },
+    });
+    return inc;
+  }
+
+  abortIncident(id: string, by: Role = 'user', reason?: string): Incident {
+    return withLock(this.root, 'incident', () => this.abortIncidentLocked(id, by, reason));
+  }
+
+  private abortIncidentLocked(id: string, by: Role, reason?: string): Incident {
+    const inc = resolveIncident(this.root, id);
+    if (!inc) throw new Error(`事故 ${id} 不存在`);
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能中止事故');
+    if (!inc.aborted_at && !inc.closed_at) {
+      inc.aborted_at = isoNow();
+      inc.abort_reason = reason;
+      writeIncident(this.root, inc);
+      this.cancelIncidentOps(inc.id, 'incident aborted');
+    }
+    this.notifyEvent({
+      from: by,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故已中止 ${inc.id}`,
+      body: reason || 'incident aborted',
+      refs: { incident_id: inc.id },
+      key: `incident:abort:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: by,
+      tool: 'incident_abort',
+      ok: true,
+      detail: { incident: inc.id, reason },
+    });
+    return inc;
   }
 
   /** Does main have a whitelist match or a live write grant for this path? */
@@ -838,8 +1022,8 @@ export class Workflow {
       return out;
     }
 
-    const worker: Role = activeId === 'ops' ? 'ops' : 'todo';
-    const planner: Role = activeId === 'ops' ? 'ops' : 'plan';
+    const worker: Role = this.repoIsOps(activeId) ? 'ops' : 'todo';
+    const planner: Role = this.repoIsOps(activeId) ? 'ops' : 'plan';
     const base = { repo: activeId, milestone: m.id, blocking: false };
     switch (m.status) {
       case 'planned':
@@ -869,7 +1053,7 @@ export class Workflow {
       case 'review':
         out.push({
           ...base,
-          actor: activeId === 'ops' ? 'main' : 'plan',
+          actor: this.repoIsOps(activeId) ? 'main' : 'plan',
           action: `验收 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
         });
@@ -1204,7 +1388,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: repoId === 'ops' ? 'ops' : 'todo', repo: repoId }],
+      to: [{ role: this.repoIsOps(repoId) ? 'ops' : 'todo', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 被打回`,
       body: reason,
@@ -1608,11 +1792,12 @@ export class Workflow {
       if (!stage.ok) throw new Error(`git add 失败: ${stage.err}`);
       const files = stagedFiles(ref.abs, env);
       if (files.length === 0) throw new Error('所选路径没有可提交的改动');
-      const scope = this.scopeCheck(input.repoId, milestone?.id, input.role, {
+      const scopeRole = this.repoIsOps(input.repoId) ? 'ops' : input.role;
+      const scope = this.scopeCheck(input.repoId, milestone?.id, scopeRole, {
         enforceAcl: false,
         files,
       });
-      assertCommitScope(scope, input.role);
+      assertCommitScope(scope, scopeRole);
       const stagedTree = stagedTreeOid(ref.abs, env);
       if (!stagedTree) throw new Error('无法写入暂存快照（是否有未解决的冲突？）');
       const stat = diffStatStaged(ref.abs, env);
@@ -1776,7 +1961,7 @@ export class Workflow {
       } else {
         // Scope follows the role that requested the approval, not whoever
         // happens to execute the commit.
-        const judgeRole = a.requested_by ?? input.role;
+        const judgeRole = this.repoIsOps(a.repo) ? 'ops' : (a.requested_by ?? input.role);
         const scope = this.scopeCheck(
           input.repoId,
           a.milestone ?? this.milestoneForCommit(input.repoId)?.id,
@@ -1800,7 +1985,7 @@ export class Workflow {
         files = allChangedFiles(this.root);
         this.assertRootCommitFiles(files);
       } else {
-        const judgeRole = a.requested_by ?? input.role;
+        const judgeRole = this.repoIsOps(a.repo) ? 'ops' : (a.requested_by ?? input.role);
         const scope = this.scopeCheck(
           input.repoId,
           a.milestone ?? this.milestoneForCommit(input.repoId)?.id,
@@ -1896,6 +2081,7 @@ export class Workflow {
     if (!command) throw new Error('ops command 不能为空');
     if (!reason) throw new Error('ops reason 不能为空；用户需要知道为什么现在执行');
     if (command.length > 8000) throw new Error('ops command 过长（上限 8000 字符）');
+    const incident = input.role === 'main' ? activeIncident(this.root) : null;
     const a = createOpsApproval(this.root, {
       repo: input.repoId,
       target,
@@ -1906,13 +2092,19 @@ export class Workflow {
       rollback: input.rollback?.trim() || undefined,
       timeout_ms: Math.min(Math.max(input.timeoutMs ?? 600_000, 1_000), 3_600_000),
       requested_by: input.role,
+      incident_id: incident?.id,
     });
+    if (incident) {
+      a.approved_at = isoNow();
+      a.approved_by = 'main:incident';
+      writeOpsApproval(this.root, a);
+    }
     logEvent(this.root, {
       role: input.role,
       tool: 'ops_request',
       repo: input.repoId,
       ok: true,
-      detail: { approval: a.id, target, artifact: a.artifact },
+      detail: { approval: a.id, target, artifact: a.artifact, incident: a.incident_id },
     });
     this.notifyEvent({
       from: input.role,
@@ -1921,6 +2113,7 @@ export class Workflow {
       kind: 'approval_request',
       subject: `ops: ${target} — ${command.split('\n')[0].slice(0, 100)}`,
       body: [
+        a.incident_id ? `事故: ${a.incident_id}（main 自动批准）` : '',
         a.summary ? `做什么: ${a.summary}` : '',
         command,
         a.artifact ? `artifact: ${a.artifact}` : '',
@@ -1929,7 +2122,12 @@ export class Workflow {
       ]
         .filter(Boolean)
         .join('\n'),
-      refs: { repo: input.repoId, ops_approval_id: a.id, target },
+      refs: {
+        repo: input.repoId,
+        ops_approval_id: a.id,
+        target,
+        ...(a.incident_id ? { incident_id: a.incident_id } : {}),
+      },
       key: `ops:request:${a.id}`,
     });
     return a;
@@ -2052,6 +2250,12 @@ export class Workflow {
     if (!opsContentIntact(a)) {
       throw new Error(`运维审批 ${a.id} 的内容在请求后被修改；拒绝执行`);
     }
+    if (a.incident_id) {
+      const inc = readIncident(this.root, a.incident_id);
+      if (!inc || incidentState(inc) !== 'open') {
+        throw new Error(`事故 ${a.incident_id} 已结束或不存在；该运维审批不能执行`);
+      }
+    }
     if (input.repo && input.repo !== a.repo) {
       throw new Error(`运维审批属于 ${a.repo}，不是 ${input.repo}`);
     }
@@ -2099,6 +2303,7 @@ export class Workflow {
         command: a.command,
         artifact: a.artifact,
         rollback: a.rollback,
+        incident_id: a.incident_id,
         exit: result.code,
         head: gi.shortHead,
         tree,
@@ -2126,6 +2331,7 @@ export class Workflow {
       detail: {
         approval: a.id,
         target: a.target,
+        incident: a.incident_id,
         exit: result.code,
         ms: Date.now() - started,
       },
@@ -2311,6 +2517,21 @@ export class Workflow {
           code: 'accepted-uncommitted',
           repo: ref.id,
           message: `${acceptedDirty.map((m) => m.id).join(', ')} 已验收但工作区未提交`,
+        });
+      }
+    }
+
+    for (const inc of listIncidents(this.root)) {
+      const state = incidentState(inc);
+      if (state === 'open' || state === 'expired') {
+        push({
+          level: 'WARN',
+          code: 'incident',
+          message:
+            state === 'open'
+              ? `事故 ${inc.id} 进行中：${inc.summary}`
+              : `事故 ${inc.id} 窗口已过期但尚未关闭`,
+          hint: `补全 ${inc.doc_path} 后运行 mpt-workflow incident-close ${inc.id}`,
         });
       }
     }

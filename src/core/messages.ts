@@ -391,6 +391,10 @@ export class MessageStore {
   ack(id: string, note?: string): Message | null {
     const m = this.get(id);
     if (!m) return null;
+    if (m.status === 'acked') return m;
+    if (m.status === 'canceled') throw new Error('消息已取消，不能 ack');
+    if (m.status === 'expired') throw new Error('消息已过期，不能 ack');
+    if (m.status === 'failed') throw new Error('消息发送失败，不能 ack');
     const at = isoNow();
     const patch: Partial<Message> = { status: 'acked', acked_at: at, ack_note: note };
     // Ack implies read: never leave a message "handled" but with no read_at.
@@ -413,6 +417,7 @@ export class MessageStore {
         canceled_at: isoNow(),
         canceled_by: actorKey(by),
         cancel_reason: reason,
+        expires_at: undefined,
       },
       { action: 'cancel', by: actorKey(by), reason },
     );
@@ -422,7 +427,7 @@ export class MessageStore {
     let n = 0;
     for (const m of this.list()) {
       if (
-        m.status !== 'acked' &&
+        ['queued', 'unread', 'read'].includes(m.status) &&
         sameActor(m.to, actor) &&
         String(m.refs[refName] || '') === refValue
       ) {
@@ -479,7 +484,7 @@ export class MessageStore {
     const expired: Message[] = [];
     for (const m of this.list()) {
       if (!m.expires_at) continue;
-      if (['acked', 'expired', 'failed'].includes(m.status)) continue;
+      if (['acked', 'canceled', 'expired', 'failed'].includes(m.status)) continue;
       if (new Date(m.expires_at).getTime() > now) continue;
       const updated = this.transition(
         m.id,
