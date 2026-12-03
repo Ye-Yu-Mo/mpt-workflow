@@ -83,6 +83,7 @@ larger feature surface.
   dashboard layout.
 - [x] Release `1.10.0`.
 - [x] Release `1.10.1` (frontend QA: approval diff, layout, a11y, security, performance).
+- [x] Release `1.10.2` (Markdown whitelist alignment, no-cache dashboard HTML).
 
 ## 1.9 — roles and message control
 
