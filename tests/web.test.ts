@@ -368,6 +368,7 @@ test('dashboard security headers and hardlink guard', async () => {
   try {
     const page = await fetch(`${server.url}/`);
     assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    assert.match(page.headers.get('cache-control') || '', /no-cache/);
     assert.match(page.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
 
     const outside = path.join(root, 'outside-secret.txt');
