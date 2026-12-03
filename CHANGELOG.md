@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-03
+
 ### Fixed
 
 - Dashboard approval diff now renders the approved staged snapshot, not the
@@ -668,7 +670,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.1...HEAD
+[1.10.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.0...v1.8.1

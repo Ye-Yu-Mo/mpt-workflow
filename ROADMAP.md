@@ -82,6 +82,7 @@ larger feature surface.
 - [x] QA hardening for ops role, Markdown grants, message cancellation and
   dashboard layout.
 - [x] Release `1.10.0`.
+- [x] Release `1.10.1` (frontend QA: approval diff, layout, a11y, security, performance).
 
 ## 1.9 — roles and message control
 
