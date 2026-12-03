@@ -290,6 +290,15 @@ ops_apply(approval="op-...", repo="ops")
 执行 `mpt-workflow ops-*`；用户批准后由 agent 执行（或用户自己跑）。详见
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
 
+## main 的需求 intake 规则
+
+`main` 是协调者，不是大需求的决策者。遇到新程序/新仓、跨仓契约、不可逆操作、架构或
+范围取舍时，`main` 必须先向 user 提问（3–7 个具体问题，给选项、代价和建议），用
+blocking `ask(to="user")` 或直接提问；得到答复前不要写 PLAN/TODO，也不要自行拍板。
+沉默不等于同意。小、可逆、已有惯例的改动可以带显式假设继续。`bootstrap(main)` 和
+`session-start` 会注入这条提醒；详见
+[docs/main-intake.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/main-intake.md)。
+
 ## 状态存在哪
 
 **Markdown 是唯一事实源**（可 git diff、可 review）：

@@ -335,6 +335,17 @@ to swap the command after approval. Exit code and output are appended to
 user approves and the agent applies (or the user runs it). See
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
 
+## Main intake rule
+
+`main` is a coordinator, not the decision maker for large requests. For a new
+program/repo, cross-repo contract, irreversible operation, or an architecture /
+scope tradeoff, `main` must ask the user before writing PLAN/TODO or choosing an
+approach: 3–7 concrete questions, options and tradeoffs, a recommendation, and
+a blocking `ask(to="user")` or direct question. Silence is not permission.
+Small, reversible, conventional changes may proceed with an explicit
+assumption. `bootstrap(main)` and `session-start` inject this reminder; see
+[docs/main-intake.md](docs/main-intake.md).
+
 ## Questions
 
 Questions live in `docs/agent-questions.md`, but they have a status lifecycle.

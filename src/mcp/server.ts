@@ -193,6 +193,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ...blocking.map((m) => `  [blocking] ${m.id} ${m.subject}`),
           ...(unread ? recent.map((m) => `  ${m.id} [${m.status}] ${m.subject}`) : []),
           '',
+          ...(role === 'main'
+            ? [
+                '',
+                'Main intake rule：大需求（新程序/新仓、跨仓契约、不可逆操作、架构或范围取舍、验收不清）先向 user 提问，列选项/代价/建议，得到答复前不要写 PLAN/TODO 或自行拍板。',
+                '用 ask(to="user", blocking=true, ...) 留痕；答案以用户决定为准。详见 docs/main-intake.md。',
+              ]
+            : []),
           '下一步：status 看全局，next 看该做什么，inbox 看消息。',
           `问题协议：${QUESTION_STATUS_HELP}`,
         ].join('\n');

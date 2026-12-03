@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `main` intake rule: large or ambiguous requirements require user questions
+  before PLAN/TODO or an approach is chosen; `bootstrap(main)` and
+  `session-start` inject the reminder. See `docs/main-intake.md`.
 - Messages can be canceled from the dashboard or API (`canceled` status), by the
   sender or the user. Canceled messages leave the inbox/relay, stop blocking,
   and keep an audit record.

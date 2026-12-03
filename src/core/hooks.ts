@@ -412,6 +412,17 @@ export function runSessionStart(): number {
     }
   }
 
+  if (lease?.role === 'main') {
+    lines.push('');
+    lines.push('## Main intake rule');
+    lines.push(
+      '大需求先向 user 提问（新程序/新仓、跨仓契约、不可逆操作、架构或范围取舍、验收不清）；',
+    );
+    lines.push(
+      '列选项/代价/建议，得到答复前不要写 PLAN/TODO 或自行拍板。详见 docs/main-intake.md。',
+    );
+  }
+
   if (lease) {
     const me = { role: lease.role, repo: lease.repo };
     try {

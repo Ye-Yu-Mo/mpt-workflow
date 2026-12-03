@@ -221,11 +221,15 @@ test('bootstrap writes a session lease and status shows it', async () => {
       const ctx = { wf, role: 'user' as const, repo: null };
       const out = await invokeTool(tools, 'bootstrap', { role: 'plan', repo: 'repo-a' }, ctx);
       assert.match(String(out), /会话/);
+      assert.doesNotMatch(String(out), /Main intake rule/);
       assert.equal(readRoleLease(root, 'sess-mcp')?.role, 'plan');
       const status = await invokeTool(tools, 'status', {}, ctx);
       assert.match(String(status), /当前会话: plan@repo-a/);
       assert.match(String(status), /全局 active repo: repo-a/);
       assert.match(String(status), /配置: [0-9a-f]{12}/);
+      const mainOut = await invokeTool(tools, 'bootstrap', { role: 'main' }, ctx);
+      assert.match(String(mainOut), /Main intake rule/);
+      assert.match(String(mainOut), /ask\(to="user", blocking=true/);
     },
   );
 });

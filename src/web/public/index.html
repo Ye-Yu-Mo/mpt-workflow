@@ -342,6 +342,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 }
 .ops-label { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
 .ops-head { overflow-wrap: anywhere; word-break: break-word; }
+.relay-cancel { padding: 2px 8px; font-size: 11px; margin-left: 6px; }
 .ops-command {
   background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
   padding: 10px; margin: 0; max-height: 260px; overflow: auto;
@@ -1005,7 +1006,7 @@ function renderRelay(relay) {
     const subjects = (t.messages || []).slice(0, 4).map(m => {
       const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}`;
       const to = `${m.to.role}${m.to.repo ? '@' + m.to.repo : ''}`;
-      return `<div class="repo-meta">${esc(m.id)} · ${esc(from)} → ${esc(to)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''} · ${esc(m.subject)} <button class="btn ghost" data-cancel-msg="${esc(m.id)}" title="取消这条消息">取消</button></div>`;
+      return `<div class="repo-meta">${esc(m.id)} · ${esc(from)} → ${esc(to)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''} · ${esc(m.subject)} <button class="btn ghost relay-cancel" data-cancel-msg="${esc(m.id)}" title="取消这条消息">取消</button></div>`;
     }).join('');
     r.innerHTML = `
       <div class="v" style="flex:1">
@@ -1217,7 +1218,9 @@ function renderMarkdownApprovals() {
   const box = $('#markdown-approvals');
   if (!box) return;
   box.innerHTML = '';
+  const card = $('#markdown-card');
   if (markdownData === null) {
+    if (card) card.hidden = false;
     $('#markdown-count').textContent = '加载失败';
     box.appendChild(el('div', 'empty', 'Markdown 权限加载失败，请点「刷新」重试。'));
     return;
@@ -1226,11 +1229,10 @@ function renderMarkdownApprovals() {
   const list = (markdownData.requests || []).filter(r => r.state !== 'canceled');
   const pending = list.filter(r => r.state === 'pending').length;
   $('#markdown-count').textContent = pending ? `${pending} 待批准` : list.length ? '没有待批准' : '没有记录';
+  if (card) card.hidden = !whitelist.length && !list.length;
+  if (!whitelist.length && !list.length) return;
   box.appendChild(el('div', 'repo-meta ops-head', `当前白名单：${whitelist.length ? whitelist.map(esc).join('、') : '（空）'}`));
-  if (!list.length) {
-    box.appendChild(el('div', 'empty', '没有 Markdown 审批。'));
-    return;
-  }
+  if (!list.length) return;
   for (const r of list) {
     const what = r.kind === 'write' ? '一次性写权限' : '白名单变更';
     const stateLabel = r.state === 'approved' ? (r.kind === 'write' ? '已批准，可写入' : '已生效') : r.state === 'expired' ? '已过期' : '待批准';
@@ -1271,7 +1273,9 @@ function renderOpsApprovals() {
   const box = $('#ops-approvals');
   if (!box) return;
   box.innerHTML = '';
+  const card = $('#ops-card');
   if (opsData === null) {
+    if (card) card.hidden = false;
     $('#ops-count').textContent = '加载失败';
     box.appendChild(el('div', 'empty', '运维审批加载失败，请点「刷新」重试。'));
     return;
@@ -1287,9 +1291,10 @@ function renderOpsApprovals() {
         ? '没有待批准'
         : '没有记录';
   if (!visible.length) {
-    box.appendChild(el('div', 'empty', '没有待批准的运维操作。'));
+    if (card) card.hidden = true;
     return;
   }
+  if (card) card.hidden = false;
   for (const a of visible) {
     const inFlight = opsInFlight(a);
     const stateLabel = inFlight
@@ -1435,6 +1440,12 @@ async function load(opts = {}) {
     return;
   }
   loading = true;
+  const refreshBtn = $('#refresh');
+  const manual = !opts.auto && !opts.silent;
+  if (manual && refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = '刷新中…';
+  }
   const y = window.scrollY;
   const restoreFocus = captureFocus();
   try {
@@ -1481,6 +1492,10 @@ async function load(opts = {}) {
     showError('加载失败：' + e.message);
   } finally {
     loading = false;
+    if (manual && refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = '刷新';
+    }
     restoreFocus?.();
     updateAutoState();
     if (reloadQueued) {
