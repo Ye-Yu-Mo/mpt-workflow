@@ -109,6 +109,11 @@ test('dashboard renders from a live API', async () => {
     reason: 'qa the markdown approval card',
     role: 'main',
   });
+  const incident = wf.openIncident({
+    kind: 'ops',
+    summary: 'qa the incident banner',
+    role: 'main',
+  });
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -248,6 +253,12 @@ test('dashboard renders from a live API', async () => {
       /expired-command/,
       'clearing an expired approval hides it',
     );
+
+    const incidentBanner = doc.querySelector('#incident-banner') as HTMLElement | null;
+    assert.ok(incidentBanner && !incidentBanner.hidden, 'incident banner rendered');
+    assert.match(incidentBanner?.textContent || '', new RegExp(incident.id));
+    assert.match(incidentBanner?.textContent || '', /qa the incident banner/);
+    assert.ok(doc.querySelector('#incident-abort'), 'incident abort button');
 
     const mdCard = doc.querySelector('#markdown-card');
     assert.ok(mdCard, 'markdown card rendered');

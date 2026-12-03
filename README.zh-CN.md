@@ -290,6 +290,11 @@ ops_apply(approval="op-...", repo="ops")
 执行 `mpt-workflow ops-*`；用户批准后由 agent 执行（或用户自己跑）。详见
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
 
+事故是显式的 break-glass 窗口：`incident_open` 后 main 可直接执行运维；
+`incident_close` 前必须补全 `docs/incidents/<id>.md` 的时间线、根因、操作、证据、
+回滚和后续。详见
+[docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md)。
+
 ## main 的需求 intake 规则
 
 `main` 是协调者，不是大需求的决策者。遇到新程序/新仓、跨仓契约、不可逆操作、架构或
@@ -337,6 +342,8 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请一次性写权限或白名单变更 |
+| `incident_open` / `incident_close` / `incident_abort` | main/user | 事故窗口；main 开事故后可直接执行运维 |
+| `incident_status` | 全部 | 列出事故状态和文档路径 |
 | `ops_request` | todo/ops/main | 请求用户批准部署/重启/回滚 |
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
@@ -409,7 +416,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 |---|---|---|
 | 三个角色三个 server，靠工具列表过滤 | 一个 server + `bootstrap` 握手 | 项目 `.mcp.json` 对所有会话生效，三个 server 会全部暴露；stdio 每会话一个进程，握手等价且更简单 |
 | 角色 ACL 由 MCP 写工具校验 | 同一 ACL 引擎同时用于 MCP 和 **PreToolUse hook** | agent 改文件用 Edit/Write，不经过 MCP；hook 才是真正的拦截层 |
-| 40+ 工具 | 30 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
+| 40+ 工具 | 34 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
 | 前端放 v0.3 | 与 MCP 同期 | 问题转发（P2/P11）是最高频痛点，只有 UI 能根治 |
 | `.workflow/repo.yaml` 放每个子仓 | 全部状态放伞仓 `.workflow/` | 少 4 份要同步的状态，且不污染子仓 diff |
 | 手写 evidence | `evidence_run` 由 server 执行并绑定 tree oid | 手写证据无法验证 |
@@ -440,7 +447,7 @@ npm run build
 
 ```
 src/core/       解析、状态机、ACL、git、证据、审批、消息
-src/mcp/        MCP server（30 个工具）
+src/mcp/        MCP server（34 个工具）
 src/web/        HTTP API + 单页看板
 src/cli.ts      init/status/doctor/web/mcp/hook
 tests/          node:test

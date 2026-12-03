@@ -335,6 +335,12 @@ to swap the command after approval. Exit code and output are appended to
 user approves and the agent applies (or the user runs it). See
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
 
+Incidents are an explicit break-glass window: `incident_open` lets `main` run
+ops directly, and `incident_close` is refused until
+`docs/incidents/<id>.md` has a complete timeline, root cause, actions, evidence,
+rollback and follow-up. See
+[docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md).
+
 ## Main intake rule
 
 `main` is a coordinator, not the decision maker for large requests. For a new
@@ -485,6 +491,8 @@ state threshold.
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a one-off write or a whitelist change |
+| `incident_open` / `incident_close` / `incident_abort` | main, user | incident window; main may run ops directly after explicit open |
+| `incident_status` | all | list incident state and postmortem path |
 | `ops_request` | todo, ops, main | request user approval for a deploy/restart/rollback |
 | `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
 | `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
@@ -542,7 +550,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (30 tools)
+src/mcp/      MCP server (34 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

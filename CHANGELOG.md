@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Incident break-glass: `main` can open a time-boxed incident, auto-approve its
+  ops requests, and must complete `docs/incidents/<id>.md` before
+  `incident_close`. The user is notified and can abort the window. See
+  `docs/incidents.md`.
 - `main` intake rule: large or ambiguous requirements require user questions
   before PLAN/TODO or an approach is chosen; `bootstrap(main)` and
   `session-start` inject the reminder. See `docs/main-intake.md`.

@@ -12,6 +12,7 @@ import {
   runSessionStart,
   setRoleLease,
 } from './core/hooks.js';
+import { incidentState } from './core/incidents.js';
 import { formatInitResult, init } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, type MessageKind } from './core/messages.js';
@@ -59,6 +60,10 @@ function usage(): string {
   mpt-workflow markdown-list [--root DIR]
   mpt-workflow markdown-approve <md-id> [--root DIR]
   mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
+  mpt-workflow incident-list [--root DIR]
+  mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]
+  mpt-workflow incident-close <inc-id> [--summary TEXT] [--root DIR]
+  mpt-workflow incident-abort <inc-id> [--reason TEXT] [--root DIR]
   mpt-workflow activate <repo|-> [--root DIR]
   mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
@@ -663,6 +668,69 @@ async function main() {
         const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
         const a = wf.cancelOps(id, 'user', reason);
         console.log(`已取消运维审批 ${a.id}（${a.target}）。`);
+        return;
+      }
+
+      case 'incident-list': {
+        const wf = resolveWorkflow(flags);
+        const list = wf.incidents();
+        if (!list.length) {
+          console.log('没有事故记录。');
+          return;
+        }
+        for (const i of list) {
+          console.log(`${i.id} [${incidentState(i)}] ${i.kind} · ${i.summary}`);
+          console.log(`    文档: ${i.doc_path}`);
+          console.log(`    窗口: ${i.opened_at} → ${i.expires_at}`);
+        }
+        return;
+      }
+
+      case 'incident-open': {
+        const wf = resolveWorkflow(flags);
+        const kind = flags.kind === 'dev' ? 'dev' : flags.kind === 'ops' ? 'ops' : null;
+        const summary = typeof flags.summary === 'string' ? flags.summary : '';
+        if (!kind || !summary) {
+          throw new Error(
+            '用法: mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]',
+          );
+        }
+        const inc = wf.openIncident({
+          kind,
+          summary,
+          severity: typeof flags.severity === 'string' ? flags.severity : undefined,
+          role: 'user',
+          ttlMinutes:
+            typeof flags['ttl-minutes'] === 'string' ? Number(flags['ttl-minutes']) : undefined,
+        });
+        console.log(`事故已开启: ${inc.id}（${inc.kind}）`);
+        console.log(`文档: ${inc.doc_path}`);
+        return;
+      }
+
+      case 'incident-close': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow incident-close <inc-id> [--summary TEXT]');
+        const inc = wf.closeIncident(
+          id,
+          'user',
+          typeof flags.summary === 'string' ? flags.summary : undefined,
+        );
+        console.log(`事故已关闭: ${inc.id}`);
+        return;
+      }
+
+      case 'incident-abort': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow incident-abort <inc-id> [--reason TEXT]');
+        const inc = wf.abortIncident(
+          id,
+          'user',
+          typeof flags.reason === 'string' ? flags.reason : undefined,
+        );
+        console.log(`事故已中止: ${inc.id}`);
         return;
       }
 

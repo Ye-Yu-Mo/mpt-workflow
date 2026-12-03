@@ -57,6 +57,16 @@ import {
   workingTreeOid,
 } from './git.js';
 import { matchGlob } from './glob.js';
+import {
+  activeIncident,
+  createIncident,
+  type Incident,
+  incidentState,
+  listIncidents,
+  resolveIncident,
+  validateIncidentDoc,
+  writeIncident,
+} from './incidents.js';
 import { appendToSection } from './markdown.js';
 import {
   createMarkdownRequest,
@@ -719,6 +729,107 @@ export class Workflow {
     } finally {
       lock.release();
     }
+  }
+
+  /* ----------------------------- incidents ---------------------------- */
+
+  incidents(): Incident[] {
+    return listIncidents(this.root);
+  }
+
+  openIncident(input: {
+    kind: 'dev' | 'ops';
+    summary: string;
+    severity?: string;
+    role: Role;
+    ttlMinutes?: number;
+  }): Incident {
+    if (input.role !== 'main' && input.role !== 'user') {
+      throw new Error(`只有 main/user 能开启事故；当前角色 ${input.role}`);
+    }
+    const summary = input.summary.trim();
+    if (!summary) throw new Error('事故 summary 不能为空');
+    const inc = createIncident(this.root, {
+      kind: input.kind,
+      summary: summary.split('\n')[0],
+      severity: input.severity,
+      opened_by: input.role,
+      ttlMs: input.ttlMinutes ? Math.min(Math.max(input.ttlMinutes, 1), 480) * 60_000 : undefined,
+    });
+    this.notifyEvent({
+      from: input.role,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故开启 ${inc.id}（${inc.kind}）：${inc.summary}`,
+      body: [
+        `main 在事故窗口内可直接执行运维操作；窗口至 ${inc.expires_at}。`,
+        `事故文档：${inc.doc_path}`,
+        `用户可执行: mpt-workflow incident-abort ${inc.id} --reason ...`,
+      ].join('\n'),
+      refs: { incident_id: inc.id },
+      key: `incident:open:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: input.role,
+      tool: 'incident_open',
+      ok: true,
+      detail: { incident: inc.id, kind: inc.kind },
+    });
+    return inc;
+  }
+
+  closeIncident(id: string, by: Role = 'main', summary?: string): Incident {
+    const inc = resolveIncident(this.root, id);
+    if (!inc) throw new Error(`事故 ${id} 不存在`);
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能关闭事故');
+    const state = incidentState(inc);
+    if (state === 'closed') return inc;
+    if (state === 'aborted') throw new Error(`事故 ${inc.id} 已中止`);
+    const docAbs = path.join(this.root, inc.doc_path);
+    if (!exists(docAbs)) throw new Error(`缺少事故文档: ${inc.doc_path}`);
+    const errors = validateIncidentDoc(readText(docAbs));
+    if (errors.length) {
+      throw new Error(
+        `事故文档未完成（${inc.doc_path}）:\n` + errors.map((e) => `- ${e}`).join('\n'),
+      );
+    }
+    inc.closed_at = isoNow();
+    inc.close_summary = summary?.trim() || undefined;
+    writeIncident(this.root, inc);
+    this.notifyEvent({
+      from: by,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故关闭 ${inc.id}`,
+      body: `文档：${inc.doc_path}${summary ? `\n${summary}` : ''}`,
+      refs: { incident_id: inc.id },
+      key: `incident:close:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: by,
+      tool: 'incident_close',
+      ok: true,
+      detail: { incident: inc.id, doc: inc.doc_path },
+    });
+    return inc;
+  }
+
+  abortIncident(id: string, by: Role = 'user', reason?: string): Incident {
+    const inc = resolveIncident(this.root, id);
+    if (!inc) throw new Error(`事故 ${id} 不存在`);
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能中止事故');
+    if (!inc.aborted_at && !inc.closed_at) {
+      inc.aborted_at = isoNow();
+      inc.abort_reason = reason;
+      writeIncident(this.root, inc);
+    }
+    logEvent(this.root, {
+      role: by,
+      tool: 'incident_abort',
+      ok: true,
+      detail: { incident: inc.id, reason },
+    });
+    return inc;
   }
 
   /** Does main have a whitelist match or a live write grant for this path? */
@@ -1896,6 +2007,7 @@ export class Workflow {
     if (!command) throw new Error('ops command 不能为空');
     if (!reason) throw new Error('ops reason 不能为空；用户需要知道为什么现在执行');
     if (command.length > 8000) throw new Error('ops command 过长（上限 8000 字符）');
+    const incident = input.role === 'main' ? activeIncident(this.root) : null;
     const a = createOpsApproval(this.root, {
       repo: input.repoId,
       target,
@@ -1906,7 +2018,13 @@ export class Workflow {
       rollback: input.rollback?.trim() || undefined,
       timeout_ms: Math.min(Math.max(input.timeoutMs ?? 600_000, 1_000), 3_600_000),
       requested_by: input.role,
+      incident_id: incident?.id,
     });
+    if (incident) {
+      a.approved_at = isoNow();
+      a.approved_by = 'main:incident';
+      writeOpsApproval(this.root, a);
+    }
     logEvent(this.root, {
       role: input.role,
       tool: 'ops_request',
@@ -2099,6 +2217,7 @@ export class Workflow {
         command: a.command,
         artifact: a.artifact,
         rollback: a.rollback,
+        incident_id: a.incident_id,
         exit: result.code,
         head: gi.shortHead,
         tree,
@@ -2311,6 +2430,21 @@ export class Workflow {
           code: 'accepted-uncommitted',
           repo: ref.id,
           message: `${acceptedDirty.map((m) => m.id).join(', ')} 已验收但工作区未提交`,
+        });
+      }
+    }
+
+    for (const inc of listIncidents(this.root)) {
+      const state = incidentState(inc);
+      if (state === 'open' || state === 'expired') {
+        push({
+          level: 'WARN',
+          code: 'incident',
+          message:
+            state === 'open'
+              ? `事故 ${inc.id} 进行中：${inc.summary}`
+              : `事故 ${inc.id} 窗口已过期但尚未关闭`,
+          hint: `补全 ${inc.doc_path} 后运行 mpt-workflow incident-close ${inc.id}`,
         });
       }
     }

@@ -398,6 +398,11 @@ details.ms-detail[open] summary::before { content: "▾"; }
     <button class="btn" id="retry">重试</button>
   </div>
 
+  <div id="incident-banner" class="banner" role="alert" hidden>
+    <span class="grow" id="incident-msg"></span>
+    <button class="btn ghost" id="incident-abort">中止事故</button>
+  </div>
+
   <div class="tiles" id="tiles"></div>
 
   <section class="card" style="margin-bottom:20px">
@@ -541,6 +546,7 @@ let messagesData = { unread: 0, blocking: [], messages: [] };
 let relayData = { targets: [] };
 let opsData = null;
 let markdownData = null;
+let incidentData = null;
 let messageFilter = 'unread';
 let autoRefresh = storeGet('wf-auto') !== 'off';
 let openDetail = null;
@@ -1214,6 +1220,26 @@ async function openDiff(a) {
   }
 }
 
+function renderIncidentBanner() {
+  const banner = $('#incident-banner');
+  const msg = $('#incident-msg');
+  if (!banner || !msg) return;
+  const active = (incidentData || []).find(i => i.state === 'open');
+  if (!active) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  msg.innerHTML = `<b>事故进行中 ${esc(active.id)}</b> · ${esc(active.kind)} · ${esc(active.summary)} · ` +
+    `窗口至 ${esc(new Date(active.expires_at).toLocaleString())} · 文档 <code>${esc(active.doc_path)}</code>`;
+  const btn = $('#incident-abort');
+  if (btn) btn.onclick = async () => {
+    btn.disabled = true;
+    try { await post('/api/incident/abort', { id: active.id, reason: 'aborted in dashboard' }); await load(); }
+    catch (e) { showToast(e.message); btn.disabled = false; }
+  };
+}
+
 function renderMarkdownApprovals() {
   const box = $('#markdown-approvals');
   if (!box) return;
@@ -1456,15 +1482,16 @@ async function load(opts = {}) {
     // Someone started typing while the requests were in flight: do not replace
     // the focused DOM. The next tick will retry.
     if (opts.auto && isEditing()) return;
-    const [eventsRes, doctorRes, relayRes, opsRes, mdRes] = await Promise.allSettled([
+    const [eventsRes, doctorRes, relayRes, opsRes, mdRes, incRes] = await Promise.allSettled([
       get('/api/events?limit=120'), get('/api/doctor'), get('/api/relay'),
-      get('/api/ops-approvals'), get('/api/markdown-approvals'),
+      get('/api/ops-approvals'), get('/api/markdown-approvals'), get('/api/incidents'),
     ]);
     data = st;
     window.__approvals = approvals;
     messagesData = messages;
     opsData = opsRes.status === 'fulfilled' ? opsRes.value : null;
     markdownData = mdRes.status === 'fulfilled' ? mdRes.value : null;
+    incidentData = incRes.status === 'fulfilled' ? incRes.value : null;
     renderTiles(st);
     renderRepos(st);
     renderQuestions(st);
@@ -1474,12 +1501,13 @@ async function load(opts = {}) {
     renderApprovals();
     renderOpsApprovals();
     renderMarkdownApprovals();
+    renderIncidentBanner();
     renderDoctor(doctorRes.status === 'fulfilled' ? doctorRes.value : null);
     renderTimeline(eventsRes.status === 'fulfilled' ? eventsRes.value : null);
     // The primary status call succeeded; a stale banner from an earlier failure
     // must not stay on screen. Panel failures get their own empty state.
     hideError();
-    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected' || mdRes.status === 'rejected') {
+    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected' || mdRes.status === 'rejected' || incRes.status === 'rejected') {
       showToast('部分面板加载失败（doctor/events/relay/ops/markdown），可点「刷新」重试');
     }
     $('#generated').textContent = `更新于 ${new Date(st.generatedAt).toLocaleTimeString()} · 配置 ${st.config?.version ?? '?'}` +
