@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-03
+
+### Fixed
+
+- QA hardening: main blocking questions now gate main writes; incident abort/close
+  revoke unused auto-approved ops and apply refuses ended incidents; ops cannot
+  hand-write a TODO as accepted and main cannot bypass the ops impact list.
+- Markdown grants reject protected paths, normalize paths, resolve symlinks and
+  refuse hardlinked targets; whitelist updates are serialized.
+- Canceled messages are terminal for expiry, ack and GC; the dashboard hides
+  invalid actions, confirms cancellations and starts empty cards hidden.
+
 ### Added
 
 - Incident break-glass: `main` can open a time-boxed incident, auto-approve its
@@ -644,7 +656,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...v1.8.0
