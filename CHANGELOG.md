@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-04
+
+### Fixed
+
+- Glob matching no longer builds a `RegExp` from the pattern. The token matcher
+  keeps the same `*`, `?`, `**` and `**/` behavior while removing the dynamic
+  regex sink reported by CodeQL as `js/regex-injection` (alert #2).
+
 ## [1.11.0] - 2026-12-04
 
 ### Added
@@ -697,7 +705,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.2...v1.11.0
 [1.10.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.1...v1.10.2
 [1.10.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...v1.10.1

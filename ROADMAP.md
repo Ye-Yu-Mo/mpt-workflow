@@ -82,6 +82,7 @@ larger feature surface.
 - [x] Remote-mutation guard for `evidence_run` and agent Bash.
 - [x] Optional `governance.require_intake` gate.
 - [x] Release `1.11.0`.
+- [x] Release `1.11.1` (glob matcher without a dynamic `RegExp`).
 
 ## 1.10 — intake, incidents and QA hardening
 
