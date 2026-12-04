@@ -7,14 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-04
+
 ### Added
 
 - Claude Code plugin with three role playbooks: `mpt-main-intake`,
-  `mpt-milestone-loop`, and `mpt-ops-incident`. MCP remains the enforcement
+  `mpt-milestone-loop`, and `mpt-ops-incident`. Each ships with references for
+  decision ownership, the question protocol, PLAN/TODO templates, acceptance,
+  ops requests, rollback and incident postmortems. MCP remains the enforcement
   plane; skills provide the operating checklists.
-
-### Added
-
+- Runnable plugin eval cases for all three playbooks, run with
+  `claude plugin eval`.
 - `evidence_run` and agent Bash now refuse remote mutation commands (ssh deploy
   scripts, systemctl/docker/crontab changes, rsync/scp) with a pointer to
   `ops_request`; read-only checks stay allowed. Bootstrap responses include
@@ -694,7 +697,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.2...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.2...v1.11.0
 [1.10.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.1...v1.10.2
 [1.10.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.9.0...v1.10.0

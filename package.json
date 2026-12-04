@@ -1,6 +1,6 @@
 {
   "name": "mpt-workflow",
-  "version": "1.10.2",
+  "version": "1.11.0",
   "description": "A local MCP server, CLI and dashboard that turn a multi-agent, multi-repo PLAN/TODO/accept/commit workflow into an enforceable state machine.",
   "type": "module",
   "bin": {
@@ -14,7 +14,10 @@
     "LICENSE",
     ".claude-plugin",
     "skills",
-    "evals"
+    "evals/evals.json",
+    "evals/main-intake",
+    "evals/milestone-loop",
+    "evals/ops-incident"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
