@@ -65,6 +65,8 @@ export interface ProgramConfig {
   root_commit_allow?: string[];
   /** Global repo-relative globs main may write as Markdown (whitelist). */
   main_markdown_allow?: string[];
+  /** Optional governance gates. */
+  governance?: { require_intake?: boolean };
 }
 
 export interface OptionItem {

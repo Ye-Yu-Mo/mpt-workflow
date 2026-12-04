@@ -228,7 +228,7 @@ test('bootstrap writes a session lease and status shows it', async () => {
       assert.match(String(status), /全局 active repo: repo-a/);
       assert.match(String(status), /配置: [0-9a-f]{12}/);
       const mainOut = await invokeTool(tools, 'bootstrap', { role: 'main' }, ctx);
-      assert.match(String(mainOut), /Main intake rule/);
+      assert.match(String(mainOut), /大需求.*先向 user 提问/);
       assert.match(String(mainOut), /ask\(to="user", blocking=true/);
     },
   );

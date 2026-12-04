@@ -93,6 +93,8 @@ root_commit_allow?:        # optional; absent = built-in umbrella whitelist
   - string                  # repo-relative glob, e.g. docs/**
 main_markdown_allow?:      # optional; extra Markdown main may write
   - string                  # repo-relative glob, e.g. README.md, docs/**
+governance?:               # optional
+  require_intake?: boolean  # new PLAN milestone/TODO needs an answered user question
 ```
 
 - `root` is runtime state, not configuration; it is not written back.

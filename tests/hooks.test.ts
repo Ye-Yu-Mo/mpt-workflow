@@ -282,6 +282,46 @@ test('ops cannot mark a TODO accepted by hand', {
   assert.match(r.stderr, /不能自行.*已验收/);
 });
 
+test('main Bash deploy commands and new milestones require the right gates', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  const deploy = hookStatus('main', 'repo-a', a, 'Bash', {
+    command: "ssh leaf 'systemctl restart console'",
+  });
+  assert.equal(deploy.status, 2);
+  assert.match(deploy.stderr, /运维变更命令/);
+
+  const cfg = path.join(root, '.workflow/program.yaml');
+  fs.appendFileSync(cfg, '\ngovernance:\n  require_intake: true\n');
+  const plan = `# PLAN: repo-a
+
+| M | 名称 |
+|---|---|
+| M1 | first |
+| M2 | second |
+`;
+  const gated = hookStatus('main', 'repo-a', a, 'Write', {
+    file_path: path.join(a, 'PLAN.md'),
+    content: plan,
+  });
+  assert.equal(gated.status, 2);
+  assert.match(gated.stderr, /require_intake/);
+
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'docs/agent-questions.md'),
+    '# Agent questions\n\n## Q-USER-001 [answered] to: USER\n- from: MAIN\n- date: 2026-12-04\n- blocking: yes\n- context: choose M2\n- answer: yes\n- resolution: agreed\n',
+  );
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', {
+      file_path: path.join(a, 'PLAN.md'),
+      content: plan,
+    }).status,
+    0,
+  );
+});
+
 test('main cannot write while a blocking user question is open', {
   skip: !fs.existsSync(CLI),
 }, () => {

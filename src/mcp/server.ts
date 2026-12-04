@@ -54,6 +54,30 @@ export interface ServerOptions {
 
 const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
 
+const ROLE_RULES: Record<Role, string[]> = {
+  main: [
+    '硬规则：main 只做需求讨论、跨仓决策和伞仓文档；不写实现代码、不直接部署/重启/回滚。',
+    '所有运维变更走 ops_request → 用户批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
+    '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
+  ],
+  plan: [
+    '硬规则：plan 写 PLAN/TODO 和文档，不写实现源码、不部署。',
+    '有架构/范围/验收歧义时先 ask main 或 user；不要用 handoff 代替决策。',
+    '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → 用户批准。',
+  ],
+  todo: [
+    '硬规则：todo 只按 TODO 实现；不改 PLAN/TODO 状态，不验收自己的里程碑。',
+    'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝，必须走 ops_request → 用户批准。',
+    '有歧义先 ask plan；不要自行扩大范围或做架构决定。',
+  ],
+  ops: [
+    '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
+    '部署/重启/回滚必须走 ops_request → 用户批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
+    '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
+  ],
+  user: ['你是用户，拥有最终批准权；agent 的 ops/commit 审批需要你确认。'],
+};
+
 function text(s: string) {
   return { content: [{ type: 'text' as const, text: s }] };
 }
@@ -194,13 +218,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ...blocking.map((m) => `  [blocking] ${m.id} ${m.subject}`),
           ...(unread ? recent.map((m) => `  ${m.id} [${m.status}] ${m.subject}`) : []),
           '',
-          ...(role === 'main'
-            ? [
-                '',
-                'Main intake rule：大需求（新程序/新仓、跨仓契约、不可逆操作、架构或范围取舍、验收不清）先向 user 提问，列选项/代价/建议，得到答复前不要写 PLAN/TODO 或自行拍板。',
-                '用 ask(to="user", blocking=true, ...) 留痕；答案以用户决定为准。详见 docs/main-intake.md。',
-              ]
-            : []),
+          '',
+          ...ROLE_RULES[role],
           '下一步：status 看全局，next 看该做什么，inbox 看消息。',
           `问题协议：${QUESTION_STATUS_HELP}`,
         ].join('\n');
@@ -329,7 +348,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'ask',
-      description: '创建问题并写入对应 docs/agent-questions.md。blocking=yes 时实现必须停。',
+      description:
+        '创建一个需要回答的问题并写入 docs/agent-questions.md；一次 ask 只问一个决策，多个决策可分多次 ask 或写入问答板。用户决策用 blocking=true。',
       roles: READ_ROLES,
       schema: {
         to: z.enum(['main', 'PLAN', 'user']).describe('问谁'),
@@ -741,7 +761,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'evidence_run',
       description:
-        '在仓库内执行命令并自动记录证据（退出码、SHA、tree oid、输出），写入 docs/evidence/<M>.jsonl。用这个而不是手写证据。',
+        '运行测试、构建或只读检查并自动记录证据（退出码、SHA、tree oid、输出）。禁止用于 ssh/部署/重启/回滚（会被拒绝）；运维变更走 ops_request → 用户批准 → ops_apply，事故用 incident_open。',
       roles: ['todo', 'plan', 'ops', 'main'],
       schema: {
         command: z.string().describe('要执行的命令，如 cargo test --workspace --locked'),
@@ -1014,7 +1034,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_request',
       description:
-        '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。返回 op id；用户批准后用 ops_apply 执行。',
+        '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。除事故窗口外 main 也不能自批；evidence_run/Bash 的远端变更会被拒绝。返回 op id；用户批准后用 ops_apply 执行。',
       roles: ['todo', 'ops', 'main'],
       schema: {
         target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
@@ -1067,7 +1087,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_apply',
       description:
-        '执行已批准、未过期、未使用的一次性运维操作；自动记录证据到 docs/evidence/OPS.jsonl。',
+        '执行已批准、未过期、未使用的一次性运维操作；事故自动批准也必须在 open 窗口内；自动记录证据到 docs/evidence/OPS.jsonl。',
       roles: ['todo', 'ops', 'main', 'user'],
       schema: {
         approval: z.string().describe('运维审批 id（可用唯一前缀）'),
