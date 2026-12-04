@@ -52,6 +52,9 @@ Bad: "要不要我继续？" or silently choosing an option and reporting it lat
 - `bootstrap(main)` and `session-start` inject this rule into every main session.
 - A blocking `ask(to="user")` blocks `main` Edit/Write/Bash until answered; the
   dashboard relay and messages keep it visible.
+- `governance.require_intake: true` makes the gate mechanical: adding a new PLAN
+  milestone or writing a new TODO requires at least one answered/closed question
+  addressed to the user in that repo (or root).
 - A future governance gate may require an answered user question before adding a
   new milestone; until then this is a prompt-level rule plus review.
 - This is a guardrail, not a sandbox: a determined agent can ignore instructions.

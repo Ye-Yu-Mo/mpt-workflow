@@ -347,6 +347,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 }
 .ops-label { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
 .ops-head { overflow-wrap: anywhere; word-break: break-word; }
+.ops-whitelist { padding: 10px 16px; border-bottom: 1px solid var(--grid); }
 .relay-cancel { min-height: 28px; padding: 4px 10px; font-size: 12px; margin-left: 6px; }
 .ops-command {
   background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
@@ -1311,7 +1312,7 @@ function renderMarkdownApprovals() {
   $('#markdown-count').textContent = pending ? `${pending} 待批准` : list.length ? '没有待批准' : '没有记录';
   if (card) card.hidden = !whitelist.length && !list.length;
   if (!whitelist.length && !list.length) return;
-  box.appendChild(el('div', 'repo-meta ops-head', `当前白名单：${whitelist.length ? whitelist.map(esc).join('、') : '（空）'}`));
+  box.appendChild(el('div', 'repo-meta ops-head ops-whitelist', `当前白名单：${whitelist.length ? whitelist.map(esc).join('、') : '（空）'}`));
   if (!list.length) return;
   for (const r of list) {
     const what = r.kind === 'write' ? '30 分钟写权限' : '白名单变更';

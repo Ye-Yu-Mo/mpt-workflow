@@ -1,0 +1,100 @@
+---
+name: mpt-ops-incident
+description: Use for any mpt-workflow deployment, restart, rollback, ops approval or incident. Routes every mutation through ops_request then user approval then ops_apply, blocks ssh/deploy-script shortcuts, and enforces the incident window plus a complete docs/incidents postmortem before incident_close. Trigger whenever a user says deploy, restart, rollback, 上线, 回滚, 事故, or the service is down.
+---
+
+# mpt ops and incidents
+
+Ops is not a shortcut around approval. Every mutation has an explicit target,
+command, artifact, rollback and user approval. Incidents are a time-boxed
+break-glass privilege with a mandatory postmortem.
+
+## Authority
+
+| Action | Who may request | Who approves |
+|---|---|---|
+| deploy/restart/rollback | todo/ops/main | user |
+| routine diagnostics | todo/ops/main | no approval; read-only |
+| incident open | main/user | immediate; user notified |
+| incident apply | main (auto-approved in window) | user notified; abort possible |
+| incident close | main/user | requires complete postmortem |
+| push | user only | — |
+
+Main does not run ssh/deploy scripts directly. `evidence_run` and agent Bash
+refuse remote mutation commands (1.10+); do not try to bypass the guard.
+
+## Normal ops flow
+
+1. Confirm target, environment and artifact digest.
+2. Check preflight: health, disk, previous artifact, rollback.
+3. `ops_request` with target, summary, command, reason, artifact, rollback.
+4. User reviews the full command and approves:
+   `mpt-workflow ops-approve <op-id>` or dashboard.
+5. `ops_apply(approval="op-...", repo="ops")` — exactly once.
+6. Read output/exit code; verify service; record the run summary and decisions.
+7. Keep the rollback window open; user pushes if needed.
+
+See [references/ops-request.md](references/ops-request.md) for the exact request
+and review fields.
+
+## If it fails
+
+- exit 124: timeout; inspect the full log, do not immediately retry the same
+  command with a larger timeout without understanding the hang;
+- exit != 0: stop; do not stack a second change;
+- evidence/log path: `.workflow/runtime/ops/<op-id>-*.log`;
+- record failure evidence; rollback is a new approved operation.
+
+## Incident flow
+
+1. `incident_open(kind="dev"|"ops", summary=..., severity=...)` by main/user.
+2. User is notified with the incident id and abort instructions.
+3. During the open window, main's `ops_request` is auto-approved and tagged.
+4. `ops_apply` still one-shot; evidence records the incident id.
+5. If needed, `incident_abort` by main/user; unused auto-approvals are revoked.
+6. Complete `docs/incidents/<id>.md` with timeline/root cause/actions/evidence/
+   rollback/follow-up.
+7. `incident_close`; close refuses an incomplete document.
+
+Template: [references/incident-postmortem.md](references/incident-postmortem.md).
+
+## Rollback
+
+Rollback is a command with its own approval, not "we can revert if needed".
+Record the previous artifact/digest, the rollback command, the verification and
+the window. See [references/rollback.md](references/rollback.md).
+
+## Security
+
+- no credentials/tokens/keys in commands, summaries, docs or evidence;
+- no `git push` by agents;
+- no deleting PAUSE files or production data without explicit user approval;
+- no `kill -9` on collectors that can corrupt files (see project runbooks);
+- incident mode does not override project-specific safety rules.
+
+## Anti-patterns
+
+| Anti-pattern | Why | Do instead |
+|---|---|---|
+| `evidence_run("ssh host 'systemctl restart'")` | evidence is not approval; guard refuses | ops_request/apply |
+| approval then edit the command | user did not review it | new request |
+| retry a timeout without reading the log | can double-apply a side effect | inspect, then decide |
+| close incident without postmortem | no audit; close is refused | fill six sections |
+| "rollback: see runbook" | not executable | write the command |
+
+## Checklist
+
+- [ ] target/artifact/rollback known
+- [ ] command fully reviewed
+- [ ] user approved exact content
+- [ ] apply once; exit recorded
+- [ ] service verified
+- [ ] evidence/OPS.jsonl and run summary written
+- [ ] incident postmortem complete (if incident)
+- [ ] no secrets, no push
+
+## References
+
+- [references/ops-request.md](references/ops-request.md)
+- [references/incident-postmortem.md](references/incident-postmortem.md)
+- [references/rollback.md](references/rollback.md)

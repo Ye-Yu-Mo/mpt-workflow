@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
+import { opsMutationMessage, opsMutationReason } from './command-guard.js';
 import { findRoot, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
 import { realPath, within } from './fsutil.js';
@@ -239,6 +240,29 @@ function runPretoolInner(): number {
             return 2;
           }
         }
+        if (lease.role === 'main' && wf.requireIntake() && owned) {
+          const old = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+          const oldIds = new Set(old.match(/\bM\d+\b/g) ?? []);
+          const newIds = (content.match(/\bM\d+\b/g) ?? []).filter((id) => !oldIds.has(id));
+          const newDoc = docKind === 'todo' && !old;
+          if (newIds.length || newDoc) {
+            const decided = wf
+              .allQuestions()
+              .some(
+                (q) =>
+                  ['answered', 'closed'].includes(q.status) &&
+                  String(q.to).toLowerCase() === 'user' &&
+                  (!q.repo || q.repo === owned.id),
+              );
+            if (!decided) {
+              process.stderr.write(
+                '[workflow] governance.require_intake=true：写新的 PLAN 里程碑/TODO 前需要至少一个 answered/closed 的 user 问题。\n' +
+                  "先用 ask(to='user', blocking=true) 提问并等待答复；不要把沉默当同意。\n",
+              );
+              return 2;
+            }
+          }
+        }
       }
     }
     return 0;
@@ -339,6 +363,10 @@ function guardBash(
     return mutation === 'push'
       ? '[workflow] push 必须由用户手动执行；agent 只做本地 commit。\n'
       : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需要用户批准）。\n';
+  }
+  if (lease.role !== 'user') {
+    const mutation = opsMutationReason(cmd);
+    if (mutation) return `${opsMutationMessage(mutation.reason)}\n`;
   }
   const cliOp =
     /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel|incident-open|incident-close|incident-abort)\b/.test(

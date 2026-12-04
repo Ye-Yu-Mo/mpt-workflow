@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.10.1.
+> Status: current as of v1.11.0.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -140,6 +140,9 @@ it:
    stdin, maps `Edit`/`Write`/`NotebookEdit` to a path and checks the ACL;
    blocks `git push`; refuses every agent Bash `git commit` (commit approvals
    and hash checks live in the MCP `commit` tool/`Workflow`, not in the hook).
+   The same pretool layer refuses remote mutation commands (ssh deploy scripts,
+   systemctl/docker/crontab changes, rsync/scp) for non-user roles; these must go
+   through `ops_request`/`ops_apply`. `evidence_run` applies the same check.
    Exit code 2 blocks the call and feeds the reason back to the model.
 2. **git `pre-commit` hook**: checks staged files against the current
    milestone's declared file list (only for the `todo` role) and the ACL. When
