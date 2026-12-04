@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
+import { opsMutationMessage, opsMutationReason } from './command-guard.js';
 import {
   configPath,
   evidenceDir,
@@ -580,6 +581,11 @@ export class Workflow {
       logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
       return next;
     });
+  }
+
+  /** Optional intake gate: new PLAN/TODO needs an answered user question. */
+  requireIntake(): boolean {
+    return this.cfg.governance?.require_intake === true;
   }
 
   /** Global repo-relative Markdown globs main may write without a grant. */
@@ -1425,6 +1431,10 @@ export class Workflow {
     evidenceFile: string;
   }> {
     const { repoId, milestone, command, role } = input;
+    if (role !== 'user') {
+      const mutation = opsMutationReason(command);
+      if (mutation) throw new Error(opsMutationMessage(mutation.reason));
+    }
     const ref = this.repoRef(repoId);
     this.assertActiveRepo(repoId);
     this.requireTodo(repoId, milestone); // validate early

@@ -330,7 +330,7 @@ ops_request(repo="ops", target="staging", command="...", summary="restart the AP
 ops_apply(approval="op-...", repo="ops")
 ```
 
-The approval expires after 60 minutes, can be canceled, and `ops_apply` executes
+`evidence_run` and agent Bash refuse remote mutation patterns (ssh deploy scripts, systemctl/docker/crontab changes, rsync/scp); use `ops_request` instead. The approval expires after 60 minutes, can be canceled, and `ops_apply` executes
 the stored command exactly once with the stored target/artifact—there is no way
 to swap the command after approval. Exit code and output are appended to
 `docs/evidence/OPS.jsonl`; the full log stays under
@@ -352,8 +352,9 @@ scope tradeoff, `main` must ask the user before writing PLAN/TODO or choosing an
 approach: 3–7 concrete questions, options and tradeoffs, a recommendation, and
 a blocking `ask(to="user")` or direct question. Silence is not permission.
 Small, reversible, conventional changes may proceed with an explicit
-assumption. `bootstrap(main)` and `session-start` inject this reminder; see
-[docs/main-intake.md](docs/main-intake.md).
+assumption. `bootstrap(main)` and `session-start` inject this reminder; projects can set
+`governance.require_intake: true` to require an answered user question before a
+new PLAN milestone/TODO. See [docs/main-intake.md](docs/main-intake.md).
 
 ## Questions
 
@@ -488,7 +489,7 @@ state threshold.
 | `questions` | all | list questions |
 | `ask` / `answer` / `close` | by addressee | question lifecycle |
 | `milestone_claim` / `milestone_complete` | todo, ops, main | start / finish implementation |
-| `evidence_run` | todo, plan, ops, main | execute a command, record exit code + tree oid + output |
+| `evidence_run` | todo, plan, ops, main | tests/build/read-only checks only; remote mutations are refused (use ops_request) |
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |

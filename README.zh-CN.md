@@ -301,7 +301,7 @@ ops_apply(approval="op-...", repo="ops")
 范围取舍时，`main` 必须先向 user 提问（3–7 个具体问题，给选项、代价和建议），用
 blocking `ask(to="user")` 或直接提问；得到答复前不要写 PLAN/TODO，也不要自行拍板。
 沉默不等于同意。小、可逆、已有惯例的改动可以带显式假设继续。`bootstrap(main)` 和
-`session-start` 会注入这条提醒；详见
+`session-start` 会注入这条提醒；项目可设 `governance.require_intake: true`，要求新增 PLAN 里程碑/TODO 前先有用户已回答的问题。详见
 [docs/main-intake.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/main-intake.md)。
 
 ## 状态存在哪
@@ -336,7 +336,7 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ask` / `answer` / `close` | 全部（按被问方） | 问答生命周期 |
 | `milestone_claim` | todo/ops/main | 领取 M |
 | `milestone_complete` | todo/ops/main | 实现完成 → 待验收 |
-| `evidence_run` | todo/plan/ops/main | 执行命令并记录证据 |
+| `evidence_run` | todo/plan/ops/main | 只跑测试/构建/只读检查；远端变更会被拒绝，请走 ops_request |
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |

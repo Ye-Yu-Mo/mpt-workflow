@@ -77,6 +77,20 @@ function setup() {
 
 /* --------------------------------- docs --------------------------------- */
 
+test('evidence_run refuses deployment commands for agents', async () => {
+  const { wf } = setup();
+  wf.claim('repo-a', 'M1', 'todo');
+  await assert.rejects(
+    wf.runEvidence({
+      repoId: 'repo-a',
+      milestone: 'M1',
+      command: "ssh leaf 'systemctl restart console'",
+      role: 'todo',
+    }),
+    /运维变更命令/,
+  );
+});
+
 test('PLAN/TODO validators require the machine-readable markers', () => {
   assert.deepEqual(
     validatePlanText('# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n'),

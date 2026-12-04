@@ -74,6 +74,8 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
     main_markdown_allow: Array.isArray(cfg.main_markdown_allow)
       ? cfg.main_markdown_allow.map((g) => String(g).trim()).filter(Boolean)
       : undefined,
+    governance:
+      cfg.governance && typeof cfg.governance === 'object' ? { ...cfg.governance } : undefined,
   };
 }
 
@@ -97,6 +99,7 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
     ...(cfg.main_markdown_allow !== undefined
       ? { main_markdown_allow: cfg.main_markdown_allow }
       : {}),
+    ...(cfg.governance !== undefined ? { governance: cfg.governance } : {}),
   };
 
   // Update only the keys that changed, so hand-written comments and unknown
