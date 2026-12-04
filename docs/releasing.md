@@ -5,8 +5,8 @@ belongs to an unrelated project.
 
 ## Checklist
 
-1. Bump the version in **both** `package.json` and `src/version.ts`; they must
-   match.
+1. Bump the version in `package.json`, `src/version.ts` and
+   `.claude-plugin/plugin.json`; they must match.
 2. Move the `[Unreleased]` section in `CHANGELOG.md` to
    `[X.Y.Z] - YYYY-MM-DD` and add the compare link.
 3. Run the local gate:

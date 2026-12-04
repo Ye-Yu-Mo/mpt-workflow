@@ -14,6 +14,11 @@ Skills do not replace MCP. They cannot enforce ACL, approvals or evidence; they
 teach the agent which MCP tools to call and which hard rules apply. The MCP
 server and pretool hooks remain authoritative.
 
+Each skill uses progressive disclosure: a focused `SKILL.md` plus one level of
+`references/` for templates, examples and edge cases. `evals/evals.json` holds
+three smoke scenarios for plugin evaluation. Keep `SKILL.md` under 500 lines and
+put detailed policy in references.
+
 ## Try it from a checkout
 
 ```bash
