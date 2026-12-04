@@ -295,6 +295,13 @@ ops_apply(approval="op-...", repo="ops")
 回滚和后续。详见
 [docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md)。
 
+## Claude Code skills
+
+仓库自带 Claude Code plugin，包含 `mpt-main-intake`、`mpt-milestone-loop`、
+`mpt-ops-incident` 三个 playbook。MCP 仍是强制层，skill 只负责教 agent 调哪些工具。
+从 checkout 加载：`claude --plugin-dir /path/to/mpt-workflow`；详见
+[docs/skills.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/skills.md)。
+
 ## main 的需求 intake 规则
 
 `main` 是协调者，不是大需求的决策者。遇到新程序/新仓、跨仓契约、不可逆操作、架构或

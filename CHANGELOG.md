@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Claude Code plugin with three role playbooks: `mpt-main-intake`,
+  `mpt-milestone-loop`, and `mpt-ops-incident`. MCP remains the enforcement
+  plane; skills provide the operating checklists.
+
+### Added
+
 - `evidence_run` and agent Bash now refuse remote mutation commands (ssh deploy
   scripts, systemctl/docker/crontab changes, rsync/scp) with a pointer to
   `ops_request`; read-only checks stay allowed. Bootstrap responses include

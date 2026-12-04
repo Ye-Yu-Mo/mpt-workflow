@@ -344,6 +344,14 @@ ops directly, and `incident_close` is refused until
 rollback and follow-up. See
 [docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md).
 
+## Claude Code skills
+
+The repository ships a Claude Code plugin with role playbooks:
+`mpt-main-intake`, `mpt-milestone-loop` and `mpt-ops-incident`. The MCP server
+stays the enforcement plane; skills teach the agent which tools to call. From a
+checkout, load them with `claude --plugin-dir /path/to/mpt-workflow`; see
+[docs/skills.md](docs/skills.md).
+
 ## Main intake rule
 
 `main` is a coordinator, not the decision maker for large requests. For a new

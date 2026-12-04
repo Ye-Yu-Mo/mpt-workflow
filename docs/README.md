@@ -18,6 +18,7 @@
 | [real-usage.md](real-usage.md) | Command-level walkthrough of a real 4-repo, 3-role program, milestone by milestone |
 | [ops.md](ops.md) | Running packaging/deploy/checks as a dedicated `ops` repo under `main` |
 | [incidents.md](incidents.md) | Incident windows, emergency ops and the required postmortem |
+| [skills.md](skills.md) | Claude Code plugin/skills that pair with the MCP server |
 | [../examples/README.md](../examples/README.md) | Runnable minimal, multi-repo, Rust and ops workspaces |
 
 The user-facing documentation lives in the repository root:
