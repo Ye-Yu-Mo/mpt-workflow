@@ -216,6 +216,9 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
     'mpt-workflow ops-approve op-x',
     'mpt-workflow ops-run op-x',
     'mpt-workflow ops-cancel op-x',
+    'mpt-workflow incident-open --kind ops --summary x',
+    'mpt-workflow incident-close inc-x',
+    'mpt-workflow incident-abort inc-x',
     'npx mpt-workflow@1.6.1 ops-run op-x',
     'node /tmp/mpt/dist/cli.js ops-approve op-x',
     'node --import tsx src/cli.ts approve ap-x',
@@ -254,6 +257,174 @@ test('blocking questions block mutating tools only in their repo', {
     0,
   );
   assert.equal(hookStatus('todo', 'repo-b', b, 'Bash', { command: 'ls' }).status, 0);
+});
+
+test('ops cannot mark a TODO accepted by hand', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { a } = twoRepoFixture();
+  const content = `# TODO-M1: first
+
+> 状态：已验收
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [ ] test
+`;
+  const r = hookStatus('ops', 'repo-a', a, 'Write', {
+    file_path: path.join(a, 'TODO-M1.md'),
+    content,
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /不能自行.*已验收/);
+});
+
+test('main Bash deploy commands and new milestones require the right gates', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  const deploy = hookStatus('main', 'repo-a', a, 'Bash', {
+    command: "ssh leaf 'systemctl restart console'",
+  });
+  assert.equal(deploy.status, 2);
+  assert.match(deploy.stderr, /运维变更命令/);
+
+  const cfg = path.join(root, '.workflow/program.yaml');
+  fs.appendFileSync(cfg, '\ngovernance:\n  require_intake: true\n');
+  const plan = `# PLAN: repo-a
+
+| M | 名称 |
+|---|---|
+| M1 | first |
+| M2 | second |
+`;
+  const gated = hookStatus('main', 'repo-a', a, 'Write', {
+    file_path: path.join(a, 'PLAN.md'),
+    content: plan,
+  });
+  assert.equal(gated.status, 2);
+  assert.match(gated.stderr, /require_intake/);
+
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'docs/agent-questions.md'),
+    '# Agent questions\n\n## Q-USER-001 [answered] to: USER\n- from: MAIN\n- date: 2026-12-04\n- blocking: yes\n- context: choose M2\n- answer: yes\n- resolution: agreed\n',
+  );
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', {
+      file_path: path.join(a, 'PLAN.md'),
+      content: plan,
+    }).status,
+    0,
+  );
+});
+
+test('main cannot write while a blocking user question is open', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root } = twoRepoFixture();
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'docs/agent-questions.md'),
+    '# Agent questions\n\n## Q-USER-001 [open] to: USER\n- from: MAIN\n- date: 2026-12-03\n- blocking: yes\n- context: choose a direction\n- answer:\n- resolution:\n',
+  );
+  const blocked = hookStatus('main', null, root, 'Write', {
+    file_path: path.join(root, 'CLAUDE.md'),
+    content: '# umbrella\n',
+  });
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /阻塞问题/);
+  assert.equal(
+    hookStatus('main', null, root, 'Read', { file_path: path.join(root, 'CLAUDE.md') }).status,
+    0,
+  );
+});
+
+test('main can write Markdown after whitelist or a write grant', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  const wf = new Workflow(root);
+  const readme = path.join(a, 'README.md');
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: readme, content: '# r\n' }).status,
+    2,
+  );
+
+  const wl = wf.requestMarkdown({
+    kind: 'whitelist',
+    paths: ['README.md'],
+    whitelistAction: 'add',
+    reason: 'main owns README',
+    role: 'main',
+  });
+  wf.approveMarkdown(wl.id);
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: readme, content: '# r\n' }).status,
+    0,
+  );
+
+  const changelog = path.join(a, 'CHANGELOG.md');
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: changelog, content: '# c\n' }).status,
+    2,
+  );
+  const grant = wf.requestMarkdown({
+    kind: 'write',
+    repoId: 'repo-a',
+    paths: ['CHANGELOG.md'],
+    reason: 'one-off changelog edit',
+    role: 'main',
+  });
+  wf.approveMarkdown(grant.id);
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: changelog, content: '# c\n' }).status,
+    0,
+  );
+});
+
+test('Markdown grants cannot be redirected through links', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  const wf = new Workflow(root);
+  const symlink = path.join(a, 'notes.md');
+  fs.symlinkSync(path.join(root, '.workflow/program.yaml'), symlink);
+  const grant = wf.requestMarkdown({
+    kind: 'write',
+    repoId: 'repo-a',
+    paths: ['notes.md'],
+    reason: 'notes',
+    role: 'main',
+  });
+  wf.approveMarkdown(grant.id);
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: symlink, content: '# hijack\n' }).status,
+    2,
+    'symlink target outside the repo is not covered by the grant',
+  );
+
+  const target = path.join(a, 'docs/agent-questions.md');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, '# questions\n');
+  const hard = path.join(a, 'notes2.md');
+  fs.linkSync(target, hard);
+  const grant2 = wf.requestMarkdown({
+    kind: 'write',
+    repoId: 'repo-a',
+    paths: ['notes2.md'],
+    reason: 'hardlink',
+    role: 'main',
+  });
+  wf.approveMarkdown(grant2.id);
+  assert.equal(
+    hookStatus('main', 'repo-a', a, 'Write', { file_path: hard, content: '# hijack\n' }).status,
+    2,
+    'hardlinked protected file is refused',
+  );
 });
 
 test('pretool validates PLAN/TODO format before writing', {

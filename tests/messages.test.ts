@@ -116,6 +116,48 @@ test('offline delivery: queued -> unread on next bootstrap, then acked', () => {
   assert.ok(wf2.msgs.get(message.id)?.read_at, 'ack implies read');
 });
 
+test('a sent message can be canceled by the user or sender', () => {
+  const { wf } = fixture();
+  const { message } = wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'cancel me',
+    blocking: true,
+  });
+  assert.ok(wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.throws(
+    () => wf.msgs.cancel(message.id, { role: 'plan', repo: 'repo-a' }),
+    /只有发送方或用户/,
+  );
+  const canceled = wf.msgs.cancel(message.id, { role: 'user' }, 'not needed');
+  assert.equal(canceled?.status, 'canceled');
+  assert.ok(!wf.msgs.forActor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.ok(!wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.throws(() => wf.msgs.ack(message.id), /已取消/);
+
+  const expiredByTtl = wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'cancel before ttl',
+    blocking: true,
+    expires_at: new Date(0).toISOString(),
+  }).message;
+  wf.msgs.cancel(expiredByTtl.id, { role: 'user' });
+  wf.msgs.expireDue();
+  assert.equal(wf.msgs.get(expiredByTtl.id)?.status, 'canceled');
+
+  const second = wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'user' },
+    kind: 'event',
+    subject: 'acked',
+  }).message;
+  wf.msgs.ack(second.id);
+  assert.throws(() => wf.msgs.cancel(second.id, { role: 'user' }), /已 ack/);
+});
+
 test('idempotency key produces one message', () => {
   const { wf } = fixture();
   const a = wf.msgs.send({
@@ -283,6 +325,14 @@ test('session-start hook injects unread messages', () => {
   });
   assert.match(out, /未读消息/);
   assert.match(out, /needs your review/);
+
+  const mainOut = execFileSync(process.execPath, [CLI, 'hook', 'session-start'], {
+    cwd: abs,
+    env: { ...process.env, WF_ROLE: 'main', WF_REPO: '', CLAUDE_PROJECT_DIR: abs },
+    encoding: 'utf8',
+  });
+  assert.match(mainOut, /Main intake rule/);
+  assert.match(mainOut, /ask\(to="user", blocking=true/);
 });
 
 /* -------------------------------- CLI ----------------------------------- */

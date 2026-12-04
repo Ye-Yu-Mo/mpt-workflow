@@ -7,7 +7,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.7.0] - 2026-12-01
+## [1.11.0] - 2026-12-04
+
+### Added
+
+- Claude Code plugin with three role playbooks: `mpt-main-intake`,
+  `mpt-milestone-loop`, and `mpt-ops-incident`. Each ships with references for
+  decision ownership, the question protocol, PLAN/TODO templates, acceptance,
+  ops requests, rollback and incident postmortems. MCP remains the enforcement
+  plane; skills provide the operating checklists.
+- Runnable plugin eval cases for all three playbooks, run with
+  `claude plugin eval`.
+- `evidence_run` and agent Bash now refuse remote mutation commands (ssh deploy
+  scripts, systemctl/docker/crontab changes, rsync/scp) with a pointer to
+  `ops_request`; read-only checks stay allowed. Bootstrap responses include
+  short hard rules for every role.
+- Optional `governance.require_intake`: adding a PLAN milestone or writing a new
+  TODO requires an answered/closed question to the user.
+
+## [1.10.2] - 2026-12-03
+
+### Fixed
+
+- The Markdown whitelist row uses the same horizontal padding as message rows,
+  so it aligns with the card content.
+- Static dashboard files are served with `Cache-Control: no-cache`, so upgrading
+  the CLI does not keep an old `index.html` with outdated behavior or wording.
+
+## [1.10.1] - 2026-12-03
+
+### Fixed
+
+- Dashboard approval diff now renders the approved staged snapshot, not the
+  real index; a stale/late diff response can no longer overwrite a newer modal.
+- Frontend QA hardening: bounded relay/message lists, expandable long messages,
+  long-id wrapping, initial card placeholders, refresh queueing, CSP/X-Frame-Options,
+  hardlink-safe `/api/files`, read-only messages GET, success/confirmation
+  feedback, keyboard-scrollable diff/command/timeout regions, contrast and
+  draft-key fixes. `/api/approvals` filters resolved approvals before git work,
+  `worktree_changed` compares the approval snapshot, and `/api/status` no longer
+  ships full evidence output.
+
+## [1.10.0] - 2026-12-03
+
+### Fixed
+
+- QA hardening: main blocking questions now gate main writes; incident abort/close
+  revoke unused auto-approved ops and apply refuses ended incidents; ops cannot
+  hand-write a TODO as accepted and main cannot bypass the ops impact list.
+- Markdown grants reject protected paths, normalize paths, resolve symlinks and
+  refuse hardlinked targets; whitelist updates are serialized.
+- Canceled messages are terminal for expiry, ack and GC; the dashboard hides
+  invalid actions, confirms cancellations and starts empty cards hidden.
+
+### Added
+
+- Incident break-glass: `main` can open a time-boxed incident, auto-approve its
+  ops requests, and must complete `docs/incidents/<id>.md` before
+  `incident_close`. The user is notified and can abort the window. See
+  `docs/incidents.md`.
+- `main` intake rule: large or ambiguous requirements require user questions
+  before PLAN/TODO or an approach is chosen; `bootstrap(main)` and
+  `session-start` inject the reminder. See `docs/main-intake.md`.
+
+## [1.9.0] - 2026-12-02
+
+### Added
+
+- Messages can be canceled from the dashboard or API (`canceled` status), by the
+  sender or the user. Canceled messages leave the inbox/relay, stop blocking,
+  and keep an audit record.
+- Dedicated `ops` role for ops repos: it can write PLAN/TODO/docs/source in its
+  bound repo, claim/complete milestones, run evidence and request/apply ops
+  actions, but cannot accept its own milestones. Replaces the `todo@ops` /
+  `plan@ops` split.
+- `main` can write additional component-repo Markdown through a global
+  `main_markdown_allow` whitelist or a 30-minute exact-path write grant.
+  `markdown_allow` requests either form; users approve with
+  `mpt-workflow markdown-approve` or the dashboard card. Whitelist changes are
+  separate approvals and write `program.yaml`; direct `main` writes to
+  `program.yaml` are refused. Protected paths stay refused.
+
+## [1.8.1] - 2026-12-02
+
+### Fixed
+
+- `commit_request` works in a repository whose HEAD is unborn (no first commit):
+  the temporary index starts empty instead of running `git read-tree` on an
+  empty object name. Both component repos and the umbrella root are covered.
+
+## [1.8.0] - 2026-12-02
 
 ### Added
 
@@ -15,6 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they land: PLAN needs a title and a valid `M`+number milestone; TODO needs a
   matching title, valid status, non-empty `**影响文件**` list and at least one
   acceptance checkbox. Bash redirects to these files are refused for agents.
+
+## [1.7.0] - 2026-12-01
+
+### Added
+
 - `commit_whitelist` (main/user) lists or edits the umbrella root commit
   allowlist; it is stored as `root_commit_allow` in `.workflow/program.yaml`.
   Protected paths (`.git/**`, `.claude/**`, `.mcp.json`,
@@ -603,7 +697,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.2...v1.11.0
+[1.10.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.1...v1.10.2
+[1.10.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.10.0...v1.10.1
+[1.10.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.9.0...v1.10.0
+[1.9.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.1...v1.9.0
+[1.8.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.8.0...v1.8.1
+[1.8.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.5.1...v1.6.0

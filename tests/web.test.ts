@@ -102,6 +102,18 @@ test('dashboard renders from a live API', async () => {
   const runningRecord = JSON.parse(fs.readFileSync(runningFile, 'utf8'));
   runningRecord.started_at = new Date().toISOString();
   fs.writeFileSync(runningFile, JSON.stringify(runningRecord, null, 2));
+  wf.requestMarkdown({
+    kind: 'whitelist',
+    paths: ['README.md'],
+    whitelistAction: 'add',
+    reason: 'qa the markdown approval card',
+    role: 'main',
+  });
+  const incident = wf.openIncident({
+    kind: 'ops',
+    summary: 'qa the incident banner',
+    role: 'main',
+  });
   const server = await startWebServer(wf, 0);
   const base = server.url;
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
@@ -114,6 +126,8 @@ test('dashboard renders from a live API', async () => {
     beforeParse(window) {
       window.fetch = ((input: string | URL, init?: RequestInit) =>
         fetch(new URL(String(input), base), init)) as typeof window.fetch;
+      window.AbortController =
+        globalThis.AbortController as unknown as typeof window.AbortController;
       window.matchMedia = ((q: string) => ({
         matches: false,
         media: q,
@@ -169,6 +183,7 @@ test('dashboard renders from a live API', async () => {
     // message panel shows the unread message and explains read vs ack
     assert.match(doc.querySelector('#messages')?.textContent || '', /review M1/);
     assert.match(doc.querySelector('#messages')?.textContent || '', /确认已处理/);
+    assert.ok(doc.querySelector('#messages [data-cancel-msg]'), 'message cancel button');
     assert.ok(
       doc.querySelector('#messages [data-approval]'),
       'approval_request message links to the approval',
@@ -241,6 +256,23 @@ test('dashboard renders from a live API', async () => {
       'clearing an expired approval hides it',
     );
 
+    const incidentBanner = doc.querySelector('#incident-banner') as HTMLElement | null;
+    assert.ok(incidentBanner && !incidentBanner.hidden, 'incident banner rendered');
+    assert.match(incidentBanner?.textContent || '', new RegExp(incident.id));
+    assert.match(incidentBanner?.textContent || '', /qa the incident banner/);
+    assert.ok(doc.querySelector('#incident-abort'), 'incident abort button');
+
+    const mdCard = doc.querySelector('#markdown-card');
+    assert.ok(mdCard, 'markdown card rendered');
+    const mdText = doc.querySelector('#markdown-approvals')?.textContent || '';
+    assert.match(mdText, /README\.md/);
+    assert.match(mdText, /qa the markdown approval card/);
+    assert.match(mdText, /白名单变更/);
+    assert.ok(
+      doc.querySelector('#markdown-approvals [data-md-approve]'),
+      'markdown approve button',
+    );
+
     // clicking a milestone opens the detail panel
     const ms = doc.querySelectorAll('#repos .ms');
     (ms[0] as HTMLElement).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -256,7 +288,11 @@ test('dashboard renders from a live API', async () => {
     }
     assert.equal((doc.querySelector('#modal') as HTMLElement).hidden, false, 'diff modal opens');
     assert.match(doc.querySelector('#modal-body')?.textContent || '', /feat: web-diff/);
+    const diffText = Array.from(doc.querySelectorAll('#modal-body .diff'))
+      .map((n) => n.textContent || '')
+      .join('\n');
     assert.ok(doc.querySelector('#modal-body .diff'), 'diff pre rendered');
+    assert.match(diffText, /fn f\(\) \{ 2 \}/);
     (doc.querySelector('#modal-close') as HTMLElement).dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -326,6 +362,29 @@ test('dashboard rejects encoded path traversal ids', async () => {
   }
 });
 
+test('dashboard security headers and hardlink guard', async () => {
+  const { root, abs, wf } = fixture();
+  const server = await startWebServer(wf, 0);
+  try {
+    const page = await fetch(`${server.url}/`);
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    assert.match(page.headers.get('cache-control') || '', /no-cache/);
+    assert.match(page.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+
+    const outside = path.join(root, 'outside-secret.txt');
+    fs.writeFileSync(outside, 'TOP-SECRET\n');
+    const link = path.join(abs, 'docs/hardlink.txt');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.linkSync(outside, link);
+    const res = await fetch(
+      `${server.url}/api/files?repo=repo-a&path=${encodeURIComponent('docs/hardlink.txt')}`,
+    );
+    assert.equal(res.status, 403);
+  } finally {
+    await server.close();
+  }
+});
+
 test('approval API tracks the staged snapshot, not worktree noise', async () => {
   const { abs, wf } = fixture();
   fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 3 }\n');
@@ -340,7 +399,7 @@ test('approval API tracks the staged snapshot, not worktree noise', async () => 
     res = await fetch(`${server.url}/api/approvals`);
     list = (await res.json()) as { stale?: boolean; worktree_changed?: boolean }[];
     assert.equal(list[0]?.stale, false, 'staging does not change the snapshot');
-    assert.equal(list[0]?.worktree_changed, false);
+    assert.equal(list[0]?.worktree_changed, true);
 
     git(abs, ['commit', '-qm', 'advance']);
     res = await fetch(`${server.url}/api/approvals`);

@@ -12,7 +12,9 @@ import {
   runSessionStart,
   setRoleLease,
 } from './core/hooks.js';
+import { incidentState } from './core/incidents.js';
 import { formatInitResult, init } from './core/init.js';
+import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, type MessageKind } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
@@ -55,8 +57,15 @@ function usage(): string {
   mpt-workflow ops-approve <op-id> [--root DIR]
   mpt-workflow ops-run <op-id> [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
+  mpt-workflow markdown-list [--root DIR]
+  mpt-workflow markdown-approve <md-id> [--root DIR]
+  mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
+  mpt-workflow incident-list [--root DIR]
+  mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]
+  mpt-workflow incident-close <inc-id> [--summary TEXT] [--root DIR]
+  mpt-workflow incident-abort <inc-id> [--reason TEXT] [--root DIR]
   mpt-workflow activate <repo|-> [--root DIR]
-  mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID] [--root DIR]
+  mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
   mpt-workflow mcp [--root DIR] [--role ROLE] [--repo NAME]
@@ -423,14 +432,17 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const lease = readRoleLease(wf.root);
         const fromRole = ((flags.from as string) || lease?.role || 'user') as Role;
+        const opsRepo = wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
         const fromRepo =
           (flags['from-repo'] as string) ||
+          (fromRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
           (fromRole === 'plan' || fromRole === 'todo' ? lease?.repo : undefined);
         if (!flags.to)
-          throw new Error('用法: mpt-workflow send --to <main|plan|todo|user> --subject TEXT');
+          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops|user> --subject TEXT');
         const toRole = String(flags.to);
         const toRepo =
           (flags['to-repo'] as string) ||
+          (toRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
           (toRole === 'plan' || toRole === 'todo' ? lease?.repo : undefined);
         let refs: Record<string, string> = {};
         if (typeof flags.refs === 'string') {
@@ -604,6 +616,52 @@ async function main() {
         return;
       }
 
+      case 'markdown-list': {
+        const wf = resolveWorkflow(flags);
+        const globs = wf.mainMarkdownAllow();
+        console.log('Markdown 白名单:');
+        if (!globs.length) console.log('  （空）');
+        for (const g of globs) console.log(`  - ${g}`);
+        const list = wf.markdownRequests();
+        if (!list.length) {
+          console.log('没有 Markdown 审批。');
+          return;
+        }
+        console.log('Markdown 审批:');
+        for (const r of list) {
+          const state = markdownRequestState(r);
+          console.log(
+            `${r.id} [${state}] ${r.kind}${r.repo ? ` ${r.repo}:` : ':'} ${r.paths.join(', ')}`,
+          );
+          console.log(`    reason: ${r.reason}`);
+          if (r.grant_expires_at) console.log(`    写权限至: ${r.grant_expires_at}`);
+        }
+        return;
+      }
+
+      case 'markdown-approve': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow markdown-approve <md-id>');
+        const r = wf.approveMarkdown(id, 'user');
+        console.log(
+          r.kind === 'whitelist'
+            ? `已应用 Markdown 白名单变更 ${r.id}。记得通过 root commit 提交 program.yaml。`
+            : `已批准 Markdown 写权限 ${r.id}（30 分钟）。`,
+        );
+        return;
+      }
+
+      case 'markdown-cancel': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow markdown-cancel <md-id> [--reason TEXT]');
+        const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
+        const r = wf.cancelMarkdown(id, 'user', reason);
+        console.log(`已取消 Markdown 审批 ${r.id}。`);
+        return;
+      }
+
       case 'ops-cancel': {
         const wf = resolveWorkflow(flags);
         const id = positional[1];
@@ -611,6 +669,72 @@ async function main() {
         const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
         const a = wf.cancelOps(id, 'user', reason);
         console.log(`已取消运维审批 ${a.id}（${a.target}）。`);
+        return;
+      }
+
+      case 'incident-list': {
+        const wf = resolveWorkflow(flags);
+        const list = wf.incidents();
+        if (!list.length) {
+          console.log('没有事故记录。');
+          return;
+        }
+        for (const i of list) {
+          console.log(`${i.id} [${incidentState(i)}] ${i.kind} · ${i.summary}`);
+          console.log(`    文档: ${i.doc_path}`);
+          console.log(`    窗口: ${i.opened_at} → ${i.expires_at}`);
+        }
+        return;
+      }
+
+      case 'incident-open': {
+        const wf = resolveWorkflow(flags);
+        const role = readRoleLease(wf.root)?.role ?? 'user';
+        const kind = flags.kind === 'dev' ? 'dev' : flags.kind === 'ops' ? 'ops' : null;
+        const summary = typeof flags.summary === 'string' ? flags.summary : '';
+        if (!kind || !summary) {
+          throw new Error(
+            '用法: mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]',
+          );
+        }
+        const inc = wf.openIncident({
+          kind,
+          summary,
+          severity: typeof flags.severity === 'string' ? flags.severity : undefined,
+          role,
+          ttlMinutes:
+            typeof flags['ttl-minutes'] === 'string' ? Number(flags['ttl-minutes']) : undefined,
+        });
+        console.log(`事故已开启: ${inc.id}（${inc.kind}）`);
+        console.log(`文档: ${inc.doc_path}`);
+        return;
+      }
+
+      case 'incident-close': {
+        const wf = resolveWorkflow(flags);
+        const role = readRoleLease(wf.root)?.role ?? 'user';
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow incident-close <inc-id> [--summary TEXT]');
+        const inc = wf.closeIncident(
+          id,
+          role,
+          typeof flags.summary === 'string' ? flags.summary : undefined,
+        );
+        console.log(`事故已关闭: ${inc.id}`);
+        return;
+      }
+
+      case 'incident-abort': {
+        const wf = resolveWorkflow(flags);
+        const role = readRoleLease(wf.root)?.role ?? 'user';
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow incident-abort <inc-id> [--reason TEXT]');
+        const inc = wf.abortIncident(
+          id,
+          role,
+          typeof flags.reason === 'string' ? flags.reason : undefined,
+        );
+        console.log(`事故已中止: ${inc.id}`);
         return;
       }
 
@@ -659,9 +783,9 @@ async function main() {
       case 'role': {
         const wf = resolveWorkflow(flags);
         const role = (positional[1] || '') as Role;
-        if (!['main', 'plan', 'todo', 'user'].includes(role)) {
+        if (!['main', 'plan', 'todo', 'ops', 'user'].includes(role)) {
           throw new Error(
-            '用法: mpt-workflow role <main|plan|todo|user> [--repo NAME] [--session ID]',
+            '用法: mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID]',
           );
         }
         const repo = typeof flags.repo === 'string' ? flags.repo : undefined;
@@ -677,7 +801,7 @@ async function main() {
       case 'acl': {
         const role = positional[1] || 'todo';
         if (!isRole(role)) {
-          throw new Error('用法: mpt-workflow acl <main|plan|todo|user>');
+          throw new Error('用法: mpt-workflow acl <main|plan|todo|ops|user>');
         }
         console.log(describeAcl(role));
         return;

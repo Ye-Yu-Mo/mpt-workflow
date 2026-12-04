@@ -77,6 +77,20 @@ function setup() {
 
 /* --------------------------------- docs --------------------------------- */
 
+test('evidence_run refuses deployment commands for agents', async () => {
+  const { wf } = setup();
+  wf.claim('repo-a', 'M1', 'todo');
+  await assert.rejects(
+    wf.runEvidence({
+      repoId: 'repo-a',
+      milestone: 'M1',
+      command: "ssh leaf 'systemctl restart console'",
+      role: 'todo',
+    }),
+    /运维变更命令/,
+  );
+});
+
 test('PLAN/TODO validators require the machine-readable markers', () => {
   assert.deepEqual(
     validatePlanText('# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n'),
@@ -190,6 +204,10 @@ test('acl: roles cannot cross boundaries', () => {
   assert.equal(checkAcl('todo', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, false);
   assert.equal(checkAcl('main', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, true);
   assert.equal(checkAcl('main', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, false);
+  assert.equal(
+    checkAcl('main', '/r/docs/agent-questions.md', root, 'repo-a', repo, repos).allowed,
+    false,
+  );
   assert.equal(checkAcl('user', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, true);
   // Case-insensitive filesystems must not let a different spelling bypass deny.
   assert.equal(
@@ -209,6 +227,33 @@ test('acl: roles cannot cross boundaries', () => {
     checkAcl('user', '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
     true,
   );
+});
+
+test('commit_request works in a repo with an unborn HEAD', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-unborn-'));
+  const repo = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.workflow'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+  );
+  fs.writeFileSync(path.join(repo, 'TODO-M1.md'), todoBody('M1', '待实现'));
+  fs.writeFileSync(path.join(repo, 'src/lib.rs'), 'fn f() {}\n');
+  fs.writeFileSync(
+    path.join(root, '.workflow/program.yaml'),
+    'program: unborn\nschema_version: 1\nrepos:\n  - id: repo-a\n    path: repo-a\nphases: []\nactive_repo: null\ncontracts: []\n',
+  );
+  sh(repo, 'git', ['init', '-q']);
+  sh(repo, 'git', ['config', 'user.email', 't@example.com']);
+  sh(repo, 'git', ['config', 'user.name', 't']);
+  const wf = new Workflow(root);
+  const req = wf.requestCommit({ repoId: 'repo-a', message: 'feat: initial', role: 'todo' });
+  assert.ok(req.files.includes('src/lib.rs'));
+  wf.approve(req.approval.id);
+  const res = wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'todo' });
+  assert.ok('head' in res && res.head);
+  assert.equal(sh(repo, 'git', ['log', '-1', '--format=%s']).trim(), 'feat: initial');
 });
 
 test('partial commit refuses a rename whose old path is not selected', () => {

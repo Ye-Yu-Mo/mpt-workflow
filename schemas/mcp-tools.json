@@ -8,6 +8,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -30,6 +31,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -57,6 +59,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -108,6 +111,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -119,6 +123,7 @@
               "main",
               "plan",
               "todo",
+              "ops",
               "user"
             ],
             "description": "本会话角色"
@@ -174,6 +179,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -196,6 +202,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -222,6 +229,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -286,6 +294,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -298,6 +307,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -320,6 +330,7 @@
       "roles": [
         "todo",
         "plan",
+        "ops",
         "main"
       ],
       "input": {
@@ -357,6 +368,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -368,6 +380,7 @@
               "main",
               "plan",
               "todo",
+              "ops",
               "user"
             ]
           },
@@ -393,6 +406,142 @@
           },
           "limit": {
             "type": "number"
+          }
+        }
+      }
+    },
+    "incident_abort": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "事故 id"
+          },
+          "reason": {
+            "description": "中止原因",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "incident_close": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "事故 id（可用唯一前缀）"
+          },
+          "summary": {
+            "description": "关闭摘要",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "incident_open": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "dev",
+              "ops"
+            ],
+            "description": "事故类型"
+          },
+          "summary": {
+            "type": "string",
+            "description": "一句话事故摘要"
+          },
+          "severity": {
+            "description": "严重级别，例如 sev1/sev2",
+            "type": "string"
+          },
+          "ttl_minutes": {
+            "description": "窗口时长，默认 120 分钟，最大 480",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "summary"
+        ]
+      }
+    },
+    "incident_status": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "markdown_allow": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "list（默认）查看；request-write 申请单文件写权限；request-whitelist 申请白名单变更",
+            "type": "string",
+            "enum": [
+              "list",
+              "request-write",
+              "request-whitelist"
+            ]
+          },
+          "repo": {
+            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "type": "string"
+          },
+          "paths": {
+            "description": "write：仓库相对 .md 路径；whitelist：仓库相对 glob",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "whitelist_action": {
+            "description": "白名单变更方式，默认 add",
+            "type": "string",
+            "enum": [
+              "add",
+              "remove",
+              "set"
+            ]
+          },
+          "reason": {
+            "description": "为什么需要这次权限",
+            "type": "string"
           }
         }
       }
@@ -430,6 +579,7 @@
     "milestone_claim": {
       "roles": [
         "todo",
+        "ops",
         "main"
       ],
       "input": {
@@ -453,6 +603,7 @@
     "milestone_complete": {
       "roles": [
         "todo",
+        "ops",
         "main"
       ],
       "input": {
@@ -505,6 +656,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -515,6 +667,7 @@
     "ops_apply": {
       "roles": [
         "todo",
+        "ops",
         "main",
         "user"
       ],
@@ -538,6 +691,7 @@
     "ops_approvals": {
       "roles": [
         "todo",
+        "ops",
         "main",
         "user"
       ],
@@ -549,6 +703,7 @@
     "ops_request": {
       "roles": [
         "todo",
+        "ops",
         "main"
       ],
       "input": {
@@ -624,6 +779,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -640,6 +796,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -666,6 +823,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -685,6 +843,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -704,6 +863,7 @@
             "type": "string",
             "enum": [
               "todo",
+              "ops",
               "plan",
               "main"
             ]
@@ -716,6 +876,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -727,6 +888,7 @@
               "main",
               "plan",
               "todo",
+              "ops",
               "user"
             ]
           },
@@ -783,6 +945,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -800,6 +963,7 @@
         "main",
         "plan",
         "todo",
+        "ops",
         "user"
       ],
       "input": {
@@ -811,6 +975,7 @@
               "main",
               "plan",
               "todo",
+              "ops",
               "user"
             ]
           },

@@ -15,7 +15,7 @@ git diff 审阅；工具负责状态、门禁、跨会话可见性。
 ─────────                  ──────────────────────────────────
 PLAN.md / TODO-Mn.md   →   解析、状态推导、下一步
 docs/agent-questions.md →  问答板、阻塞判定、前端回答
-角色边界（main/plan/todo）→  MCP 工具权限 + Claude Code hook 拦截
+角色边界（main/plan/todo/ops）→  MCP 工具权限 + Claude Code hook 拦截
 验收与提交               →  证据自动记录、禁止自验、一次性审批
 ```
 
@@ -124,6 +124,7 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 - **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 user 和 main。
 - **幂等**：带 `idempotency_key` 的重复发送只产生一条。
 - **ACL**：`todo@repo → plan@同仓`；`todo → main` 仅 `alert`；`plan → main`；`plan → todo@同仓`；
+  `ops → main`；`ops → user` 仅 `alert`；
   `plan → user` 仅 `alert`；`main`/`user`/`system` 不受限；跨仓必须经 main。
 - **唤醒另一个 agent**：交互式 Claude Code 会话无法被本进程注入文本。用看板
   **中转站**：它按收件人汇总待处理消息，并生成含 bootstrap、消息 ID、ack/close
@@ -189,7 +190,7 @@ claim/complete/accept/reject。
 
 - 看板：`http://127.0.0.1:7788`
   - 问题收件箱：直接选选项、写决定 → 回写 Markdown，agent 下一次 `questions` 就能看到。**不用再复制粘贴转发。**
-  - 消息：未读 / blocking / 审批请求，点“标记已处理”即 ack。
+  - 消息：未读 / blocking / 审批请求，点“标记已处理”即 ack；也可以直接“取消消息”。
   - 批准提交：review 完 diff 点“批准”，agent 才能 `commit`。
   - 切换 active repo。
 - 终端等价物：`mpt-workflow answer Q-005 --answer "..."`、`mpt-workflow approve <id>`、
@@ -252,6 +253,26 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 `.mcp.json`、`.claude/**`、`.git/**` 以及临时文件。审批同样绑定工作区 hash 和
 暂存区 hash，批准后再改动会失效。伞仓提交只在本地完成，`git push` 始终由用户执行。
 
+### main 写子仓 Markdown
+
+`main` 固定可以写 `PLAN.md`、`TODO-*.md`、`docs/**`、`MS-*/**`。其他 Markdown
+（如 `README.md`、`CHANGELOG.md`）有两种方式：
+
+```text
+# 长期权限：申请白名单变更（需要用户单独批准）
+markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
+               reason="main 维护仓库 README")
+# 限时：申请精确路径的 30 分钟写权限
+markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
+               reason="补发布说明")
+# 用户批准：mpt-workflow markdown-approve md-...
+```
+
+白名单保存在 `.workflow/program.yaml` 的 `main_markdown_allow`（全局、仓库相对
+glob）。白名单批准后立即写入配置，但配置变更仍会进入下一次伞仓提交审批。`main`
+不能直接 `Write` `program.yaml`，必须走配置工具。限时授权只放行写操作，最终提交
+仍要经过 commit 审批。
+
 ### 运维操作（部署/重启/回滚）
 
 不可逆命令走单独的一次性审批：
@@ -268,6 +289,27 @@ ops_apply(approval="op-...", repo="ops")
 `docs/evidence/OPS.jsonl`，完整日志在 `.workflow/runtime/ops/`。agent 不能用 Bash
 执行 `mpt-workflow ops-*`；用户批准后由 agent 执行（或用户自己跑）。详见
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
+
+事故是显式的 break-glass 窗口：`incident_open` 后 main 可直接执行运维；
+`incident_close` 前必须补全 `docs/incidents/<id>.md` 的时间线、根因、操作、证据、
+回滚和后续。详见
+[docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md)。
+
+## Claude Code skills
+
+仓库自带 Claude Code plugin，包含 `mpt-main-intake`、`mpt-milestone-loop`、
+`mpt-ops-incident` 三个 playbook。MCP 仍是强制层，skill 只负责教 agent 调哪些工具。
+从 checkout 加载：`claude --plugin-dir /path/to/mpt-workflow`；详见
+[docs/skills.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/skills.md)。
+
+## main 的需求 intake 规则
+
+`main` 是协调者，不是大需求的决策者。遇到新程序/新仓、跨仓契约、不可逆操作、架构或
+范围取舍时，`main` 必须先向 user 提问（3–7 个具体问题，给选项、代价和建议），用
+blocking `ask(to="user")` 或直接提问；得到答复前不要写 PLAN/TODO，也不要自行拍板。
+沉默不等于同意。小、可逆、已有惯例的改动可以带显式假设继续。`bootstrap(main)` 和
+`session-start` 会注入这条提醒；项目可设 `governance.require_intake: true`，要求新增 PLAN 里程碑/TODO 前先有用户已回答的问题。详见
+[docs/main-intake.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/main-intake.md)。
 
 ## 状态存在哪
 
@@ -299,16 +341,19 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `status` / `next` / `doctor` | 全部 | 状态、下一步、环境体检 |
 | `questions` | 全部 | 列出问题 |
 | `ask` / `answer` / `close` | 全部（按被问方） | 问答生命周期 |
-| `milestone_claim` | todo/main | 领取 M |
-| `milestone_complete` | todo/main | 实现完成 → 待验收 |
-| `evidence_run` | todo/plan/main | 执行命令并记录证据 |
+| `milestone_claim` | todo/ops/main | 领取 M |
+| `milestone_complete` | todo/ops/main | 实现完成 → 待验收 |
+| `evidence_run` | todo/plan/ops/main | 只跑测试/构建/只读检查；远端变更会被拒绝，请走 ops_request |
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
-| `ops_request` | todo/main | 请求用户批准部署/重启/回滚 |
-| `ops_apply` | todo/main/user | 执行已批准、未过期的一次性运维操作 |
-| `ops_approvals` | todo/main/user | 列出运维审批状态 |
+| `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
+| `incident_open` / `incident_close` / `incident_abort` | main/user | 事故窗口；main 开事故后可直接执行运维 |
+| `incident_status` | 全部 | 列出事故状态和文档路径 |
+| `ops_request` | todo/ops/main | 请求用户批准部署/重启/回滚 |
+| `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
+| `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
 | `phase_activate` | main/user | 激活仓（串行锁）；切阶段需显式 `accept_previous` |
 | `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | 定向消息 |
 | `wait_message` | 全部 | 长轮询等新消息（30–120s） |
@@ -336,7 +381,7 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
   新的 `commit_request` 会让同一仓的旧待批准请求失效；已失效的请求默认隐藏在“显示已失效”后。
 - 自动刷新不会抢输入焦点；写失败用固定 toast 提示；仓库卡片可直接“设为 active”。
 
-唯一写操作：回答问题、关闭问题、批准提交、批准/取消运维操作、ack / 标记已读消息、切换 active repo。
+唯一写操作：回答问题、关闭问题、批准提交、批准/取消运维操作、ack/取消/标记已读消息、切换 active repo。
 
 ## 运维
 
@@ -378,7 +423,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 |---|---|---|
 | 三个角色三个 server，靠工具列表过滤 | 一个 server + `bootstrap` 握手 | 项目 `.mcp.json` 对所有会话生效，三个 server 会全部暴露；stdio 每会话一个进程，握手等价且更简单 |
 | 角色 ACL 由 MCP 写工具校验 | 同一 ACL 引擎同时用于 MCP 和 **PreToolUse hook** | agent 改文件用 Edit/Write，不经过 MCP；hook 才是真正的拦截层 |
-| 40+ 工具 | 29 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
+| 40+ 工具 | 34 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
 | 前端放 v0.3 | 与 MCP 同期 | 问题转发（P2/P11）是最高频痛点，只有 UI 能根治 |
 | `.workflow/repo.yaml` 放每个子仓 | 全部状态放伞仓 `.workflow/` | 少 4 份要同步的状态，且不污染子仓 diff |
 | 手写 evidence | `evidence_run` 由 server 执行并绑定 tree oid | 手写证据无法验证 |
@@ -409,7 +454,7 @@ npm run build
 
 ```
 src/core/       解析、状态机、ACL、git、证据、审批、消息
-src/mcp/        MCP server（29 个工具）
+src/mcp/        MCP server（34 个工具）
 src/web/        HTTP API + 单页看板
 src/cli.ts      init/status/doctor/web/mcp/hook
 tests/          node:test

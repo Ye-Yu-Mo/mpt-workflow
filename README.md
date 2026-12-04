@@ -59,7 +59,7 @@ evidence, one-shot commit approvals, and persistent messaging between agents.
                                  │            │           │
                             ┌────▼────────────▼───────────▼────┐
                             │  Claude Code sessions by role    │
-                            │  main · plan@repo · todo@repo    │
+                            │ main · plan@repo · todo@repo · ops@repo │
                             └───────────────┬──────────────────┘
                                             │
                                    ┌────────▼─────────┐
@@ -187,6 +187,7 @@ touched. From a source checkout, `./scripts/demo.sh` does the same.
 | `main` | `main` | umbrella docs, decisions, `PLAN.md`/`TODO-*.md` | source code, tests, manifests |
 | `plan` | `plan@repo` | repo `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**` | source, manifests, other repos |
 | `todo` | `todo@repo` | anything in the bound repo | `PLAN.md`, `TODO-*.md`, umbrella |
+| `ops` | `ops@repo` | the bound ops repo, including PLAN/TODO/docs/source | umbrella, self-accept |
 | `user` | `user` | everything (final authority) | — |
 
 The umbrella root is a **sentinel** (`root`), not a configured repo: no role can
@@ -271,7 +272,7 @@ commit(repo="root", approval="ap-...")
 ```
 
 `repo` may be omitted when the MCP process runs at the umbrella root. Only
-`main` and `user` may commit it — `plan`/`todo` are refused, and `root` does not
+`main` and `user` may commit it — `plan`/`todo`/`ops` are refused, and `root` does not
 change the repo binding of a session.
 
 A root commit may contain **only** these paths:
@@ -295,6 +296,29 @@ and ad-hoc files. The approval is bound to the working tree and staged hashes
 like any other commit; a later edit makes it stale. Root commits are local only;
 `git push` stays a human action.
 
+### Main writing Markdown in a component repo
+
+`main` can always write `PLAN.md`, `TODO-*.md`, `docs/**` and `MS-*/**`. For
+other Markdown (for example `README.md` or `CHANGELOG.md`), there are two ways:
+
+```text
+# standing permission: propose a whitelist change (needs user approval)
+markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
+               reason="main maintains the repo README")
+# time-boxed: request exact-path write access for 30 minutes
+markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
+               reason="update the release note")
+# user approves with: mpt-workflow markdown-approve md-...
+```
+
+The whitelist lives in `.workflow/program.yaml` as `main_markdown_allow`
+(global repo-relative globs). Approving a whitelist request writes the config
+immediately, but the change still appears in the next umbrella commit approval.
+Direct `Write` to `program.yaml` is refused for `main`; use the config tools.
+Granted paths must still pass the normal commit approval. The dashboard is
+localhost-only and same-user, so approvals are a workflow guardrail, not an
+authorization boundary; use OS separation for a hard boundary.
+
 ### Ops actions (deploy/restart/rollback)
 
 Irreversible commands use a separate one-shot approval:
@@ -306,13 +330,39 @@ ops_request(repo="ops", target="staging", command="...", summary="restart the AP
 ops_apply(approval="op-...", repo="ops")
 ```
 
-The approval expires after 60 minutes, can be canceled, and `ops_apply` executes
+`evidence_run` and agent Bash refuse remote mutation patterns (ssh deploy scripts, systemctl/docker/crontab changes, rsync/scp); use `ops_request` instead. The approval expires after 60 minutes, can be canceled, and `ops_apply` executes
 the stored command exactly once with the stored target/artifact—there is no way
 to swap the command after approval. Exit code and output are appended to
 `docs/evidence/OPS.jsonl`; the full log stays under
 `.workflow/runtime/ops/`. Agents cannot run `mpt-workflow ops-*` from Bash; the
 user approves and the agent applies (or the user runs it). See
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
+
+Incidents are an explicit break-glass window: `incident_open` lets `main` run
+ops directly, and `incident_close` is refused until
+`docs/incidents/<id>.md` has a complete timeline, root cause, actions, evidence,
+rollback and follow-up. See
+[docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md).
+
+## Claude Code skills
+
+The repository ships a Claude Code plugin with role playbooks:
+`mpt-main-intake`, `mpt-milestone-loop` and `mpt-ops-incident`. The MCP server
+stays the enforcement plane; skills teach the agent which tools to call. From a
+checkout, load them with `claude --plugin-dir /path/to/mpt-workflow`; see
+[docs/skills.md](docs/skills.md).
+
+## Main intake rule
+
+`main` is a coordinator, not the decision maker for large requests. For a new
+program/repo, cross-repo contract, irreversible operation, or an architecture /
+scope tradeoff, `main` must ask the user before writing PLAN/TODO or choosing an
+approach: 3–7 concrete questions, options and tradeoffs, a recommendation, and
+a blocking `ask(to="user")` or direct question. Silence is not permission.
+Small, reversible, conventional changes may proceed with an explicit
+assumption. `bootstrap(main)` and `session-start` inject this reminder; projects can set
+`governance.require_intake: true` to require an answered user question before a
+new PLAN milestone/TODO. See [docs/main-intake.md](docs/main-intake.md).
 
 ## Questions
 
@@ -375,6 +425,7 @@ mpt-workflow watch --role main
   to `user` and `main`.
 - **Send ACL.** `todo@repo → plan@same-repo`; `todo → main` only for `alert`;
   `plan → main`; `plan → todo@same-repo`; `plan → user` only for `alert`;
+  `ops → main`; `ops → user` only for `alert`; `main → ops`;
   `main`, `user` and `system` are unrestricted. Cross-repo traffic goes through
   `main`.
 - **Waking another agent.** An interactive Claude Code session cannot be
@@ -395,7 +446,7 @@ mpt-workflow watch --role main
 - repo cards with a milestone track, evidence and current state
 - question inbox — answer inline (writes back to Markdown, notifies the asker),
   adopt the recommendation, or copy a relay message
-- message panel with read/ack and **未读 / blocking / 全部** filters
+- message panel with read/ack/cancel and **未读 / blocking / 全部** filters
 - **Relay station** — pending messages for `plan@repo`, `todo@repo` and `main`
   grouped by recipient, each with a ready-to-paste prompt (bootstrap, message
   IDs, ack and question-close rules). Interactive Claude Code sessions cannot be
@@ -445,15 +496,18 @@ state threshold.
 | `status` / `next` / `doctor` | all | state, recommended action, environment checks |
 | `questions` | all | list questions |
 | `ask` / `answer` / `close` | by addressee | question lifecycle |
-| `milestone_claim` / `milestone_complete` | todo, main | start / finish implementation |
-| `evidence_run` | todo, plan, main | execute a command, record exit code + tree oid + output |
+| `milestone_claim` / `milestone_complete` | todo, ops, main | start / finish implementation |
+| `evidence_run` | todo, plan, ops, main | tests/build/read-only checks only; remote mutations are refused (use ops_request) |
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
-| `ops_request` | todo, main | request user approval for a deploy/restart/rollback |
-| `ops_apply` | todo, main, user | execute an approved, unexpired ops action once |
-| `ops_approvals` | todo, main, user | list pending/approved/expired ops approvals |
+| `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |
+| `incident_open` / `incident_close` / `incident_abort` | main, user | incident window; main may run ops directly after explicit open |
+| `incident_status` | all | list incident state and postmortem path |
+| `ops_request` | todo, ops, main | request user approval for a deploy/restart/rollback |
+| `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
+| `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
 | `phase_activate` | main, user | serial repo lock; phase switch is explicit (`accept_previous`) |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages |
 | `wait_message` | all | long-poll for the next message |
@@ -508,7 +562,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (29 tools)
+src/mcp/      MCP server (34 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

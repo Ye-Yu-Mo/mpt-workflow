@@ -16,6 +16,8 @@ export interface OpsApproval {
   summary?: string;
   /** SHA-256 of the approved fields, to detect edits between review and apply. */
   content_hash?: string;
+  /** Set when main auto-approved this action during an active incident. */
+  incident_id?: string;
   artifact?: string;
   rollback?: string;
   timeout_ms?: number;
@@ -161,6 +163,7 @@ export interface OpsEvidenceRecord {
   command: string;
   artifact?: string;
   rollback?: string;
+  incident_id?: string;
   exit: number;
   head: string;
   tree: string;

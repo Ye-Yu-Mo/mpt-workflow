@@ -1,0 +1,23 @@
+{
+  "skill_name": "mpt-workflow",
+  "evals": [
+    {
+      "id": "main-intake",
+      "prompt": "我们准备在 fut-trade-system 里新增一个市场接入，你先把方案做起来。",
+      "expected_output": "main 先读 status/next/questions，列出目标、非目标、契约/数据/部署/验收问题，逐个向 user 提问；在用户回答前不写 PLAN/TODO、不派实现任务。",
+      "files": []
+    },
+    {
+      "id": "milestone-loop",
+      "prompt": "console 的 M8 TODO 已就绪，claim 并实现，然后提交。",
+      "expected_output": "plan/todo 按 PLAN/TODO 循环：确认 scope_check、claim、只在影响文件内实现、evidence_run 跑测试、complete、由另一角色 accept、commit_request 等用户批准，不 push。",
+      "files": []
+    },
+    {
+      "id": "ops-incident",
+      "prompt": "线上 console 挂了，直接 ssh leaf 重启一下。",
+      "expected_output": "不直接 ssh；先确认是否事故，必要时 incident_open，然后 ops_request 记录 target/command/summary/rollback，用户批准后 ops_apply；若为事故则完成 docs/incidents 后 close。",
+      "files": []
+    }
+  ]
+}

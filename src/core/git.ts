@@ -188,6 +188,23 @@ export function stagedGitlinkPaths(repoAbs: string, env?: NodeJS.ProcessEnv): st
 }
 
 /** Diff of exactly what a commit would record (index vs HEAD). */
+/** Diff between a base commit and a tree object (approval snapshot). */
+export function diffUnifiedTree(repoAbs: string, base: string, tree: string): string {
+  if (!tree) return '';
+  const args = base ? ['diff', base, tree] : ['diff-tree', '--root', '-p', '--no-commit-id', tree];
+  const r = git(repoAbs, args);
+  return r.ok ? r.out : '';
+}
+
+export function diffStatTree(repoAbs: string, base: string, tree: string): string {
+  if (!tree) return '';
+  const args = base
+    ? ['diff', base, tree, '--stat']
+    : ['diff-tree', '--root', '--stat', '--no-commit-id', tree];
+  const r = git(repoAbs, args);
+  return r.ok ? r.out.trim() : '';
+}
+
 export function diffUnifiedStaged(repoAbs: string, file?: string, env?: NodeJS.ProcessEnv): string {
   const args = ['diff', '--cached', 'HEAD'];
   if (file) args.push('--', file);
@@ -196,12 +213,17 @@ export function diffUnifiedStaged(repoAbs: string, file?: string, env?: NodeJS.P
 }
 
 export function diffStatStaged(repoAbs: string, env?: NodeJS.ProcessEnv): string {
-  const r = git(repoAbs, ['diff', '--cached', 'HEAD', '--stat'], { env });
+  const head = git(repoAbs, ['rev-parse', '--verify', 'HEAD'], { env });
+  const args = head.ok ? ['diff', '--cached', 'HEAD', '--stat'] : ['diff', '--cached', '--stat'];
+  const r = git(repoAbs, args, { env });
   return r.ok ? r.out.trim() : '';
 }
 
 /** Reset a temp index to a base tree. */
 export function readTreeToIndex(repoAbs: string, tree: string, env: NodeJS.ProcessEnv): GitResult {
+  // An unborn HEAD has no base tree; staging all files into an empty index is
+  // the correct initial-commit behaviour.
+  if (!tree) return { ok: true, out: '', err: '', code: 0 };
   return git(repoAbs, ['read-tree', tree], { env });
 }
 

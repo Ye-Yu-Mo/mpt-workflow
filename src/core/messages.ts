@@ -27,7 +27,14 @@ export type MessageKind =
   | 'alert'
   | 'approval_request';
 
-export type MessageStatus = 'queued' | 'unread' | 'read' | 'acked' | 'expired' | 'failed';
+export type MessageStatus =
+  | 'queued'
+  | 'unread'
+  | 'read'
+  | 'acked'
+  | 'expired'
+  | 'failed'
+  | 'canceled';
 
 export interface Message {
   id: string;
@@ -45,6 +52,9 @@ export interface Message {
   read_at?: string;
   acked_at?: string;
   ack_note?: string;
+  canceled_at?: string;
+  canceled_by?: string;
+  cancel_reason?: string;
   expires_at?: string;
   escalated_at?: string;
   correlation_id?: string;
@@ -87,7 +97,7 @@ export function parseActor(s: string): Actor {
 /** Map a question's `from`/`to` label onto an addressable actor. */
 export function actorFromRole(label: string, repo?: string): Actor {
   const r = String(label).toLowerCase();
-  if (r === 'plan' || r === 'todo') return { role: r, repo };
+  if (r === 'plan' || r === 'todo' || r === 'ops') return { role: r, repo };
   if (r === 'user') return { role: 'user' };
   if (r === 'system') return { role: 'system' };
   return { role: 'main' };
@@ -122,6 +132,14 @@ export function canSend(
     return {
       ok: false,
       reason: `todo@${from.repo ?? '?'} 只能发给 plan@同仓 或 main(alert)`,
+    };
+  }
+  if (from.role === 'ops') {
+    if (to.role === 'main') return { ok: true };
+    if (to.role === 'user' && kind === 'alert') return { ok: true };
+    return {
+      ok: false,
+      reason: `ops@${from.repo ?? '?'} 只能发给 main 或 user(alert)`,
     };
   }
   return { ok: false, reason: `未知发送方 ${from.role}` };
@@ -373,6 +391,10 @@ export class MessageStore {
   ack(id: string, note?: string): Message | null {
     const m = this.get(id);
     if (!m) return null;
+    if (m.status === 'acked') return m;
+    if (m.status === 'canceled') throw new Error('消息已取消，不能 ack');
+    if (m.status === 'expired') throw new Error('消息已过期，不能 ack');
+    if (m.status === 'failed') throw new Error('消息发送失败，不能 ack');
     const at = isoNow();
     const patch: Partial<Message> = { status: 'acked', acked_at: at, ack_note: note };
     // Ack implies read: never leave a message "handled" but with no read_at.
@@ -380,11 +402,32 @@ export class MessageStore {
     return this.transition(id, patch, { action: 'ack', note });
   }
 
+  cancel(id: string, by: Actor, reason?: string): Message | null {
+    const m = this.get(id);
+    if (!m) return null;
+    if (by.role !== 'user' && !sameActor(m.from, by)) {
+      throw new Error('只有发送方或用户可以取消消息');
+    }
+    if (m.status === 'acked') throw new Error('已 ack 的消息不能取消');
+    if (m.status === 'canceled') return m;
+    return this.transition(
+      id,
+      {
+        status: 'canceled',
+        canceled_at: isoNow(),
+        canceled_by: actorKey(by),
+        cancel_reason: reason,
+        expires_at: undefined,
+      },
+      { action: 'cancel', by: actorKey(by), reason },
+    );
+  }
+
   ackByRef(actor: Actor, refName: string, refValue: string): number {
     let n = 0;
     for (const m of this.list()) {
       if (
-        m.status !== 'acked' &&
+        ['queued', 'unread', 'read'].includes(m.status) &&
         sameActor(m.to, actor) &&
         String(m.refs[refName] || '') === refValue
       ) {
@@ -399,10 +442,17 @@ export class MessageStore {
 
   forActor(
     a: Actor,
-    opts: { unreadOnly?: boolean; kind?: MessageKind; limit?: number; includeAcked?: boolean } = {},
+    opts: {
+      unreadOnly?: boolean;
+      kind?: MessageKind;
+      limit?: number;
+      includeAcked?: boolean;
+      includeCanceled?: boolean;
+    } = {},
   ): Message[] {
     let list = this.list().filter((m) => sameActor(m.to, a));
     if (!opts.includeAcked) list = list.filter((m) => m.status !== 'acked');
+    if (!opts.includeCanceled) list = list.filter((m) => m.status !== 'canceled');
     if (opts.unreadOnly) list = list.filter((m) => m.status === 'queued' || m.status === 'unread');
     if (opts.kind) list = list.filter((m) => m.kind === opts.kind);
     list.sort((x, y) => y.created_at.localeCompare(x.created_at));
@@ -434,7 +484,7 @@ export class MessageStore {
     const expired: Message[] = [];
     for (const m of this.list()) {
       if (!m.expires_at) continue;
-      if (['acked', 'expired', 'failed'].includes(m.status)) continue;
+      if (['acked', 'canceled', 'expired', 'failed'].includes(m.status)) continue;
       if (new Date(m.expires_at).getTime() > now) continue;
       const updated = this.transition(
         m.id,

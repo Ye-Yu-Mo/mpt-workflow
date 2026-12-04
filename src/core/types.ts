@@ -5,9 +5,9 @@
  * docs/agent-questions.md). Everything here is a derived, in-memory view.
  */
 
-export type Role = 'main' | 'plan' | 'todo' | 'user';
+export type Role = 'main' | 'plan' | 'todo' | 'ops' | 'user';
 
-export const ROLES: readonly Role[] = ['main', 'plan', 'todo', 'user'];
+export const ROLES: readonly Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
 
 export function isRole(value: unknown): value is Role {
   return typeof value === 'string' && (ROLES as readonly string[]).includes(value);
@@ -63,6 +63,10 @@ export interface ProgramConfig {
    * `commit_whitelist` or `program.yaml`; absent means the built-in defaults.
    */
   root_commit_allow?: string[];
+  /** Global repo-relative globs main may write as Markdown (whitelist). */
+  main_markdown_allow?: string[];
+  /** Optional governance gates. */
+  governance?: { require_intake?: boolean };
 }
 
 export interface OptionItem {

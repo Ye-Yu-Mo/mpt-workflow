@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
+import { opsMutationMessage, opsMutationReason } from './command-guard.js';
 import {
   configPath,
   evidenceDir,
@@ -57,7 +58,33 @@ import {
   workingTreeOid,
 } from './git.js';
 import { matchGlob } from './glob.js';
+import {
+  activeIncident,
+  createIncident,
+  type Incident,
+  incidentState,
+  listIncidents,
+  readIncident,
+  resolveIncident,
+  validateIncidentDoc,
+  writeIncident,
+} from './incidents.js';
 import { appendToSection } from './markdown.js';
+import {
+  createMarkdownRequest,
+  grantWindowMs,
+  listMarkdownRequests,
+  type MarkdownRequest,
+  type MarkdownWhitelistAction,
+  markdownAllowedBy,
+  markdownGrantFor,
+  markdownRequestState,
+  resolveMarkdownRequest,
+  touchMarkdownGrant,
+  validateMarkdownGlobs,
+  validateMarkdownWritePaths,
+  writeMarkdownRequest,
+} from './markdown-allow.js';
 import { type Actor, actorFromRole, actorKey, MessageStore } from './messages.js';
 import {
   appendOpsEvidence,
@@ -288,6 +315,11 @@ export class Workflow {
     const c = this.cfg.repos.find((r) => r.id === id);
     if (!c) throw new Error(`未知仓库 ${id}`);
     return c;
+  }
+
+  /** Is this a dedicated ops repo? `role: ops` in config, or the conventional id. */
+  repoIsOps(repoId: string): boolean {
+    return repoId === 'ops' || this.cfg.repos.some((r) => r.id === repoId && r.role === 'ops');
   }
 
   /** Map an absolute path to the repo that owns it. */
@@ -540,11 +572,356 @@ export class Workflow {
 
   /** main/user only; the tool layer enforces the role before calling this. */
   setRootCommitAllow(paths: string[], role: Role = 'main'): string[] {
-    const next = validateRootCommitAllow(paths);
-    this.cfg.root_commit_allow = next;
-    this.save();
-    logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
-    return next;
+    return withLock(this.root, 'program', () => {
+      const fresh = loadConfig(this.root);
+      if (fresh) this.cfg = fresh;
+      const next = validateRootCommitAllow(paths);
+      this.cfg.root_commit_allow = next;
+      this.save();
+      logEvent(this.root, { role, tool: 'commit_whitelist', ok: true });
+      return next;
+    });
+  }
+
+  /** Optional intake gate: new PLAN/TODO needs an answered user question. */
+  requireIntake(): boolean {
+    return this.cfg.governance?.require_intake === true;
+  }
+
+  /** Global repo-relative Markdown globs main may write without a grant. */
+  mainMarkdownAllow(): string[] {
+    return this.cfg.main_markdown_allow ?? [];
+  }
+
+  setMainMarkdownAllow(paths: string[], role: Role = 'main'): string[] {
+    return withLock(this.root, 'program', () => {
+      const fresh = loadConfig(this.root);
+      if (fresh) this.cfg = fresh;
+      const next = validateMarkdownGlobs(paths);
+      this.cfg.main_markdown_allow = next;
+      this.save();
+      logEvent(this.root, { role, tool: 'markdown_whitelist', ok: true });
+      return next;
+    });
+  }
+
+  private changeMainMarkdownAllow(
+    action: MarkdownWhitelistAction,
+    paths: string[],
+    role: Role,
+  ): string[] {
+    return withLock(this.root, 'program', () => {
+      const fresh = loadConfig(this.root);
+      if (fresh) this.cfg = fresh;
+      const current = this.mainMarkdownAllow();
+      const next =
+        action === 'add'
+          ? [...new Set([...current, ...paths])]
+          : action === 'remove'
+            ? current.filter((g) => !paths.includes(g))
+            : paths;
+      const checked = validateMarkdownGlobs(next);
+      this.cfg.main_markdown_allow = checked;
+      this.save();
+      logEvent(this.root, { role, tool: 'markdown_whitelist', ok: true });
+      return checked;
+    });
+  }
+
+  markdownRequests(): MarkdownRequest[] {
+    return listMarkdownRequests(this.root);
+  }
+
+  requestMarkdown(input: {
+    kind: 'write' | 'whitelist';
+    repoId?: string;
+    paths: string[];
+    whitelistAction?: MarkdownWhitelistAction;
+    reason: string;
+    role: Role;
+  }): MarkdownRequest {
+    if (input.role !== 'main' && input.role !== 'user') {
+      throw new Error(`只有 main/user 能申请 Markdown 权限；当前角色 ${input.role}`);
+    }
+    const reason = input.reason.trim();
+    if (!reason) throw new Error('Markdown 审批需要 reason');
+    if (input.kind === 'write') {
+      if (!input.repoId) throw new Error('write 审批需要 repo');
+      this.repoRef(input.repoId);
+      const paths = validateMarkdownWritePaths(input.paths);
+      const rec = createMarkdownRequest(this.root, {
+        kind: 'write',
+        repo: input.repoId,
+        paths,
+        reason,
+        requested_by: input.role,
+      });
+      this.notifyEvent({
+        from: input.role,
+        repo: input.repoId,
+        to: [{ role: 'user' }],
+        kind: 'approval_request',
+        subject: `Markdown 写审批：${input.repoId}/${paths.join(', ')}`,
+        body: reason,
+        refs: { repo: input.repoId, markdown_request_id: rec.id },
+        key: `markdown:write:${rec.id}`,
+      });
+      logEvent(this.root, {
+        role: input.role,
+        tool: 'markdown_write_request',
+        repo: input.repoId,
+        ok: true,
+      });
+      return rec;
+    }
+    const paths = validateMarkdownGlobs(input.paths);
+    const action = input.whitelistAction ?? 'add';
+    const rec = createMarkdownRequest(this.root, {
+      kind: 'whitelist',
+      paths,
+      whitelist_action: action,
+      reason,
+      requested_by: input.role,
+    });
+    this.notifyEvent({
+      from: input.role,
+      to: [{ role: 'user' }],
+      kind: 'approval_request',
+      subject: `Markdown 白名单审批：${action} ${paths.join(', ')}`,
+      body: reason,
+      refs: { markdown_request_id: rec.id },
+      key: `markdown:whitelist:${rec.id}`,
+    });
+    logEvent(this.root, { role: input.role, tool: 'markdown_whitelist_request', ok: true });
+    return rec;
+  }
+
+  approveMarkdown(id: string, by = 'user'): MarkdownRequest {
+    const initial = resolveMarkdownRequest(this.root, id);
+    if (!initial) throw new Error(`Markdown 审批 ${id} 不存在`);
+    const lock = acquireLock(this.root, `md-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`Markdown 审批 ${initial.id} 正在由另一个进程更新`);
+    try {
+      const req = resolveMarkdownRequest(this.root, initial.id);
+      if (!req) throw new Error(`Markdown 审批 ${initial.id} 不存在`);
+      const state = markdownRequestState(req);
+      if (state === 'canceled') throw new Error(`Markdown 审批 ${req.id} 已取消`);
+      if (state === 'expired') throw new Error(`Markdown 审批 ${req.id} 已过期；请重新申请`);
+      if (state === 'approved') return req;
+      req.approved_at = isoNow();
+      req.approved_by = by;
+      if (req.kind === 'write') {
+        req.grant_expires_at = new Date(Date.now() + grantWindowMs()).toISOString();
+      } else {
+        this.changeMainMarkdownAllow(req.whitelist_action ?? 'add', req.paths, 'user');
+      }
+      writeMarkdownRequest(this.root, req);
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'markdown_request_id', req.id);
+      } catch {
+        /* best-effort */
+      }
+      logEvent(this.root, {
+        role: 'user',
+        tool: 'markdown_approve',
+        ok: true,
+        detail: { request: req.id },
+      });
+      return req;
+    } finally {
+      lock.release();
+    }
+  }
+
+  cancelMarkdown(id: string, by = 'user', reason?: string): MarkdownRequest {
+    const initial = resolveMarkdownRequest(this.root, id);
+    if (!initial) throw new Error(`Markdown 审批 ${id} 不存在`);
+    const lock = acquireLock(this.root, `md-${initial.id}`, 60_000);
+    if (!lock) throw new Error(`Markdown 审批 ${initial.id} 正在由另一个进程更新`);
+    try {
+      const req = resolveMarkdownRequest(this.root, initial.id);
+      if (!req) throw new Error(`Markdown 审批 ${initial.id} 不存在`);
+      if (req.kind === 'whitelist' && req.approved_at && !req.canceled_at) {
+        throw new Error('白名单已生效；如需撤销，请申请 remove/set 变更');
+      }
+      if (!req.canceled_at) {
+        req.canceled_at = isoNow();
+        req.cancel_reason = reason;
+        writeMarkdownRequest(this.root, req);
+      }
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'markdown_request_id', req.id);
+      } catch {
+        /* best-effort */
+      }
+      logEvent(this.root, {
+        role: by as Role,
+        tool: 'markdown_cancel',
+        ok: true,
+        detail: { request: req.id, reason },
+      });
+      return req;
+    } finally {
+      lock.release();
+    }
+  }
+
+  /* ----------------------------- incidents ---------------------------- */
+
+  incidents(): Incident[] {
+    return listIncidents(this.root);
+  }
+
+  private cancelIncidentOps(incidentId: string, reason: string): void {
+    const at = isoNow();
+    for (const a of listOpsApprovals(this.root)) {
+      if (a.incident_id !== incidentId || a.used_at || a.canceled_at || a.started_at) continue;
+      a.canceled_at = at;
+      a.cancel_reason = reason;
+      writeOpsApproval(this.root, a);
+    }
+  }
+
+  openIncident(input: {
+    kind: 'dev' | 'ops';
+    summary: string;
+    severity?: string;
+    role: Role;
+    ttlMinutes?: number;
+  }): Incident {
+    return withLock(this.root, 'incident', () => this.openIncidentLocked(input));
+  }
+
+  private openIncidentLocked(input: {
+    kind: 'dev' | 'ops';
+    summary: string;
+    severity?: string;
+    role: Role;
+    ttlMinutes?: number;
+  }): Incident {
+    if (input.role !== 'main' && input.role !== 'user') {
+      throw new Error(`只有 main/user 能开启事故；当前角色 ${input.role}`);
+    }
+    const summary = input.summary.trim();
+    if (!summary) throw new Error('事故 summary 不能为空');
+    const inc = createIncident(this.root, {
+      kind: input.kind,
+      summary: summary.split('\n')[0],
+      severity: input.severity,
+      opened_by: input.role,
+      ttlMs: input.ttlMinutes ? Math.min(Math.max(input.ttlMinutes, 1), 480) * 60_000 : undefined,
+    });
+    this.notifyEvent({
+      from: input.role,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故开启 ${inc.id}（${inc.kind}）：${inc.summary}`,
+      body: [
+        `main 在事故窗口内可直接执行运维操作；窗口至 ${inc.expires_at}。`,
+        `事故文档：${inc.doc_path}`,
+        `用户可执行: mpt-workflow incident-abort ${inc.id} --reason ...`,
+      ].join('\n'),
+      refs: { incident_id: inc.id },
+      key: `incident:open:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: input.role,
+      tool: 'incident_open',
+      ok: true,
+      detail: { incident: inc.id, kind: inc.kind },
+    });
+    return inc;
+  }
+
+  closeIncident(id: string, by: Role = 'main', summary?: string): Incident {
+    return withLock(this.root, 'incident', () => this.closeIncidentLocked(id, by, summary));
+  }
+
+  private closeIncidentLocked(id: string, by: Role, summary?: string): Incident {
+    const inc = resolveIncident(this.root, id);
+    if (!inc) throw new Error(`事故 ${id} 不存在`);
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能关闭事故');
+    const state = incidentState(inc);
+    if (state === 'closed') return inc;
+    if (state === 'aborted') throw new Error(`事故 ${inc.id} 已中止`);
+    const expectedDoc = `docs/incidents/${inc.id}.md`;
+    if (inc.doc_path !== expectedDoc) {
+      throw new Error(`事故文档路径非法: ${inc.doc_path}（应为 ${expectedDoc}）`);
+    }
+    const docAbs = path.join(this.root, inc.doc_path);
+    if (!within(this.root, docAbs)) throw new Error(`事故文档路径逃出工作区: ${inc.doc_path}`);
+    if (!exists(docAbs)) throw new Error(`缺少事故文档: ${inc.doc_path}`);
+    const errors = validateIncidentDoc(readText(docAbs));
+    if (errors.length) {
+      throw new Error(
+        `事故文档未完成（${inc.doc_path}）:\n` + errors.map((e) => `- ${e}`).join('\n'),
+      );
+    }
+    inc.closed_at = isoNow();
+    inc.close_summary = summary?.trim() || undefined;
+    writeIncident(this.root, inc);
+    this.cancelIncidentOps(inc.id, 'incident closed');
+    this.notifyEvent({
+      from: by,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故关闭 ${inc.id}`,
+      body: `文档：${inc.doc_path}${summary ? `\n${summary}` : ''}`,
+      refs: { incident_id: inc.id },
+      key: `incident:close:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: by,
+      tool: 'incident_close',
+      ok: true,
+      detail: { incident: inc.id, doc: inc.doc_path },
+    });
+    return inc;
+  }
+
+  abortIncident(id: string, by: Role = 'user', reason?: string): Incident {
+    return withLock(this.root, 'incident', () => this.abortIncidentLocked(id, by, reason));
+  }
+
+  private abortIncidentLocked(id: string, by: Role, reason?: string): Incident {
+    const inc = resolveIncident(this.root, id);
+    if (!inc) throw new Error(`事故 ${id} 不存在`);
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能中止事故');
+    if (!inc.aborted_at && !inc.closed_at) {
+      inc.aborted_at = isoNow();
+      inc.abort_reason = reason;
+      writeIncident(this.root, inc);
+      this.cancelIncidentOps(inc.id, 'incident aborted');
+    }
+    this.notifyEvent({
+      from: by,
+      to: [{ role: 'user' }],
+      kind: 'event',
+      subject: `事故已中止 ${inc.id}`,
+      body: reason || 'incident aborted',
+      refs: { incident_id: inc.id },
+      key: `incident:abort:${inc.id}`,
+    });
+    logEvent(this.root, {
+      role: by,
+      tool: 'incident_abort',
+      ok: true,
+      detail: { incident: inc.id, reason },
+    });
+    return inc;
+  }
+
+  /** Does main have a whitelist match or a live write grant for this path? */
+  markdownWriteAllowed(repoId: string, rel: string): { allowed: boolean; reason: string } {
+    if (markdownAllowedBy(this.mainMarkdownAllow(), rel)) {
+      return { allowed: true, reason: 'whitelist' };
+    }
+    const grant = markdownGrantFor(this.root, repoId, rel);
+    if (grant) {
+      touchMarkdownGrant(this.root, grant);
+      return { allowed: true, reason: `grant ${grant.id}` };
+    }
+    return { allowed: false, reason: 'not whitelisted' };
   }
 
   /** Allowlisted umbrella files with uncommitted changes (empty without a git root). */
@@ -651,20 +1028,22 @@ export class Workflow {
       return out;
     }
 
+    const worker: Role = this.repoIsOps(activeId) ? 'ops' : 'todo';
+    const planner: Role = this.repoIsOps(activeId) ? 'ops' : 'plan';
     const base = { repo: activeId, milestone: m.id, blocking: false };
     switch (m.status) {
       case 'planned':
         out.push({
           ...base,
-          actor: 'plan',
+          actor: planner,
           action: `写 TODO-${m.id}.md`,
-          detail: `${activeId} / ${m.id}「${m.title}」还没有 TODO；PLAN agent 按 PLAN 生成`,
+          detail: `${activeId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
         });
         break;
       case 'todo_ready':
         out.push({
           ...base,
-          actor: 'todo',
+          actor: worker,
           action: `claim 并实现 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」TODO 已就绪`,
         });
@@ -672,7 +1051,7 @@ export class Workflow {
       case 'implementing':
         out.push({
           ...base,
-          actor: 'todo',
+          actor: worker,
           action: `实现并用 evidence_run 记录证据`,
           detail: `${activeId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
         });
@@ -680,7 +1059,7 @@ export class Workflow {
       case 'review':
         out.push({
           ...base,
-          actor: 'plan',
+          actor: this.repoIsOps(activeId) ? 'main' : 'plan',
           action: `验收 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
         });
@@ -688,7 +1067,7 @@ export class Workflow {
       case 'rejected':
         out.push({
           ...base,
-          actor: 'todo',
+          actor: worker,
           action: `按打回意见返工 ${m.id}`,
           detail: `${activeId} / ${m.id}「${m.title}」已被打回`,
         });
@@ -828,7 +1207,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: 'plan', repo: repoId }],
+      to: [role === 'ops' ? { role: 'main' } : { role: 'plan', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 开始实现`,
       refs: { repo: repoId, milestone },
@@ -866,7 +1245,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: 'plan', repo: repoId }],
+      to: [role === 'ops' ? { role: 'main' } : { role: 'plan', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 实现完成，待验收`,
       body: `证据 ${evidence.length} 条；最后一条 ${evidence[evidence.length - 1]?.command || '-'}`,
@@ -1015,7 +1394,7 @@ export class Workflow {
     this.notifyEvent({
       from: role,
       repo: repoId,
-      to: [{ role: 'todo', repo: repoId }],
+      to: [{ role: this.repoIsOps(repoId) ? 'ops' : 'todo', repo: repoId }],
       kind: 'event',
       subject: `${repoId}/${milestone} 被打回`,
       body: reason,
@@ -1052,6 +1431,10 @@ export class Workflow {
     evidenceFile: string;
   }> {
     const { repoId, milestone, command, role } = input;
+    if (role !== 'user') {
+      const mutation = opsMutationReason(command);
+      if (mutation) throw new Error(opsMutationMessage(mutation.reason));
+    }
     const ref = this.repoRef(repoId);
     this.assertActiveRepo(repoId);
     this.requireTodo(repoId, milestone); // validate early
@@ -1134,7 +1517,7 @@ export class Workflow {
     role: Role = 'todo',
     opts: { enforceAcl?: boolean; files?: string[] } = {},
   ) {
-    const enforceAcl = opts.enforceAcl ?? role === 'todo';
+    const enforceAcl = opts.enforceAcl ?? (role === 'todo' || role === 'ops');
     const ref = this.repoRef(repoId);
     const changed = opts.files ?? allChangedFiles(ref.abs);
     const st = this.repoState(repoId);
@@ -1150,7 +1533,15 @@ export class Workflow {
       for (const f of changed) {
         if (isWorkflowManaged(f)) continue; // workflow tools maintain these by design
         const abs = path.join(ref.abs, f);
-        const acl = checkAcl(role, abs, this.root, repoId, ref.abs, repos);
+        const acl = checkAcl(
+          role,
+          abs,
+          this.root,
+          repoId,
+          ref.abs,
+          repos,
+          this.mainMarkdownAllow(),
+        );
         if (!acl.allowed) violations.push({ file: f, reason: acl.reason });
       }
     }
@@ -1176,7 +1567,8 @@ export class Workflow {
       outOfScope,
       violations,
       warnings,
-      pass: violations.length === 0 && !(role === 'todo' && outOfScope.length > 0),
+      pass:
+        violations.length === 0 && !((role === 'todo' || role === 'ops') && outOfScope.length > 0),
     };
   }
 
@@ -1272,7 +1664,9 @@ export class Workflow {
     opts: { staged?: boolean; env?: NodeJS.ProcessEnv; tree?: string } = {},
   ): void {
     const gi = gitInfo(this.root);
-    if (!gi.available) throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+    if (!gi.available && gi.error !== 'no commits yet') {
+      throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+    }
     if (files.length === 0) throw new Error('伞仓没有可提交的改动');
     const allow = this.rootCommitAllow();
     const bad = files.filter((f) => !isRootCommitAllowed(f, allow));
@@ -1327,7 +1721,9 @@ export class Workflow {
         throw new Error(`只有 main/user 能提交伞仓；当前角色 ${input.role}`);
       }
       const gi = gitInfo(this.root);
-      if (!gi.available) throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+      if (!gi.available && gi.error !== 'no commits yet') {
+        throw new Error(`伞仓不是 git 仓库: ${this.root}`);
+      }
       const changed = allChangedFiles(this.root);
       if (changed.length === 0) throw new Error('伞仓没有可提交的改动');
       const selected = this.normalizeSelected(input.files);
@@ -1406,11 +1802,12 @@ export class Workflow {
       if (!stage.ok) throw new Error(`git add 失败: ${stage.err}`);
       const files = stagedFiles(ref.abs, env);
       if (files.length === 0) throw new Error('所选路径没有可提交的改动');
-      const scope = this.scopeCheck(input.repoId, milestone?.id, input.role, {
+      const scopeRole = this.repoIsOps(input.repoId) ? 'ops' : input.role;
+      const scope = this.scopeCheck(input.repoId, milestone?.id, scopeRole, {
         enforceAcl: false,
         files,
       });
-      assertCommitScope(scope, input.role);
+      assertCommitScope(scope, scopeRole);
       const stagedTree = stagedTreeOid(ref.abs, env);
       if (!stagedTree) throw new Error('无法写入暂存快照（是否有未解决的冲突？）');
       const stat = diffStatStaged(ref.abs, env);
@@ -1574,7 +1971,7 @@ export class Workflow {
       } else {
         // Scope follows the role that requested the approval, not whoever
         // happens to execute the commit.
-        const judgeRole = a.requested_by ?? input.role;
+        const judgeRole = this.repoIsOps(a.repo) ? 'ops' : (a.requested_by ?? input.role);
         const scope = this.scopeCheck(
           input.repoId,
           a.milestone ?? this.milestoneForCommit(input.repoId)?.id,
@@ -1598,7 +1995,7 @@ export class Workflow {
         files = allChangedFiles(this.root);
         this.assertRootCommitFiles(files);
       } else {
-        const judgeRole = a.requested_by ?? input.role;
+        const judgeRole = this.repoIsOps(a.repo) ? 'ops' : (a.requested_by ?? input.role);
         const scope = this.scopeCheck(
           input.repoId,
           a.milestone ?? this.milestoneForCommit(input.repoId)?.id,
@@ -1683,7 +2080,7 @@ export class Workflow {
     rollback?: string;
     timeoutMs?: number;
   }): OpsApproval {
-    if (input.role !== 'todo' && input.role !== 'main') {
+    if (input.role !== 'todo' && input.role !== 'ops' && input.role !== 'main') {
       throw new Error(`只有 ops agent(todo)/main 能请求运维操作；当前角色 ${input.role}`);
     }
     this.repoRef(input.repoId);
@@ -1694,6 +2091,7 @@ export class Workflow {
     if (!command) throw new Error('ops command 不能为空');
     if (!reason) throw new Error('ops reason 不能为空；用户需要知道为什么现在执行');
     if (command.length > 8000) throw new Error('ops command 过长（上限 8000 字符）');
+    const incident = input.role === 'main' ? activeIncident(this.root) : null;
     const a = createOpsApproval(this.root, {
       repo: input.repoId,
       target,
@@ -1704,13 +2102,19 @@ export class Workflow {
       rollback: input.rollback?.trim() || undefined,
       timeout_ms: Math.min(Math.max(input.timeoutMs ?? 600_000, 1_000), 3_600_000),
       requested_by: input.role,
+      incident_id: incident?.id,
     });
+    if (incident) {
+      a.approved_at = isoNow();
+      a.approved_by = 'main:incident';
+      writeOpsApproval(this.root, a);
+    }
     logEvent(this.root, {
       role: input.role,
       tool: 'ops_request',
       repo: input.repoId,
       ok: true,
-      detail: { approval: a.id, target, artifact: a.artifact },
+      detail: { approval: a.id, target, artifact: a.artifact, incident: a.incident_id },
     });
     this.notifyEvent({
       from: input.role,
@@ -1719,6 +2123,7 @@ export class Workflow {
       kind: 'approval_request',
       subject: `ops: ${target} — ${command.split('\n')[0].slice(0, 100)}`,
       body: [
+        a.incident_id ? `事故: ${a.incident_id}（main 自动批准）` : '',
         a.summary ? `做什么: ${a.summary}` : '',
         command,
         a.artifact ? `artifact: ${a.artifact}` : '',
@@ -1727,7 +2132,12 @@ export class Workflow {
       ]
         .filter(Boolean)
         .join('\n'),
-      refs: { repo: input.repoId, ops_approval_id: a.id, target },
+      refs: {
+        repo: input.repoId,
+        ops_approval_id: a.id,
+        target,
+        ...(a.incident_id ? { incident_id: a.incident_id } : {}),
+      },
       key: `ops:request:${a.id}`,
     });
     return a;
@@ -1842,13 +2252,19 @@ export class Workflow {
     dirty: boolean;
     evidenceFile: string;
   }> {
-    if (!['todo', 'main', 'user'].includes(input.role)) {
+    if (!['todo', 'ops', 'main', 'user'].includes(input.role)) {
       throw new Error(`角色 ${input.role} 不能执行运维操作`);
     }
     const a = resolveOpsApproval(this.root, input.id);
     if (!a) throw new Error(`运维审批 ${input.id} 不存在`);
     if (!opsContentIntact(a)) {
       throw new Error(`运维审批 ${a.id} 的内容在请求后被修改；拒绝执行`);
+    }
+    if (a.incident_id) {
+      const inc = readIncident(this.root, a.incident_id);
+      if (!inc || incidentState(inc) !== 'open') {
+        throw new Error(`事故 ${a.incident_id} 已结束或不存在；该运维审批不能执行`);
+      }
     }
     if (input.repo && input.repo !== a.repo) {
       throw new Error(`运维审批属于 ${a.repo}，不是 ${input.repo}`);
@@ -1897,6 +2313,7 @@ export class Workflow {
         command: a.command,
         artifact: a.artifact,
         rollback: a.rollback,
+        incident_id: a.incident_id,
         exit: result.code,
         head: gi.shortHead,
         tree,
@@ -1924,6 +2341,7 @@ export class Workflow {
       detail: {
         approval: a.id,
         target: a.target,
+        incident: a.incident_id,
         exit: result.code,
         ms: Date.now() - started,
       },
@@ -2113,6 +2531,21 @@ export class Workflow {
       }
     }
 
+    for (const inc of listIncidents(this.root)) {
+      const state = incidentState(inc);
+      if (state === 'open' || state === 'expired') {
+        push({
+          level: 'WARN',
+          code: 'incident',
+          message:
+            state === 'open'
+              ? `事故 ${inc.id} 进行中：${inc.summary}`
+              : `事故 ${inc.id} 窗口已过期但尚未关闭`,
+          hint: `补全 ${inc.doc_path} 后运行 mpt-workflow incident-close ${inc.id}`,
+        });
+      }
+    }
+
     for (const a of this.approvals().filter(
       (x) => !x.used_at && !x.canceled_at && !x.superseded_at,
     )) {
@@ -2165,7 +2598,7 @@ export class Workflow {
 
 /** Keep `next` focused for repo-bound roles; blocking items always surface. */
 export function nextForRole(next: NextAction[], role: Role, repo?: string | null): NextAction[] {
-  if (role !== 'plan' && role !== 'todo') return next;
+  if (role !== 'plan' && role !== 'todo' && role !== 'ops') return next;
   return next.filter((n) => {
     if (n.blocking) return true;
     if (n.repo) return n.repo === repo;
@@ -2274,7 +2707,7 @@ function assertCommitScope(
 ): void {
   // The TODO file list describes implementation scope. A plan/main commit that
   // adds planning docs is not scope creep, so only enforce it for the implementer.
-  const outOfScope = role === 'todo' ? scope.outOfScope : [];
+  const outOfScope = role === 'todo' || role === 'ops' ? scope.outOfScope : [];
   if (!scope.violations.length && !outOfScope.length) return;
   const lines = [
     ...scope.violations.map((v) => `${v.file}: ${v.reason}`),
