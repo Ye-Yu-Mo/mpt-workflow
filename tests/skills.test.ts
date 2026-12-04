@@ -18,5 +18,14 @@ test('Claude Code plugin exposes the three role skills', () => {
     assert.match(text, /^---\nname: /);
     assert.match(text, /description: /);
     assert.match(text, /MCP|ops_request|PLAN|TODO/);
+    assert.ok(text.split('\n').length >= 80, `${name} skill should be substantive`);
+    assert.ok(text.split('\n').length <= 500, `${name} skill should stay under 500 lines`);
+    for (const link of [...text.matchAll(/\((references\/[^)]+)\)/g)].map((m) => m[1])) {
+      assert.ok(fs.existsSync(path.resolve(`skills/${name}/${link}`)), `${name}: missing ${link}`);
+    }
   }
+  const evals = JSON.parse(fs.readFileSync(path.resolve('evals/evals.json'), 'utf8')) as {
+    evals: { id: string }[];
+  };
+  assert.ok(evals.evals.length >= 3, 'plugin ships at least three eval cases');
 });

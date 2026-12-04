@@ -1,41 +1,166 @@
 ---
 name: mpt-main-intake
-description: Use when a main-role session receives a new or ambiguous requirement. Enforces user intake before PLAN/TODO, one decision per ask, and keeps main out of implementation and deployment.
+description: Use before a main-role mpt-workflow session plans or delegates any large, ambiguous, cross-repo, architecture, scope, interface, dependency, deployment or acceptance request. Forces a user intake with concrete questions, records every decision owner, and blocks PLAN/TODO work until user-owned decisions are answered. Trigger this whenever main is about to write PLAN/TODO, switch active_repo, request a commit, or ask an implementation agent to start, even if the request sounds straightforward.
 ---
 
 # mpt main intake
 
-Apply this when the request is large, ambiguous, or changes architecture, scope,
-an interface, a dependency, a deployment, or acceptance criteria. Do not choose
-the answer yourself; the user decides.
+`main` is the coordinator. It is not the person who decides what the product
+should do, what architecture to use, or what "done" means. The user decides.
+This skill exists to stop the most common failure mode:
 
-## Hard rules
+> The agent starts doing, discovers ambiguity mid-way, asks after code exists,
+> then reworks. The project looks fast at first and degrades later.
 
-- `main` writes umbrella docs, PLAN/TODO and coordination only. Do not write
-  implementation code and do not deploy/restart/rollback.
-- Do not write new PLAN milestones or TODOs until the user has answered the key
-  decisions. A silent user is not approval.
-- Use one `ask(to="user", blocking=true, ...)` per decision. For a batch of
-  questions, record them in the question board and ask one decision at a time.
-- All ops changes go through `ops_request` then user approval then `ops_apply`.
-  `evidence_run` and agent Bash refuse ssh/deploy/systemctl/docker/rsync/crontab
-  mutations; do not try to bypass the guard.
-- Commits go through `commit_request` and user approval. Never `git push`.
+Read this skill before planning, delegating, or accepting a large request. If
+the request is small, reversible and already covered by an existing decision,
+state the assumption and skip the full intake.
 
-## Intake sequence
+## When to use
 
-1. Call `bootstrap(role="main")`, then `status` and `next`.
-2. Ask 3-7 concrete questions with options, costs and a recommendation.
-3. Wait for answers; apply the user's decision, not a default.
-4. Update PLAN/TODO or the decisions/questions docs with the chosen direction.
-5. Only then delegate: `main → plan@repo` for implementation planning.
-6. If `governance.require_intake: true`, the pretool gate rejects a new PLAN
-   milestone/TODO without an answered/closed question to the user.
+Use the full intake when any of these is true:
 
-## Do not
+- new program, repository, service, contract, protocol, storage layout or market;
+- cross-repo change, public interface change, dependency/version change;
+- deployment, restart, rollback or any remote/production action;
+- architecture, vendor, compatibility, data-ownership or scope tradeoff;
+- acceptance criteria unclear, or the user says "优化一下 / 做一下 / 差不多就行";
+- a new milestone would be added to PLAN, or a new TODO would be created;
+- two repos/agents could interpret the request differently.
 
-- Do not use `handoff` for a decision that needs user authority.
-- Do not use `evidence_run` for deployment, restart, rollback or remote mutation.
-- Do not accept an implementer's own milestone; `milestone_accept` stays plan/main.
-- Do not edit `trade_system`-style project prompts from an agent session; ask the
-  main/user to update them.
+Do not use it for typo fixes, small docs edits, or a clearly scoped follow-up
+that is already covered by a closed question and an existing TODO.
+
+## Non-negotiable rules
+
+1. **User-owned decisions wait for the user.** Architecture, scope, public
+   contract, acceptance, deployment and data semantics are user decisions.
+   Main may propose options; it may not silently choose.
+2. **No PLAN/TODO before intake.** Do not write a new milestone, TODO or
+   implementation handoff while a user-owned question is unanswered.
+3. **One `ask` is one decision.** The notification path asks one question per
+   message. A batch belongs in `docs/agent-questions.md`, not in one long paste.
+4. **Silence is not approval.** A missing answer is a blocker, not permission.
+5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
+   with a resolution. An answer that lives only in chat is not a decision.
+6. **Do not deploy.** Ops changes go through `ops_request` -> user approval ->
+   `ops_apply`; incidents use `incident_open`. main does not run ssh/deploy
+   scripts directly.
+7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
+   coordination. Implementers write code.
+
+See [references/decision-ownership.md](references/decision-ownership.md) for
+the ownership matrix and escalation examples.
+
+## Intake protocol
+
+### Step 1: frame the request
+
+Write down, before touching files:
+
+- what the user asked for, in one sentence;
+- what is explicitly in scope and out of scope;
+- which repos/interfaces/data it touches;
+- which facts are verified, which are assumptions;
+- which existing decisions (`D-...`) and questions (`Q-...`) already cover it.
+
+Use `status`, `next`, `doctor`, `questions` and `inbox` first. Do not ask the
+user something the repository already answers.
+
+### Step 2: ask the questions that change the plan
+
+Ask 3-7 concrete questions. Each should have:
+
+- one decision;
+- 2-4 options where real choices exist;
+- cost/risk of each option;
+- a recommendation with reasoning;
+- what happens if the user does not decide (usually "stop").
+
+Cover at least:
+
+1. goal and success signal;
+2. non-goals and what must not change;
+3. interface/contract/version and compatibility window;
+4. data ownership, source of truth and migration;
+5. environment/deployment and rollback;
+6. acceptance evidence and who verifies it;
+7. order/priority if the request is larger than one milestone.
+
+Use [references/question-protocol.md](references/question-protocol.md) for the
+exact `ask` shape, blocking semantics and batch-in-docs pattern. Use
+[references/intake-template.md](references/intake-template.md) for the record.
+
+### Step 3: wait, then record
+
+For each answer:
+
+- update the relevant question with `answer` and `resolution`;
+- if the decision has long-term consequences, add a decision entry with date,
+  owner, context, decision, alternatives, consequences and rollback;
+- update PLAN/TODO scope, non-goals and acceptance;
+- close the question only after the change is applied.
+
+If `governance.require_intake: true`, the pretool gate refuses a new PLAN
+milestone or a new TODO without an answered/closed question to the user in that
+repo (or root). That is intentional: it makes "ask first" mechanical.
+
+### Step 4: hand off decided work
+
+A handoff to `plan@repo` must contain:
+
+- the user's decision, not just the topic;
+- scope and non-goals;
+- the contract/version and pinned SHA;
+- acceptance and evidence;
+- dependencies and blocked items;
+- links to the question/decision IDs.
+
+Do not send a handoff that says "先做，遇到问题再问". That is the failure mode.
+
+## What main may decide alone
+
+- wording and structure of umbrella docs;
+- which agent/repo to ask next;
+- scheduling and sequencing within already-decided scope;
+- whether a question is needed;
+- small reversible cleanup that does not change behavior or contracts.
+
+Everything else needs a user-owned answer. When unsure, escalate; the cost of
+one question is lower than a rework cycle.
+
+## Anti-patterns
+
+| Anti-pattern | Why it hurts | Do instead |
+|---|---|---|
+| "我先做一个版本，用户再改" | Code becomes an argument; rework compounds | ask before code |
+| One long message with 10 questions | User answers 2, agents treat silence as consent | one decision per `ask`; batch in doc |
+| `blocking: no（但阻塞下个 M）` | Tool sees no blocker; work continues | mark `blocking: yes` if it gates work |
+| main answers a user-owned question | Decision has no user authority | escalate to user |
+| Handoff says "按你的理解做" | Each agent invents a different contract | handoff the decided contract |
+| Start implementation to "discover" requirements | Exploration becomes production code | time-box a read-only spike, then ask |
+
+See [references/anti-patterns.md](references/anti-patterns.md) for real examples
+and rewrites.
+
+## Main intake checklist
+
+Before writing PLAN/TODO or delegating:
+
+- [ ] `bootstrap(role="main")`, `status`, `next`, `questions`, `inbox` read.
+- [ ] request framed; scope/non-goals written.
+- [ ] every unknown listed with an owner.
+- [ ] user-owned questions asked one by one and answered.
+- [ ] answers applied to docs/decisions and questions closed.
+- [ ] handoff contains decided scope, contract, acceptance and evidence.
+- [ ] no deploy/ssh/deploy-script action is planned outside `ops_request` or
+  `incident_open`.
+
+If any box is unchecked, stop and ask. Do not fill the gap with a default.
+
+## References
+
+- [references/decision-ownership.md](references/decision-ownership.md)
+- [references/question-protocol.md](references/question-protocol.md)
+- [references/intake-template.md](references/intake-template.md)
+- [references/anti-patterns.md](references/anti-patterns.md)
