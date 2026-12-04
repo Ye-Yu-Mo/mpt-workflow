@@ -75,6 +75,14 @@ larger feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.11 — agent playbooks and guards
+
+- [x] Claude Code plugin with three role playbooks and reference guides.
+- [x] Runnable plugin eval cases for all three skills.
+- [x] Remote-mutation guard for `evidence_run` and agent Bash.
+- [x] Optional `governance.require_intake` gate.
+- [x] Release `1.11.0`.
+
 ## 1.10 — intake, incidents and QA hardening
 
 - [x] `main` intake rule with blocking user questions before large plans.
