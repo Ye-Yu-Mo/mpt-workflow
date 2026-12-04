@@ -28,4 +28,8 @@ test('Claude Code plugin exposes the three role skills', () => {
     evals: { id: string }[];
   };
   assert.ok(evals.evals.length >= 3, 'plugin ships at least three eval cases');
+  for (const name of ['main-intake', 'milestone-loop', 'ops-incident']) {
+    assert.ok(fs.existsSync(path.resolve(`evals/${name}/prompt.md`)), `${name} prompt`);
+    assert.ok(fs.existsSync(path.resolve(`evals/${name}/graders/criteria.md`)), `${name} grader`);
+  }
 });
