@@ -771,6 +771,25 @@ test('scope globs match zero directories and single-character segments', () => {
   assert.equal(matchGlob('src/sub/lib.rs', 'src/**/*.rs'), true);
   assert.equal(matchGlob('src/a.rs', 'src/?.rs'), true);
   assert.equal(matchGlob('src/ab.rs', 'src/?.rs'), false);
+  assert.equal(matchGlob('src/a/b/c.rs', 'src/**/*.rs'), true);
+  assert.equal(matchGlob('docs', 'docs/**'), false);
+  assert.equal(matchGlob('docs/', 'docs/**'), true);
+  assert.equal(matchGlob('docs/a', 'docs/**'), true);
+  assert.equal(matchGlob('a/b/c', '**/c'), true);
+  assert.equal(matchGlob('c', '**/c'), true);
+  assert.equal(matchGlob('a/b/c', 'a/*/c'), true);
+  assert.equal(matchGlob('a/b/d/c', 'a/*/c'), false);
+});
+
+test('scope globs treat regex metacharacters as literals', () => {
+  assert.equal(matchGlob('a+b[1].md', 'a+b[1].md'), true);
+  assert.equal(matchGlob('axb', 'a+b'), false);
+  assert.equal(matchGlob('a.b', 'a.b'), true);
+  assert.equal(matchGlob('axb', 'a.b'), false);
+  assert.equal(matchGlob('a(b)c', 'a(b)c'), true);
+  assert.equal(matchGlob('abc', 'a(b)c'), false);
+  assert.equal(matchGlob('a\\b', 'a\\b'), true);
+  assert.equal(matchGlob('a'.repeat(2000), '**/**/**'), true);
 });
 
 test('re-claim after a reject notifies plan again', async () => {
