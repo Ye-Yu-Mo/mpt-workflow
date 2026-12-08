@@ -309,8 +309,9 @@ details.ms-detail[open] summary::before { content: "▾"; }
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   font-size: 11.5px; color: var(--muted); margin-bottom: 6px;
 }
-.relay-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+.relay-pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.15fr); gap: 10px; align-items: start; }
 .relay-side { min-width: 0; }
+.relay-approvals { display: flex; flex-direction: column; gap: 8px; }
 .relay-side-label {
   font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase;
   color: var(--muted); margin-bottom: 4px;
@@ -319,6 +320,10 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .relay-empty {
   padding: 10px 12px; border: 1px dashed var(--ring); border-radius: 10px;
   color: var(--muted); font-size: 11.5px;
+}
+@media (max-width: 1100px) {
+  .relay-pair { grid-template-columns: 1fr 1fr; }
+  .relay-side-approvals { grid-column: 1 / -1; }
 }
 @media (max-width: 760px) { .relay-pair { grid-template-columns: 1fr; } }
 .tiles { min-height: 92px; }
@@ -430,10 +435,15 @@ details.ms-detail[open] summary::before { content: "▾"; }
   <div class="tiles" id="tiles"></div>
 
   <section class="card" style="margin-bottom:20px">
-    <div class="card-head"><h2>中转站 · 按接收人分区</h2><span class="count" id="relay-count"></span></div>
+    <div class="card-head"><h2>中转站 · 按接收人与仓库分区</h2><span class="count" id="relay-count"></span>
+      <button class="btn ghost" id="approve-selected" style="margin-left:auto">批量批准提交</button>
+      <label class="pill" style="margin-left:8px;cursor:pointer">
+        <input type="checkbox" id="show-stale-approvals" style="margin:0" /> 显示已失效
+      </label>
+    </div>
     <div class="msg-help">
-      交互式 Claude Code 会话无法被外部唤醒。左侧是 main 和 plan，右侧是 todo（ops 仓为 ops）；
-      同一仓库左右对齐。复制提示词后粘贴到对应角色的会话即可（包含 bootstrap、消息 ID 和 ack 要求）。
+      交互式 Claude Code 会话无法被外部唤醒。左列是 main 和 plan，中列是 todo（ops 仓为 ops），
+      右列是该仓库待批准的提交请求；同一仓库横向对齐。复制提示词后粘贴到对应角色的会话即可。
     </div>
     <div class="relay-board" id="relay"></div>
   </section>
@@ -497,16 +507,6 @@ details.ms-detail[open] summary::before { content: "▾"; }
       <section class="card">
         <div class="card-head"><h2>下一步</h2><span class="count" id="next-count"></span></div>
         <div class="list" id="next"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>待批准提交</h2><span class="count" id="approval-count"></span>
-          <button class="btn ghost" id="approve-selected" style="margin-left:auto">批量批准</button>
-          <label class="pill" style="margin-left:8px;cursor:pointer">
-            <input type="checkbox" id="show-stale-approvals" style="margin:0" /> 显示已失效
-          </label>
-        </div>
-        <div class="list" id="approvals"></div>
       </section>
 
       <section class="card">
@@ -646,7 +646,7 @@ function ago(ts) {
 
 function isEditing() {
   if (openDetail || modalOpen) return true;
-  if (document.querySelector('#approvals details[open]')) return true;
+  if (document.querySelector('#relay details[open]')) return true;
   // Keep a batch selection alive across auto-refresh.
   if (document.querySelector('[data-approval-select]:checked, [data-ops-select]:checked')) return true;
   const a = document.activeElement;
@@ -1046,6 +1046,36 @@ function relaySide(label, entry) {
   return side;
 }
 
+function activeApprovals() {
+  return (window.__approvals || []).filter(a => !a.used_at && !a.superseded_at && !a.canceled_at);
+}
+
+function visibleApprovals() {
+  const all = activeApprovals();
+  return showStaleApprovals ? all : all.filter(a => !a.stale);
+}
+
+function updateRelayCount() {
+  const count = $('#relay-count');
+  if (!count) return;
+  const targets = relayData.targets || [];
+  const total = targets.reduce((n, t) => n + (t.count || 0), 0);
+  const approvals = visibleApprovals().length;
+  const parts = [];
+  if (targets.length) parts.push(`${targets.length} 个收件人 · ${total} 条待转交`);
+  if (approvals) parts.push(`${approvals} 个待批准提交`);
+  count.textContent = parts.join(' · ') || '没有待处理事项';
+}
+
+function relayApprovalSide(repo) {
+  const side = el('div', 'relay-side relay-side-approvals');
+  side.appendChild(el('div', 'relay-side-label', '待批准提交'));
+  const slot = el('div', 'relay-approvals');
+  slot.dataset.approvalSlot = repo;
+  side.appendChild(slot);
+  return side;
+}
+
 function renderRelay(relay) {
   const failed = relay === null;
   relayData = relay || { targets: [] };
@@ -1053,20 +1083,18 @@ function renderRelay(relay) {
   if (!box) return;
   box.innerHTML = '';
   const targets = relayData.targets || [];
-  const total = targets.reduce((n, t) => n + (t.count || 0), 0);
-  $('#relay-count').textContent = failed
-    ? '加载失败'
-    : total
-      ? `${targets.length} 个收件人 · ${total} 条待转交`
-      : '没有待转交消息';
+  const approvals = activeApprovals();
   if (failed) {
+    $('#relay-count').textContent = '加载失败';
     box.appendChild(el('div', 'empty', '中转站加载失败，请点「刷新」重试。'));
     return;
   }
-  if (!targets.length) {
-    box.appendChild(el('div', 'empty', '没有需要转交给 agent 的消息。'));
+  if (!targets.length && !approvals.length) {
+    $('#relay-count').textContent = '没有待处理事项';
+    box.appendChild(el('div', 'empty', '没有需要转交的消息，也没有待批准提交。'));
     return;
   }
+  updateRelayCount();
 
   const indexed = targets.map((t, i) => ({ t, i }));
   const main = indexed.find(x => x.t.actor.role === 'main') || null;
@@ -1085,16 +1113,47 @@ function renderRelay(relay) {
     if (!byRepo.has(repo)) byRepo.set(repo, []);
     byRepo.get(repo).push(entry);
   }
-  for (const [repo, entries] of byRepo) {
+  // A commit request may exist without any alert for that repo.
+  for (const a of approvals) {
+    if (a.repo !== 'root' && !byRepo.has(a.repo)) byRepo.set(a.repo, []);
+  }
+  const repoOrder = (data.repos || []).map(r => r.id);
+  const repoKeys = [...byRepo.keys()].sort((a, b) => {
+    const ia = repoOrder.indexOf(a);
+    const ib = repoOrder.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+
+  for (const repo of repoKeys) {
+    const entries = byRepo.get(repo) || [];
     const plan = entries.find(x => x.t.actor.role === 'plan') || null;
     const worker = entries.find(x => x.t.actor.role === 'todo' || x.t.actor.role === 'ops') || null;
     const sample = plan || worker;
-    if (!sample) continue;
+    const repoState = (data.repos || []).find(r => r.id === repo);
+    const repoPath = sample ? sample.t.repoPath : (repoState ? repoState.absPath : '');
+    const branch = sample ? sample.t.branch : (repoState && repoState.git ? repoState.git.branch : '');
     const head = el('div', 'relay-repo-head');
-    head.innerHTML = `<span class="tag">${esc(repo)}</span><span>${esc(sample.t.repoPath)}${sample.t.branch ? ' · ' + esc(sample.t.branch) : ''}</span>`;
+    head.innerHTML = `<span class="tag">${esc(repo)}</span><span>${esc(repoPath)}${branch ? ' · ' + esc(branch) : ''}</span>`;
     const pair = el('div', 'relay-pair');
     pair.appendChild(relaySide('plan', plan));
     pair.appendChild(relaySide(worker ? worker.t.actor.role : 'todo', worker));
+    pair.appendChild(relayApprovalSide(repo));
+    const section = el('div', 'relay-repo');
+    section.appendChild(head);
+    section.appendChild(pair);
+    box.appendChild(section);
+  }
+
+  if (approvals.some(a => a.repo === 'root')) {
+    const head = el('div', 'relay-repo-head');
+    head.innerHTML = '<span class="tag">root</span><span>root（伞仓文档）</span>';
+    const pair = el('div', 'relay-pair');
+    pair.appendChild(relaySide('plan', null));
+    pair.appendChild(relaySide('todo', null));
+    pair.appendChild(relayApprovalSide('root'));
     const section = el('div', 'relay-repo');
     section.appendChild(head);
     section.appendChild(pair);
@@ -1488,60 +1547,53 @@ function renderOpsApprovals() {
   };
 }
 
+function approvalCard(a) {
+  const files = (a.files || []).map(f => `<li><code>${esc(f)}</code></li>`).join('');
+  const staleLabel = a.staged_tree ? '暂存快照已变化' : '工作区已变化';
+  const r = el('div', 'relay-card relay-approval-card');
+  r.innerHTML = `
+    <div>${!a.stale && !a.approved_at ? `<input type="checkbox" data-approval-select="${esc(a.id)}" style="margin-right:6px" aria-label="选择 ${esc(a.id)}">` : ''}<code>${esc(a.id)}</code> ${a.stale ? `<span class="tag bad">${esc(a.stale_reason || (a.approved_at ? '已批准但已失效' : staleLabel))}</span>` : a.approved_at ? '<span class="tag ok">已批准</span>' : '<span class="tag">待批准</span>'}</div>
+    <div style="color:var(--ink-2)">${esc(a.message)}</div>
+    <div class="repo-meta">${(a.files || []).length} 个文件 · ${a.staged_tree ? 'staged tree' : 'tree'} ${esc(a.staged_tree || a.tree_hash)}</div>
+    ${a.stale ? `<div class="repo-meta" style="color:var(--critical)">已失效：${a.staged_tree ? '暂存快照' : '工作区'}在请求/批准后发生变化；请重新 commit_request</div>` : ''}
+    <details class="repo-meta" data-approval="${esc(a.id)}" style="margin-top:4px">
+      <summary>查看文件列表</summary>
+      <ul style="margin:4px 0 0;padding-left:18px">${files}</ul>
+    </details>
+    <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" data-diff="${esc(a.id)}">查看 diff</button>
+      ${a.approved_at || a.stale ? '' : `<button class="btn primary" data-approve="${esc(a.id)}">批准提交</button>`}
+    </div>`;
+  const diffBtn = r.querySelector('[data-diff]');
+  if (diffBtn) diffBtn.onclick = () => openDiff(a);
+  const b = r.querySelector('[data-approve]');
+  if (b) b.onclick = async () => {
+    if (!window.confirm(`批准 ${a.id}？`)) return;
+    b.disabled = true;
+    b.textContent = '批准中…';
+    try { await post('/api/approve', { id: a.id }); showToast(`已批准 ${a.id}`, 'ok'); await load(); }
+    catch (e) { showToast(e.message); b.disabled = false; b.textContent = '批准提交'; }
+  };
+  return r;
+}
+
 function renderApprovals() {
-  const box = $('#approvals');
-  const all = (window.__approvals || []).filter(a => !a.used_at && !a.superseded_at && !a.canceled_at);
-  const stale = all.filter(a => a.stale);
-  const list = showStaleApprovals ? all : all.filter(a => !a.stale);
-  const superseded = (window.__approvals || []).filter(a => !a.used_at && a.superseded_at).length;
-  const count = $('#approval-count');
-  if (count) {
-    count.textContent = `${list.length} 待处理` +
-      (!showStaleApprovals && stale.length ? ` · ${stale.length} 已失效` : '') +
-      (superseded ? ` · ${superseded} 已被新请求替代` : '');
-  }
-  box.innerHTML = '';
-  if (!list.length) {
-    box.appendChild(el('div', 'empty', stale.length && !showStaleApprovals
-      ? '没有可批准的提交。勾选「显示已失效」查看旧快照。'
-      : '没有待批准的提交。'));
-    return;
-  }
-  for (const a of list) {
-    const files = (a.files || []).map(f => `<li><code>${esc(f)}</code></li>`).join('');
-    const repoLabel = a.repo === 'root' ? 'root（伞仓文档）' : a.repo;
-    const staleLabel = a.staged_tree ? '暂存快照已变化' : '工作区已变化';
-    const r = el('div', 'row-item');
-    r.innerHTML = `
-      <div class="v" style="flex:1">
-        <div>${!a.stale && !a.approved_at ? `<input type="checkbox" data-approval-select="${esc(a.id)}" style="margin-right:6px" aria-label="选择 ${esc(a.id)}">` : ''}<code>${esc(a.id)}</code> · ${esc(repoLabel)} ${a.stale ? `<span class="tag bad">${esc(a.stale_reason || (a.approved_at ? '已批准但已失效' : staleLabel))}</span>` : a.approved_at ? '<span class="tag ok">已批准</span>' : '<span class="tag">待批准</span>'}</div>
-        <div style="color:var(--ink-2)">${esc(a.message)}</div>
-        <div class="repo-meta">${(a.files || []).length} 个文件 · ${a.staged_tree ? 'staged tree' : 'tree'} ${esc(a.staged_tree || a.tree_hash)}</div>
-        ${a.stale ? `<div class="repo-meta" style="color:var(--critical)">已失效：${a.staged_tree ? '暂存快照' : '工作区'}在请求/批准后发生变化；请重新 commit_request</div>` : ''}
-        <details class="repo-meta" data-approval="${esc(a.id)}" style="margin-top:4px">
-          <summary>查看文件列表</summary>
-          <ul style="margin:4px 0 0;padding-left:18px">${files}</ul>
-        </details>
-        <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn" data-diff="${esc(a.id)}">查看 diff</button>
-          ${a.approved_at || a.stale ? '' : `<button class="btn primary" data-approve="${esc(a.id)}">批准提交</button>`}
-        </div>
-      </div>`;
-    const diffBtn = r.querySelector('[data-diff]');
-    if (diffBtn) diffBtn.onclick = () => openDiff(a);
-    const b = r.querySelector('[data-approve]');
-    if (b) b.onclick = async () => {
-      if (!window.confirm(`批准 ${a.id}？`)) return;
-      b.disabled = true;
-      b.textContent = '批准中…';
-      try { await post('/api/approve', { id: a.id }); showToast(`已批准 ${a.id}`, 'ok'); await load(); }
-      catch (e) { showToast(e.message); b.disabled = false; b.textContent = '批准提交'; }
-    };
-    box.appendChild(r);
+  const slots = [...document.querySelectorAll('#relay [data-approval-slot]')];
+  if (!slots.length) return;
+  const visible = visibleApprovals();
+  for (const slot of slots) {
+    const repo = slot.dataset.approvalSlot;
+    const list = visible.filter(a => a.repo === repo);
+    slot.innerHTML = '';
+    if (!list.length) {
+      slot.appendChild(el('div', 'relay-empty', '无待批准提交'));
+      continue;
+    }
+    for (const a of list) slot.appendChild(approvalCard(a));
   }
   const batch = $('#approve-selected');
   if (batch) batch.onclick = async () => {
-    const ids = [...box.querySelectorAll('[data-approval-select]:checked')].map(x => x.dataset.approvalSelect);
+    const ids = [...document.querySelectorAll('#relay [data-approval-select]:checked')].map(x => x.dataset.approvalSelect);
     if (!ids.length) { showToast('先勾选要批准的提交'); return; }
     if (!window.confirm(`批准 ${ids.length} 个提交？`)) return;
     batch.disabled = true;
@@ -1555,6 +1607,7 @@ function renderApprovals() {
     } catch (e) { showToast(e.message); }
     finally { batch.disabled = false; }
   };
+  updateRelayCount();
 }
 
 function renderDoctor(rows) {
