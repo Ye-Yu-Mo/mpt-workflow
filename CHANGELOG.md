@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-12-08
+
+### Changed
+
+- The relay station is now a three-column board per repo: plan on the left,
+  todo/ops in the middle, and that repo's pending commit requests on the right.
+  Approval-only repos appear in program order, root approvals get their own row,
+  and the standalone pending-approvals card is removed.
+
 ## [1.12.1] - 2026-12-08
 
 ### Changed
@@ -730,7 +739,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.1...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.2...HEAD
+[1.12.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.0...v1.11.1
