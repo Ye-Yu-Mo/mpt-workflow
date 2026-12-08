@@ -84,6 +84,7 @@ larger feature surface.
 - [x] Multiple pending commit requests; disjoint snapshots can commit
   sequentially.
 - [x] Batch approve commit and ops requests from the dashboard and CLI.
+- [x] Release `1.12.0`.
 
 ## 1.11 — agent playbooks and guards
 
