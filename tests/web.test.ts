@@ -170,6 +170,18 @@ test('dashboard renders from a live API', async () => {
     assert.match(doc.querySelector('#relay')?.textContent || '', /relay-render-check/);
     assert.match(doc.querySelector('#relay')?.textContent || '', /todo@repo-a → plan@repo-a/);
     assert.ok(doc.querySelector('#relay [data-relay-copy]'), 'relay copy button');
+    assert.equal(doc.querySelectorAll('#relay .relay-repo').length, 1, 'one repo group');
+    assert.equal(doc.querySelectorAll('#relay .relay-pair').length, 1, 'one paired row');
+    assert.equal(
+      doc.querySelectorAll('#relay .relay-pair .relay-side').length,
+      2,
+      'left and right',
+    );
+    assert.match(
+      doc.querySelector('#relay .relay-side-label')?.textContent || '',
+      /main/,
+      'main is shown first',
+    );
 
     // the user message panel only keeps historical records now
     const msgText = doc.querySelector('#messages')?.textContent || '';
