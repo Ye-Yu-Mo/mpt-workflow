@@ -323,7 +323,9 @@ export class Workflow {
 
   /** Is this a dedicated ops repo? `role: ops` in config, or the conventional id. */
   repoIsOps(repoId: string): boolean {
-    return repoId === 'ops' || this.cfg.repos.some((r) => r.id === repoId && r.role === 'ops');
+    // Deployment is a dedicated repo named `ops` or `infra`. Other repos do
+    // not get their own ops role.
+    return repoId === 'ops' || repoId === 'infra';
   }
 
   /** Map an absolute path to the repo that owns it. */

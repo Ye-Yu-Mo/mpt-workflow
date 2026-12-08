@@ -77,8 +77,9 @@ milestone_claim(repo="repo", milestone="M8")
 ```
 
 Only the current milestone in each repo is claimable. Repos advance in parallel;
-there is no active-repo lock, so do not wait for another repo to finish. If a
-blocking question or alert is open, answer/ack it before editing files.
+there is no active-repo lock, so do not wait for another repo to finish. On
+receiving an alert, call `read_message(id)` then `ack_message(id)` before
+claiming or editing; an unacked blocking alert gates the transition.
 
 ### 3. Implement within scope
 
@@ -124,12 +125,35 @@ push.
 See [references/acceptance-and-commit.md](references/acceptance-and-commit.md)
 for stale/partial/rename cases.
 
+### 7. Deployment handoff
+
+When the milestone is accepted/committed and needs deploy, restart or rollback:
+
+- Report **directly to `main`** with one alert: repo, milestone, commit SHA,
+  target environment, artifact/digest, rollback command and verification.
+- Do not bounce between todo and plan to confirm deployment. `main` owns the
+  cross-repo sequence and decides whether to call `ops_request` directly or
+  hand the operation to the ops agent.
+- Do not deploy from `todo` with `evidence_run` or Bash; remote mutations are
+  refused and must go through `ops_request` / `ops_apply`.
+- Continue with the next milestone only after main or ops reports the deployment
+  result.
+
+```text
+send_message(to="main", kind="alert", subject="M8 ready to deploy",
+             body="repo=..., sha=..., target=staging, artifact=... sha256:...,
+                   rollback=..., verify=...")
+```
+
 ## Questions and alerts
 
+- Receiving an alert: `read_message(id)` -> `ack_message(id)` first. A blocking
+  alert remains a stop condition until acked.
 - A decision needs a user: `ask(to="user", blocking=true)`.
 - A plan/todo clarification: `ask(to="plan"|"main")`.
 - Task assignment is PLAN/TODO state, not a message; read `next`.
 - Only urgent blockers use `send_message(kind="alert")`.
+- Deployment readiness goes to `main`, not to another implementation agent.
 - One `ask` is one decision. Batch questions in the question board.
 - Close with a resolution after applying the answer.
 
@@ -147,12 +171,14 @@ for stale/partial/rename cases.
 ## Checklist
 
 - [ ] role bootstrapped; status/next read
+- [ ] received alerts acked before work
 - [ ] PLAN/TODO machine-readable
 - [ ] scope_check passes
 - [ ] no open user decision
 - [ ] tests/build evidence recorded
 - [ ] latest evidence exit 0
 - [ ] plan/main accepted
+- [ ] deployment handoff sent to main (if needed)
 - [ ] commit approved; no push
 
 ## References

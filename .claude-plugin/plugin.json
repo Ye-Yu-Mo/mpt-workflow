@@ -1,6 +1,6 @@
 {
   "name": "mpt-workflow",
-  "version": "1.12.2",
+  "version": "1.12.3",
   "description": "Role-aware playbooks for the mpt-workflow MCP server: main intake, milestone loop, and ops/incident flow.",
   "author": {
     "name": "Ye-Yu-Mo"

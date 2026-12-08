@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.3] - 2026-12-08
+
+### Changed
+
+- The three skills, bootstrap hard rules and relay prompt now require
+  `read_message` + `ack_message` before acting on an alert, and route deployment
+  handoffs from implementation directly to `main` instead of looping through
+  todo/plan.
+
+### Fixed
+
+- Deployment repos are identified only by the fixed ids `ops` and `infra`; other
+  repos no longer become ops targets via `role: ops`. The relay shows
+  `ops@ops`/`ops@infra` globally and ignores `ops@<code-repo>` messages.
+
 ## [1.12.2] - 2026-12-08
 
 ### Changed
@@ -739,7 +754,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.2...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.3...HEAD
+[1.12.3]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.2...v1.12.3
 [1.12.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.11.1...v1.12.0
