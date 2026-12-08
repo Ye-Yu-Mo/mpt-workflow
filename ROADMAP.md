@@ -75,6 +75,16 @@ larger feature surface.
 - [x] Release `0.10.2` (dashboard relay station).
 - [x] Release `0.10.3` (pre-1.0 audit fixes, approval lifecycle).
 
+## 1.12 — parallel repos, alert-only messaging and batch approval
+
+- [x] Remove `active_repo`; repos advance in parallel and `phase_update` only
+  changes phase state.
+- [x] Messages are alert-only; workflow transitions and user notifications are
+  removed.
+- [x] Multiple pending commit requests; disjoint snapshots can commit
+  sequentially.
+- [x] Batch approve commit and ops requests from the dashboard and CLI.
+
 ## 1.11 — agent playbooks and guards
 
 - [x] Claude Code plugin with three role playbooks and reference guides.

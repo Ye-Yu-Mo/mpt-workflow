@@ -1,7 +1,10 @@
 # 1.0 compatibility contract (design)
 
-> Status: frozen in v1.0.0 (2026-11-26). The contract is effective; changes
-> within 1.x are additive unless a major release + deprecation path applies.
+> Status: frozen in v1.0.0 (2026-11-26), amended in v1.12.0. The contract is
+> effective; changes within 1.x are additive unless a major release + deprecation
+> path applies. **1.12.0 exception:** `active_repo` was removed and
+> `phase_activate` was replaced by `phase_update`; messages are alert-only and
+> user-addressed messages are rejected.
 
 ## 1. Why 1.0
 
@@ -32,7 +35,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ask` | all | `to`, `context`, `blocking`, `blocking_note`, `options`, `recommendation`, `repo` |
 | `answer` | all | `id`, `answer`, `resolution` |
 | `close` | all | `id`, `resolution` |
-| `send_message` | all | `to`, `to_repo`, `kind`, `subject`, `body`, `refs`, `blocking`, `expires_at`, `idempotency_key` |
+| `send_message` | all | `to`, `to_repo`, `kind` (only `alert`), `subject`, `body`, `refs`, `blocking`, `expires_at`, `idempotency_key` |
 | `inbox` | all | `role`, `repo`, `unread_only`, `include_acked`, `kind`, `limit` |
 | `read_message` | all | `id` |
 | `ack_message` | all | `id`, `note` |
@@ -57,7 +60,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
-| `phase_activate` | `main`, `user` | `repo`, `phase`, `accept_previous` |
+| `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
 
 New optional inputs may be added in a minor release. New tools may be added.
 Renaming or removing a tool/field requires a major release and an alias period.
@@ -83,7 +86,6 @@ phases:
     status: planned|active|accepted|done   # defaults to planned
     repos: string[]
     exit_criteria?: string[]
-active_repo: string|null   # serial lock; null means none
 contracts?:                # optional
   - name: string
     ref: string

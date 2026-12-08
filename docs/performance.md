@@ -77,8 +77,9 @@ macOS 25.5, Node 24.6, v1.4.1:
 
 ## Practical guidance
 
-- Keep one active repo per program phase; `status` cost grows with the number of
-  configured repos.
+- Keep the number of configured repos reasonable; `status`/`next` cost grows
+  with the number of repos, and all repos are scanned because they advance in
+  parallel.
 - Use `gc --apply --older-than 7` (or ack/close messages) if inboxes grow into
   the thousands; the cache keeps reads cheap, but every process still stats the
   directory and copies the list.

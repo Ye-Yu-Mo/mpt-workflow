@@ -1,5 +1,4 @@
 program: example-rust
-active_repo: rust-service
 repos:
   - id: rust-service
     path: rust-service

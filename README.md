@@ -79,7 +79,7 @@ Three principles:
    `PreToolUse` hook (blocks out-of-role writes and `git push`) plus a
    `pre-commit` hook (scope check).
 3. **The human approves, the machine remembers.** Commits use a one-shot
-   approval bound to the exact working-tree hash; messages and status survive
+   approval bound to an immutable staged snapshot; alerts and status survive
    restarts and new sessions.
 
 ## Requirements
@@ -158,7 +158,7 @@ Every command also works as `npx mpt-workflow <command>`.
 | Example | Shows |
 |---|---|
 | [examples/minimal](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/minimal/) | One repo, two milestones, a question board |
-| [examples/multi-repo](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/multi-repo/) | Serial `active_repo` lock and umbrella contract docs |
+| [examples/multi-repo](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/multi-repo/) | Parallel repos and umbrella contract docs |
 | [examples/rust](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/rust/) | `cargo test` evidence and the Cargo ACL entries |
 | [examples/ops](https://github.com/Ye-Yu-Mo/mpt-workflow/tree/main/examples/ops/) | Dedicated ops repo: packaging, deploy, smoke, rollback and run summaries |
 
@@ -166,14 +166,14 @@ They are parsed by `tests/examples.test.ts`, so the checked-in Markdown cannot
 silently rot.
 
 Want to see it work first? `mpt-workflow demo` builds a throwaway workspace,
-adopts it, prints status and sends a message. Nothing outside `$TMPDIR` is
-touched. From a source checkout, `./scripts/demo.sh` does the same.
+adopts it and prints its status. Nothing outside `$TMPDIR` is touched. From a
+source checkout, `./scripts/demo.sh` does the same.
 
 `init` writes:
 
 | Path | Purpose |
 |---|---|
-| `.workflow/program.yaml` | program, repos, phases, active repo, contracts — **tracked in git** |
+| `.workflow/program.yaml` | program, repos, phases, contracts — **tracked in git** |
 | `.workflow/.gitignore` | keeps `runtime/` out of git |
 | `<root>/.mcp.json`, `<repo>/.mcp.json` | registers the MCP server (excluded via `.git/info/exclude`) |
 | `<repo>/docs/agent-questions.md` | created only if missing |
@@ -208,9 +208,9 @@ WF_ROLE=main claude
 Or call `bootstrap(role="plan", repo="my-service")` as the first tool in the
 session.
 
-`status` reports two separate things: **当前会话** (this session's role/repo)
-and **全局 active repo** (the serial lock in `program.yaml`), plus the loaded
-`program.yaml` version hash and timestamp. `program.yaml` is reloaded when its
+`status` reports **当前会话** (this session's role/repo), every repo's state, and
+the loaded `program.yaml` version hash and timestamp. Repos advance in parallel;
+there is no global active-repo lock. `program.yaml` is reloaded when its
 mtime/size changes, so another agent's edit is visible without restarting the
 server.
 
@@ -221,8 +221,8 @@ plan   writes TODO-M3.md          (plain Write)
 todo   milestone_claim(M3)
 todo   ... code ...
 todo   evidence_run("cargo test --workspace --locked")
-todo   milestone_complete(M3)     → plan gets a message
-plan   milestone_accept(M3)       → main and user get a message
+todo   milestone_complete(M3)     → plan sees it in status/next
+plan   milestone_accept(M3)       → main/user see it in status/next
 user   reviews the diff in the dashboard, clicks Approve
 agent  commit_request → commit    (local only, never pushes)
 ```
@@ -236,11 +236,11 @@ based on derived state. Evidence is written to the tracked
 
 ```
 agent: commit_request(message="feat: ...")
-   → scope check, returns a one-shot approval id
-user:  approve in the dashboard, or `mpt-workflow approve ap-xxx`
+   → builds a review snapshot in a temporary index, returns a one-shot approval id
+user:  approve in the dashboard, or `mpt-workflow approve ap-xxx ap-yyy`
        (or `mpt-workflow cancel ap-xxx --reason "..."` to retire it)
 agent: commit(approval="ap-xxx")   (MCP tool)
-   → refuses if the working tree changed since approval
+   → applies the snapshot; if HEAD moved, only disjoint files may proceed
    → local git commit only; push is always manual
 ```
 
@@ -392,21 +392,18 @@ print the status legend; the MCP `status`/`questions` tools print it when an
 answered question is in the list. Blocking (`blocking: yes`) questions stop
 claim/complete/accept/reject until answered.
 
-## Messaging and notifications
+## Agent alerts
 
-Agents don't need a human relay anymore. Events and messages are persisted,
-queryable and acknowledged:
+Messages are now **alert-only** and agent-to-agent. Workflow transitions do not
+send messages, and nothing is delivered to `user`; approvals, questions and
+milestone state live in the dashboard, `status`, `next` and `questions`.
 
-| Event | From → To |
-|---|---|
-| `ask` / `answer` / `close` | question participants |
-| `milestone_claim` / `complete` | `todo@repo → plan@repo` |
-| `milestone_accept` | `plan@repo → main, user` |
-| `milestone_reject` | `plan@repo → todo@repo` |
-| `commit_request` | any → `user` |
-| `commit` | any → `main, user` |
-| `ops_request` | `todo`/`main` → `user` |
-| `ops_apply` | `todo`/`main` → `main, user` |
+```text
+todo → plan@same-repo   "API behavior is inconsistent; need a decision"
+todo → main             "build environment is broken; cannot continue"
+ops  → main             "deploy failed and rolled back"
+main → any agent        "pause this milestone and handle the incident"
+```
 
 ```bash
 mpt-workflow inbox --role plan --repo my-service --unread
@@ -416,60 +413,52 @@ mpt-workflow wait --role plan --repo my-service --timeout 60000
 mpt-workflow watch --role main
 ```
 
+- **One kind.** `send_message` accepts only `alert`; other kinds are rejected.
 - **At-least-once.** A message is a file on disk; a failed wake-up never loses it.
   Offline recipients see `queued`, promoted to `unread` on their next
   `bootstrap`/`inbox`.
-- **Blocking** messages prevent `milestone_claim/complete/accept/reject` until
-  acknowledged, and are surfaced first by `next` and by the SessionStart hook.
-- **Expiry.** Blocking messages expire after 45 minutes by default and escalate
-  to `user` and `main`.
-- **Send ACL.** `todo@repo → plan@same-repo`; `todo → main` only for `alert`;
-  `plan → main`; `plan → todo@same-repo`; `plan → user` only for `alert`;
-  `ops → main`; `ops → user` only for `alert`; `main → ops`;
-  `main`, `user` and `system` are unrestricted. Cross-repo traffic goes through
-  `main`.
+- **Blocking** alerts prevent `milestone_claim/complete/accept/reject` until
+  acknowledged. Blocking questions gate the same operations from the Markdown
+  question file.
+- **Expiry.** Blocking alerts expire after 45 minutes by default and escalate
+  to `main`.
+- **Send ACL.** `plan → main` or `todo@same-repo`; `todo → plan@same-repo` or
+  `main`; `ops → main`; `main`/`user` may alert any agent. No role can message
+  `user`. Cross-repo traffic goes through `main`.
 - **Waking another agent.** An interactive Claude Code session cannot be
-  injected with text from this process. Use the dashboard **relay station**:
-  it groups pending messages per recipient and generates a prompt with the
-  bootstrap call, message IDs, and the ack/close steps. Paste it into that
-  agent's session.
-- **Active repo switches are not messages.** `phase_activate` updates global
-  status (`status`/`next`) and the audit log; it does not spam every inbox or
-  the relay station. The relay also hides pure `event` notifications and only
-  shows actionable kinds (question/answer/alert/handoff/approval).
+  injected with text from this process. Use the dashboard **relay station**: it
+  groups pending alerts per recipient and generates a prompt with the bootstrap
+  call, message IDs, and the ack steps.
 
 ## Dashboard
 
 `mpt-workflow web` serves a single-page, local-only dashboard:
 
-- program progress, blocking issues, unread messages, in-flight milestones
+- program progress, blocking issues, unread alerts, in-flight milestones
 - repo cards with a milestone track, evidence and current state
-- question inbox — answer inline (writes back to Markdown, notifies the asker),
-  adopt the recommendation, or copy a relay message
-- message panel with read/ack/cancel and **未读 / blocking / 全部** filters
-- **Relay station** — pending messages for `plan@repo`, `todo@repo` and `main`
+- question inbox — answer inline (writes back to Markdown)
+- historical message panel (new notifications to the user are disabled)
+- **Relay station** — pending alerts for `plan@repo`, `todo@repo` and `main`
   grouped by recipient, each with a ready-to-paste prompt (bootstrap, message
-  IDs, ack and question-close rules). Interactive Claude Code sessions cannot be
-  woken from another process, so the final paste is still yours; the dashboard
-  removes the manual prompt-writing.
+  IDs, ack rules). Interactive Claude Code sessions cannot be woken from
+  another process, so the final paste is still yours.
 - pending commit approvals with a **diff review** (file list, stat, unified
-  diff, including new/untracked files) before you approve; a changed worktree is
-  flagged and approval is disabled. A new `commit_request` supersedes older
-  pending approvals for the repo; stale ones are hidden behind **显示已失效**,
-  and an oversized diff is marked as truncated
+  diff, including new/untracked files) before you approve; select several and
+  **batch approve**. Multiple requests can be pending at once.
+- ops approvals can also be selected and batch-approved.
 - copyable agent session command (`WF_ROLE=… WF_REPO=… claude`) for each next
-  action, and a **设为 active** control on each repo card
+  action
 - environment checks and an event timeline
-- inline write errors (a fixed toast), so a failed ack/answer/approve is visible
+- inline write errors (a fixed toast), so a failed approve is visible
 
 The dashboard auto-refreshes every 15 seconds, but **pauses while you are
 typing or reviewing a milestone**, preserves drafts and the open milestone
 detail, restores focus after a refresh, and shows a retry banner if the API
 fails.
 
-The only write actions are: answer/close a question, approve a commit, approve
-or cancel an ops action, ack a message, mark a message read, switch the active
-repo.
+The only write actions are: answer/close a question, approve or batch-approve a
+commit, approve/batch-approve or cancel an ops action, and ack/read/cancel
+alerts.
 
 ## Maintenance
 
@@ -508,7 +497,7 @@ state threshold.
 | `ops_request` | todo, ops, main | request user approval for a deploy/restart/rollback |
 | `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
 | `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
-| `phase_activate` | main, user | serial repo lock; phase switch is explicit (`accept_previous`) |
+| `phase_update` | main, user | update phase status; repos advance in parallel |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages |
 | `wait_message` | all | long-poll for the next message |
 | `broadcast` / `presence` / `escalate` | main / all / all | broadcast, presence, escalation |

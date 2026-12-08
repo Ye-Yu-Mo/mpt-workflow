@@ -12,7 +12,7 @@
 | [platform-support.md](platform-support.md) | Supported platforms and the native-Windows gap |
 | [support-scope.md](support-scope.md) | Chinese-first language policy; Claude Code as the only supported client |
 | [releasing.md](releasing.md) | Version bump, tag, npm publish and release workflow |
-| [troubleshooting.md](troubleshooting.md) | Role/ACL, hooks, blocking messages, commits, evidence, dashboard and `gc` |
+| [troubleshooting.md](troubleshooting.md) | Role/ACL, hooks, blocking questions and alerts, commits, evidence, dashboard and `gc` |
 | [performance.md](performance.md) | Synthetic load benchmark, numbers and scaling notes |
 | [field-notes.md](field-notes.md) | Field notes from a real 4-repo rollout: habits, anti-patterns, case notes |
 | [real-usage.md](real-usage.md) | Command-level walkthrough of a real 4-repo, 3-role program, milestone by milestone |

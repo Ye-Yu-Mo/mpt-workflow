@@ -56,7 +56,6 @@ export interface ProgramConfig {
   root: string;
   repos: RepoConfig[];
   phases: PhaseConfig[];
-  active_repo: string | null;
   contracts: ContractConfig[];
   /**
    * Globs allowed in umbrella (`root`) commits. Editable by main/user through
@@ -196,8 +195,7 @@ export interface ConfigStatus {
 export interface ProgramStatus {
   program: string;
   root: string;
-  activeRepo: string | null;
-  /** Role/repo of the calling session (not the global active repo). */
+  /** Role/repo of the calling session (not a global lock). */
   session: SessionIdentity | null;
   /** Version/timestamp of the loaded program.yaml, for staleness detection. */
   config: ConfigStatus;

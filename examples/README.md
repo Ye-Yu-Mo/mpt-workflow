@@ -7,7 +7,7 @@ They are kept honest by `tests/examples.test.ts`, which parses every checked-in
 | Example | Shows |
 |---|---|
 | [minimal](minimal/) | One repo, two milestones, a question board and evidence shape |
-| [multi-repo](multi-repo/) | Two repos, the serial `active_repo` lock, umbrella contract docs |
+| [multi-repo](multi-repo/) | Two repos advancing in parallel, umbrella contract docs |
 | [rust](rust/) | A Rust crate with `cargo test`, Cargo ACL entries and acceptance |
 | [ops](ops/) | A dedicated ops repo: packaging, deploy, smoke, rollback, run summaries and decisions |
 

@@ -15,7 +15,7 @@ import {
 import { incidentState } from './core/incidents.js';
 import { formatInitResult, init } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
-import { formatMessage, type MessageKind } from './core/messages.js';
+import { formatMessage } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
 import { updateQuestion } from './core/questions.js';
@@ -45,16 +45,16 @@ function usage(): string {
   mpt-workflow inbox [--role R] [--repo NAME] [--unread] [--all] [--json]
   mpt-workflow read <msg-id>
   mpt-workflow ack <msg-id> [--note TEXT]
-  mpt-workflow send --to <actor> [--to-repo NAME] [--kind K] --subject TEXT
+  mpt-workflow send --to <main|plan|todo|ops> [--to-repo NAME] --subject TEXT
                     [--body TEXT] [--blocking] [--refs JSON] [--from R]
   mpt-workflow wait [--role R] [--repo NAME] [--timeout MS]
   mpt-workflow watch [--role R] [--repo NAME] [--interval MS]
   mpt-workflow escalate <msg-id> --reason TEXT
   mpt-workflow presence [--session NAME]
-  mpt-workflow approve <approval-id> [--root DIR]
+  mpt-workflow approve <approval-id> [more-ids...] [--root DIR]
   mpt-workflow cancel <approval-id> [--reason TEXT] [--root DIR]
   mpt-workflow ops-list [--root DIR]
-  mpt-workflow ops-approve <op-id> [--root DIR]
+  mpt-workflow ops-approve <op-id> [more-ids...] [--root DIR]
   mpt-workflow ops-run <op-id> [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
   mpt-workflow markdown-list [--root DIR]
@@ -64,7 +64,6 @@ function usage(): string {
   mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]
   mpt-workflow incident-close <inc-id> [--summary TEXT] [--root DIR]
   mpt-workflow incident-abort <inc-id> [--reason TEXT] [--root DIR]
-  mpt-workflow activate <repo|-> [--root DIR]
   mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
@@ -148,7 +147,7 @@ function printStatus(wf: Workflow, json: boolean) {
   console.log(
     `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）` : '未声明（bootstrap 或 WF_ROLE）'}`,
   );
-  console.log(`全局 active repo: ${st.activeRepo ?? '(none)'}`);
+  console.log(`程序: ${st.program}`);
   console.log(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
@@ -438,8 +437,13 @@ async function main() {
           (fromRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
           (fromRole === 'plan' || fromRole === 'todo' ? lease?.repo : undefined);
         if (!flags.to)
-          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops|user> --subject TEXT');
+          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops> --subject TEXT');
         const toRole = String(flags.to);
+        if (toRole === 'user') {
+          throw new Error('用户不接收消息；审批、问题和状态请看板或 status/next/questions');
+        }
+        const kind = (flags.kind as string) || 'alert';
+        if (kind !== 'alert') throw new Error('消息只允许 alert 类型');
         const toRepo =
           (flags['to-repo'] as string) ||
           (toRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
@@ -455,7 +459,7 @@ async function main() {
         const { message, duplicate } = wf.msgs.send({
           from: { role: fromRole, repo: fromRepo },
           to: { role: toRole as Role, repo: toRepo },
-          kind: ((flags.kind as string) || 'event') as MessageKind,
+          kind,
           subject: String(flags.subject || '(no subject)'),
           body: typeof flags.body === 'string' ? flags.body : '',
           refs,
@@ -551,11 +555,19 @@ async function main() {
 
       case 'approve': {
         const wf = resolveWorkflow(flags);
-        const id = positional[1];
-        if (!id) throw new Error('用法: mpt-workflow approve <approval-id>');
-        const a = wf.approve(id);
-        console.log(`已批准 ${a.id}（${a.repo}，${a.files.length} 个文件）。`);
-        console.log('agent 现在可以调用 commit。');
+        const ids = positional.slice(1);
+        if (!ids.length) throw new Error('用法: mpt-workflow approve <approval-id> [more-ids...]');
+        if (ids.length === 1) {
+          const a = wf.approve(ids[0]);
+          console.log(`已批准 ${a.id}（${a.repo}，${a.files.length} 个文件）。`);
+          console.log('agent 现在可以调用 commit。');
+          return;
+        }
+        const results = wf.approveMany(ids);
+        for (const r of results) {
+          console.log(r.ok ? `已批准 ${r.id}` : `批准失败 ${r.id}: ${r.error}`);
+        }
+        if (results.some((r) => !r.ok)) process.exitCode = 1;
         return;
       }
 
@@ -595,11 +607,19 @@ async function main() {
 
       case 'ops-approve': {
         const wf = resolveWorkflow(flags);
-        const id = positional[1];
-        if (!id) throw new Error('用法: mpt-workflow ops-approve <op-id>');
-        const a = wf.approveOps(id, 'user');
-        console.log(`已批准运维操作 ${a.id}（${a.target}）。`);
-        console.log('agent 现在可以调用 ops_apply。');
+        const ids = positional.slice(1);
+        if (!ids.length) throw new Error('用法: mpt-workflow ops-approve <op-id> [more-ids...]');
+        if (ids.length === 1) {
+          const a = wf.approveOps(ids[0], 'user');
+          console.log(`已批准运维操作 ${a.id}（${a.target}）。`);
+          console.log('agent 现在可以调用 ops_apply。');
+          return;
+        }
+        const results = wf.approveOpsMany(ids.map((id) => ({ id })));
+        for (const r of results) {
+          console.log(r.ok ? `已批准 ${r.id}` : `批准失败 ${r.id}: ${r.error}`);
+        }
+        if (results.some((r) => !r.ok)) process.exitCode = 1;
         return;
       }
 
@@ -768,15 +788,6 @@ async function main() {
           allowReason,
         });
         console.log(`已提交 ${a.repo} @ ${(r as { head: string }).head}`);
-        return;
-      }
-
-      case 'activate': {
-        const wf = resolveWorkflow(flags);
-        const repo = positional[1];
-        if (!repo) throw new Error('用法: mpt-workflow activate <repo|->');
-        wf.setActiveRepo(repo === '-' ? null : repo);
-        console.log(repo === '-' ? 'active repo 已清空' : `active repo = ${repo}`);
         return;
       }
 

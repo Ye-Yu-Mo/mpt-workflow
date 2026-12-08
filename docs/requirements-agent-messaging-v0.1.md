@@ -1,5 +1,8 @@
 # Workflow MCP — Agent 间消息与通知需求（v0.1）
 
+> 历史需求稿。v1.12 起消息只保留 agent 之间的 alert，其他类型和发给 user
+> 的通知均已移除；审批和问题走看板。
+
 > 日期：2026-11-25　作者：fut-algo-api PLAN agent
 > 状态：需求草案，供 MCP 作者实现
 > 目的：补齐 main / PLAN / TODO / user 之间的消息投递、未读与唤醒，减少人工转发。

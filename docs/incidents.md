@@ -2,8 +2,8 @@
 
 An incident is an explicit, time-boxed break-glass window for `main`. Outside an
 incident, ops actions need a user approval. Inside an incident, `main` may request
-and execute ops actions directly, but the user is notified and a postmortem is
-mandatory before the incident can be closed.
+and execute ops actions directly, but the dashboard shows the open window and a
+postmortem is mandatory before the incident can be closed.
 
 ## Open
 
@@ -17,7 +17,7 @@ incident_open(kind="ops", summary="service down after deploy", severity="sev1")
 - The window defaults to 120 minutes (max 480). An expired window no longer
   auto-approves ops.
 - Opening writes `docs/incidents/<inc-id>.md` with the required sections and
-  notifies the user.
+  shows the window in the dashboard.
 - The user can stop the window with
   `mpt-workflow incident-abort <id> --reason "..."` or `incident_abort`.
 
@@ -70,7 +70,8 @@ open/expired incidents and points at the expected path.
 ## Limits
 
 - Prefer a runbook; use incidents only for actual incidents.
-- The user is notified but does not pre-approve; this is an explicit break-glass
-  privilege. Keep the window short and write the postmortem immediately.
+- The user does not pre-approve; the dashboard shows the window and the user can
+  abort it. This is an explicit break-glass privilege. Keep the window short and
+  write the postmortem immediately.
 - The incident record lives under `.workflow/runtime/incidents/`; the postmortem
   is tracked under `docs/incidents/`.

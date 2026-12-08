@@ -1,5 +1,4 @@
 program: example-multi-repo
-active_repo: api
 repos:
   - id: api
     path: api

@@ -1,5 +1,10 @@
 # Real usage flow: one program, four repos, three agent roles
 
+> Historical note: this records the 1.x flow before v1.12. Since v1.12 there is
+> no `active_repo` lock (repos run in parallel), `phase_activate` is now
+> `phase_update`, and messages are alert-only. The sequencing lessons still
+> apply; the commands that mention activation or non-alert messages do not.
+
 This is the exact flow we ran in production for a 4-repo program (contract /
 strategy / engine / backtest), including the commands, the order they were
 issued in, and the checkpoints that mattered. It is a companion to

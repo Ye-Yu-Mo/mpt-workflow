@@ -56,7 +56,7 @@ stays the coordinator.
 ## The run loop
 
 ```text
-main:  phase_activate(repo="ops")          # serial lock; accept_previous if needed
+main:  phase_update(phase="P2")            # only when the phase changes; no repo lock
 ops:   write ops/TODO-M1.md                # exact impact files + checklist
 ops:   bootstrap(ops, ops) → milestone_claim(M1)
 ops:   evidence_run(preflight) → evidence_run(package)   # record artifact SHA256
@@ -141,8 +141,8 @@ runbook and be referenced from each TODO.
 
 - An interactive Claude Code session cannot be woken by the workflow; the user
   still starts/relays the ops session (the dashboard relay helps).
-- The active-repo lock serializes ops with code work. That is intentional: do
-  not deploy two repos at once unless the runbook explicitly says so.
+- The ops repo and code repos can advance in parallel. Deployment ordering is a
+  runbook responsibility, not a global lock.
 - There is no remote-state abstraction or SSH helper; commands are shell and
   their evidence is whatever the command prints.
 - Rollback is a runbook and an approval, not an automated transaction.

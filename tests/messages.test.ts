@@ -39,27 +39,29 @@ function fixture() {
 
 /* --------------------------------- ACL ---------------------------------- */
 
-test('message ACL matches the role matrix', () => {
+test('message ACL matches the alert-only role matrix', () => {
   const plan = { role: 'plan' as const, repo: 'a' };
   const todo = { role: 'todo' as const, repo: 'a' };
   const otherTodo = { role: 'todo' as const, repo: 'b' };
 
-  assert.equal(canSend(plan, { role: 'main' }, 'event').ok, true);
-  assert.equal(canSend(plan, todo, 'event').ok, true);
-  assert.equal(canSend(plan, otherTodo, 'event').ok, false);
-  assert.equal(canSend(plan, { role: 'user' }, 'event').ok, false);
-  assert.equal(canSend(plan, { role: 'user' }, 'alert').ok, true);
+  assert.equal(canSend(plan, { role: 'main' }, 'alert').ok, true);
+  assert.equal(canSend(plan, todo, 'alert').ok, true);
+  assert.equal(canSend(plan, otherTodo, 'alert').ok, false);
+  assert.equal(canSend(plan, { role: 'user' }, 'alert').ok, false);
+  assert.equal(canSend(plan, { role: 'main' }, 'event').ok, false);
 
-  assert.equal(canSend(todo, plan, 'question').ok, true);
-  assert.equal(canSend(todo, { role: 'main' }, 'question').ok, false);
+  assert.equal(canSend(todo, plan, 'alert').ok, true);
   assert.equal(canSend(todo, { role: 'main' }, 'alert').ok, true);
+  assert.equal(canSend(todo, plan, 'question').ok, false);
 
-  assert.equal(canSend({ role: 'main' }, otherTodo, 'event').ok, true);
-  assert.equal(canSend({ role: 'user' }, todo, 'event').ok, true);
-  assert.equal(canSend({ role: 'system' }, { role: 'user' }, 'alert').ok, true);
+  assert.equal(canSend({ role: 'main' }, otherTodo, 'alert').ok, true);
+  assert.equal(canSend({ role: 'user' }, todo, 'alert').ok, true);
+  assert.equal(canSend({ role: 'user' }, { role: 'main' }, 'alert').ok, true);
+  assert.equal(canSend({ role: 'system' }, { role: 'main' }, 'alert').ok, true);
+  assert.equal(canSend({ role: 'system' }, { role: 'user' }, 'alert').ok, false);
 });
 
-test('send enforces ACL and body size', () => {
+test('send enforces alert-only, ACL and body size', () => {
   const { wf } = fixture();
   assert.throws(
     () =>
@@ -69,18 +71,28 @@ test('send enforces ACL and body size', () => {
         kind: 'question',
         subject: 'x',
       }),
-    /ACL 拒绝/,
+    /只允许 alert/,
   );
   assert.throws(
     () =>
       wf.msgs.send({
         from: { role: 'todo', repo: 'repo-a' },
         to: { role: 'plan', repo: 'repo-a' },
-        kind: 'question',
+        kind: 'alert',
         subject: 'x',
         body: 'a'.repeat(33 * 1024),
       }),
     /32KB/,
+  );
+  assert.throws(
+    () =>
+      wf.msgs.send({
+        from: { role: 'plan', repo: 'repo-a' },
+        to: { role: 'user' },
+        kind: 'alert',
+        subject: 'x',
+      }),
+    /用户不接收消息/,
   );
 });
 
@@ -94,7 +106,7 @@ test('offline delivery: queued -> unread on next bootstrap, then acked', () => {
   const { message } = wf.msgs.send({
     from: { role: 'plan', repo: 'repo-a' },
     to: main,
-    kind: 'event',
+    kind: 'alert',
     subject: 'M1 accepted',
   });
   assert.equal(message.status, 'queued');
@@ -118,28 +130,29 @@ test('offline delivery: queued -> unread on next bootstrap, then acked', () => {
 
 test('a sent message can be canceled by the user or sender', () => {
   const { wf } = fixture();
+  const plan = { role: 'plan' as const, repo: 'repo-a' };
   const { message } = wf.msgs.send({
     from: { role: 'main' },
-    to: { role: 'user' },
-    kind: 'event',
+    to: plan,
+    kind: 'alert',
     subject: 'cancel me',
     blocking: true,
   });
-  assert.ok(wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.ok(wf.msgs.blockingFor(plan).some((m) => m.id === message.id));
   assert.throws(
-    () => wf.msgs.cancel(message.id, { role: 'plan', repo: 'repo-a' }),
+    () => wf.msgs.cancel(message.id, { role: 'todo', repo: 'repo-a' }),
     /只有发送方或用户/,
   );
   const canceled = wf.msgs.cancel(message.id, { role: 'user' }, 'not needed');
   assert.equal(canceled?.status, 'canceled');
-  assert.ok(!wf.msgs.forActor({ role: 'user' }).some((m) => m.id === message.id));
-  assert.ok(!wf.msgs.blockingFor({ role: 'user' }).some((m) => m.id === message.id));
+  assert.ok(!wf.msgs.forActor(plan).some((m) => m.id === message.id));
+  assert.ok(!wf.msgs.blockingFor(plan).some((m) => m.id === message.id));
   assert.throws(() => wf.msgs.ack(message.id), /已取消/);
 
   const expiredByTtl = wf.msgs.send({
-    from: { role: 'main' },
-    to: { role: 'user' },
-    kind: 'event',
+    from: { role: 'plan', repo: 'repo-a' },
+    to: { role: 'main' },
+    kind: 'alert',
     subject: 'cancel before ttl',
     blocking: true,
     expires_at: new Date(0).toISOString(),
@@ -149,9 +162,9 @@ test('a sent message can be canceled by the user or sender', () => {
   assert.equal(wf.msgs.get(expiredByTtl.id)?.status, 'canceled');
 
   const second = wf.msgs.send({
-    from: { role: 'main' },
-    to: { role: 'user' },
-    kind: 'event',
+    from: { role: 'plan', repo: 'repo-a' },
+    to: { role: 'main' },
+    kind: 'alert',
     subject: 'acked',
   }).message;
   wf.msgs.ack(second.id);
@@ -163,14 +176,14 @@ test('idempotency key produces one message', () => {
   const a = wf.msgs.send({
     from: { role: 'plan', repo: 'repo-a' },
     to: { role: 'main' },
-    kind: 'event',
+    kind: 'alert',
     subject: 'same',
     idempotency_key: 'k-1',
   });
   const b = wf.msgs.send({
     from: { role: 'plan', repo: 'repo-a' },
     to: { role: 'main' },
-    kind: 'event',
+    kind: 'alert',
     subject: 'same',
     idempotency_key: 'k-1',
   });
@@ -185,8 +198,8 @@ test('message list cache sees other processes and local transitions', () => {
   const { root, wf } = fixture();
   const first = wf.msgs.send({
     from: { role: 'system' },
-    to: { role: 'user' },
-    kind: 'event',
+    to: { role: 'main' },
+    kind: 'alert',
     subject: 'first',
   }).message;
   assert.ok(wf.msgs.list().some((m) => m.id === first.id));
@@ -195,8 +208,8 @@ test('message list cache sees other processes and local transitions', () => {
   const other = new Workflow(root);
   const second = other.msgs.send({
     from: { role: 'system' },
-    to: { role: 'user' },
-    kind: 'event',
+    to: { role: 'main' },
+    kind: 'alert',
     subject: 'second',
   }).message;
   assert.ok(
@@ -216,68 +229,53 @@ test('blocking message gates milestone transitions until acked', () => {
   const { message } = wf.msgs.send({
     from: todo,
     to: plan,
-    kind: 'question',
+    kind: 'alert',
     subject: 'which API?',
     blocking: true,
   });
 
-  assert.throws(() => wf.claim('repo-a', 'M1', 'plan'), /blocking 消息/);
+  assert.throws(() => wf.claim('repo-a', 'M1', 'plan'), /blocking 告警/);
 
   wf.msgs.ack(message.id);
   const claimed = wf.claim('repo-a', 'M1', 'plan');
   assert.equal(claimed.status, 'implementing');
 });
 
-test('expired blocking message escalates to the user', () => {
+test('expired blocking message escalates to main', () => {
   const { wf } = fixture();
   const { message } = wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: { role: 'plan', repo: 'repo-a' },
-    kind: 'question',
+    kind: 'alert',
     subject: 'stale',
     blocking: true,
     expires_at: new Date(Date.now() - 1000).toISOString(),
   });
   wf.programStatus(); // triggers expireDue
   assert.equal(wf.msgs.get(message.id)?.status, 'expired');
-  const escalated = wf.msgs.forActor({ role: 'user' }, { limit: 10 });
+  const escalated = wf.msgs.forActor({ role: 'main' }, { limit: 10 });
   assert.ok(escalated.some((m) => m.kind === 'alert' && m.refs.message_id === message.id));
 });
 
 /* --------------------------- automatic events --------------------------- */
 
-test('milestone lifecycle emits notifications', () => {
+test('milestone lifecycle emits no messages', async () => {
   const { wf } = fixture();
-
+  const before = wf.msgs.list().length;
   wf.claim('repo-a', 'M1', 'todo');
-  const afterClaim = wf.msgs.forActor({ role: 'plan', repo: 'repo-a' });
-  assert.ok(afterClaim.some((m) => m.subject.includes('开始实现')));
-
-  // evidence + complete
-  return (async () => {
-    await wf.runEvidence({
-      repoId: 'repo-a',
-      milestone: 'M1',
-      command: 'echo ok',
-      role: 'todo',
-    });
-    wf.complete('repo-a', 'M1', 'todo');
-    const planInbox = wf.msgs.forActor({ role: 'plan', repo: 'repo-a' });
-    assert.ok(planInbox.some((m) => m.subject.includes('待验收')));
-
-    wf.accept('repo-a', 'M1', 'plan', { note: 'ok' });
-    const mainInbox = wf.msgs.forActor({ role: 'main' });
-    const userInbox = wf.msgs.forActor({ role: 'user' });
-    assert.ok(mainInbox.some((m) => m.subject.includes('已验收')));
-    assert.ok(userInbox.some((m) => m.subject.includes('已验收')));
-  })();
+  await wf.runEvidence({
+    repoId: 'repo-a',
+    milestone: 'M1',
+    command: 'echo ok',
+    role: 'todo',
+  });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan', { note: 'ok' });
+  assert.equal(wf.msgs.list().length, before, 'state transitions are read via status/next');
 });
 
-test('question lifecycle notifies and clears the blocker', async () => {
+test('question lifecycle clears the blocker without messages', async () => {
   const { wf } = fixture();
-
-  // todo asks plan a blocking question through the file + message
-  const todo = { role: 'todo' as const, repo: 'repo-a' };
   const plan = { role: 'plan' as const, repo: 'repo-a' };
   const { appendQuestion } = await import('../src/core/questions.js');
   appendQuestion(path.join(wf.repoRef('repo-a').abs, 'docs/agent-questions.md'), {
@@ -287,22 +285,14 @@ test('question lifecycle notifies and clears the blocker', async () => {
     blocking: true,
     context: 'which version?',
   });
-  wf.msgs.send({
-    from: todo,
-    to: plan,
-    kind: 'question',
-    subject: 'Q-001 which version?',
-    refs: { question_id: 'Q-001' },
-    blocking: true,
-  });
-  assert.equal(wf.msgs.blockingFor(plan).length, 1);
+  const before = wf.msgs.list().length;
+  assert.throws(() => wf.claim('repo-a', 'M1', 'plan'), /blocking 问题/);
 
   const q = wf.findQuestion('Q-001')!;
   wf.answerQuestion(q, 'use v1', 'PLAN §3', plan);
 
-  assert.equal(wf.msgs.blockingFor(plan).length, 0, 'answering acks the blocker');
-  const todoInbox = wf.msgs.forActor(todo);
-  assert.ok(todoInbox.some((m) => m.kind === 'answer'));
+  assert.equal(wf.msgs.list().length, before, 'answering does not create a message');
+  assert.equal(wf.claim('repo-a', 'M1', 'plan').status, 'implementing');
 });
 
 /* ------------------------------- hooks ---------------------------------- */
@@ -314,7 +304,7 @@ test('session-start hook injects unread messages', () => {
   wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: plan,
-    kind: 'event',
+    kind: 'alert',
     subject: 'needs your review',
   });
 
@@ -344,7 +334,7 @@ test('CLI inbox/ack round-trip', () => {
   const { message } = wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: plan,
-    kind: 'event',
+    kind: 'alert',
     subject: 'cli check',
   });
 
@@ -377,20 +367,18 @@ test('message ids cannot escape the message store', () => {
   assert.equal(wf.msgs.ack('../../x'), null);
 });
 
-test('agent idempotency keys cannot suppress workflow notifications', () => {
+test('workflow transitions never emit messages', () => {
   const { wf } = fixture();
   const plan = { role: 'plan' as const, repo: 'repo-a' };
   const todo = { role: 'todo' as const, repo: 'repo-a' };
   wf.msgs.send({
     from: todo,
     to: plan,
-    kind: 'event',
+    kind: 'alert',
     subject: 'pre-sent',
     idempotency_key: 'msg-test:repo-a:M1:claim:plan@repo-a',
   });
+  const before = wf.msgs.list().length;
   wf.claim('repo-a', 'M1', 'todo');
-  const claims = wf.msgs
-    .forActor(plan, { includeAcked: true })
-    .filter((m) => m.subject.includes('开始实现'));
-  assert.equal(claims.length, 1);
+  assert.equal(wf.msgs.list().length, before, 'claim adds no workflow notification');
 });

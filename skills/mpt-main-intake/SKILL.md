@@ -1,6 +1,6 @@
 ---
 name: mpt-main-intake
-description: Use before a main-role mpt-workflow session plans or delegates any large, ambiguous, cross-repo, architecture, scope, interface, dependency, deployment or acceptance request. Forces a user intake with concrete questions, records every decision owner, and blocks PLAN/TODO work until user-owned decisions are answered. Trigger this whenever main is about to write PLAN/TODO, switch active_repo, request a commit, or ask an implementation agent to start, even if the request sounds straightforward.
+description: Use before a main-role mpt-workflow session plans or delegates any large, ambiguous, cross-repo, architecture, scope, interface, dependency, deployment or acceptance request. Forces a user intake with concrete questions, records every decision owner, and blocks PLAN/TODO work until user-owned decisions are answered. Trigger this whenever main is about to write PLAN/TODO, update a phase, request a commit, or ask an implementation agent to start, even if the request sounds straightforward.
 ---
 
 # mpt main intake
@@ -37,9 +37,9 @@ that is already covered by a closed question and an existing TODO.
    contract, acceptance, deployment and data semantics are user decisions.
    Main may propose options; it may not silently choose.
 2. **No PLAN/TODO before intake.** Do not write a new milestone, TODO or
-   implementation handoff while a user-owned question is unanswered.
-3. **One `ask` is one decision.** The notification path asks one question per
-   message. A batch belongs in `docs/agent-questions.md`, not in one long paste.
+   implementation brief while a user-owned question is unanswered.
+3. **One `ask` is one decision.** Ask one question per call; batch questions in
+   `docs/agent-questions.md`, not in one long paste.
 4. **Silence is not approval.** A missing answer is a blocker, not permission.
 5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
    with a resolution. An answer that lives only in chat is not a decision.
@@ -107,7 +107,7 @@ repo (or root). That is intentional: it makes "ask first" mechanical.
 
 ### Step 4: hand off decided work
 
-A handoff to `plan@repo` must contain:
+A brief to `plan@repo` must contain:
 
 - the user's decision, not just the topic;
 - scope and non-goals;
@@ -116,7 +116,7 @@ A handoff to `plan@repo` must contain:
 - dependencies and blocked items;
 - links to the question/decision IDs.
 
-Do not send a handoff that says "先做，遇到问题再问". That is the failure mode.
+Do not hand off work with "先做，遇到问题再问". That is the failure mode.
 
 ## What main may decide alone
 
@@ -137,7 +137,7 @@ one question is lower than a rework cycle.
 | One long message with 10 questions | User answers 2, agents treat silence as consent | one decision per `ask`; batch in doc |
 | `blocking: no（但阻塞下个 M）` | Tool sees no blocker; work continues | mark `blocking: yes` if it gates work |
 | main answers a user-owned question | Decision has no user authority | escalate to user |
-| Handoff says "按你的理解做" | Each agent invents a different contract | handoff the decided contract |
+| Brief says "按你的理解做" | Each agent invents a different contract | brief contains the decided contract |
 | Start implementation to "discover" requirements | Exploration becomes production code | time-box a read-only spike, then ask |
 
 See [references/anti-patterns.md](references/anti-patterns.md) for real examples
@@ -152,7 +152,7 @@ Before writing PLAN/TODO or delegating:
 - [ ] every unknown listed with an owner.
 - [ ] user-owned questions asked one by one and answered.
 - [ ] answers applied to docs/decisions and questions closed.
-- [ ] handoff contains decided scope, contract, acceptance and evidence.
+- [ ] brief contains decided scope, contract, acceptance and evidence.
 - [ ] no deploy/ssh/deploy-script action is planned outside `ops_request` or
   `incident_open`.
 

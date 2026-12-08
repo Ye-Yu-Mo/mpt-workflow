@@ -96,7 +96,7 @@
             "type": "string"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           }
         },
@@ -146,12 +146,9 @@
         "type": "object",
         "properties": {
           "kind": {
-            "default": "event",
+            "default": "alert",
             "type": "string",
-            "enum": [
-              "event",
-              "alert"
-            ]
+            "const": "alert"
           },
           "subject": {
             "type": "string"
@@ -212,7 +209,7 @@
             "type": "string"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "dry_run": {
@@ -240,7 +237,7 @@
             "description": "commit message"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "milestone": {
@@ -346,7 +343,7 @@
             "description": "里程碑编号，如 M2"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "cwd": {
@@ -395,14 +392,7 @@
           },
           "kind": {
             "type": "string",
-            "enum": [
-              "question",
-              "answer",
-              "event",
-              "handoff",
-              "alert",
-              "approval_request"
-            ]
+            "const": "alert"
           },
           "limit": {
             "type": "number"
@@ -520,7 +510,7 @@
             ]
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "paths": {
@@ -560,7 +550,7 @@
             "description": "里程碑编号，如 M2"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "note": {
@@ -591,7 +581,7 @@
             "description": "里程碑编号，如 M2"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           }
         },
@@ -615,7 +605,7 @@
             "description": "里程碑编号，如 M2"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           }
         },
@@ -641,7 +631,7 @@
             "type": "string"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           }
         },
@@ -679,7 +669,7 @@
             "description": "运维审批 id（可用唯一前缀）"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           }
         },
@@ -734,7 +724,7 @@
             "type": "string"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "timeout_ms": {
@@ -749,7 +739,7 @@
         ]
       }
     },
-    "phase_activate": {
+    "phase_update": {
       "roles": [
         "main",
         "user"
@@ -757,12 +747,19 @@
       "input": {
         "type": "object",
         "properties": {
-          "repo": {
-            "type": "string",
-            "description": "仓库 id；传空字符串表示无"
-          },
           "phase": {
-            "type": "string"
+            "type": "string",
+            "description": "阶段 id"
+          },
+          "status": {
+            "description": "目标状态，默认 active",
+            "type": "string",
+            "enum": [
+              "planned",
+              "active",
+              "accepted",
+              "done"
+            ]
           },
           "accept_previous": {
             "description": "激活新阶段时把旧 active 阶段显式改为 accepted",
@@ -770,7 +767,7 @@
           }
         },
         "required": [
-          "repo"
+          "phase"
         ]
       }
     },
@@ -855,7 +852,7 @@
             "description": "里程碑编号，如 M2"
           },
           "repo": {
-            "description": "仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档",
+            "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
           },
           "as_role": {
@@ -888,8 +885,7 @@
               "main",
               "plan",
               "todo",
-              "ops",
-              "user"
+              "ops"
             ]
           },
           "to_repo": {
@@ -897,16 +893,9 @@
             "type": "string"
           },
           "kind": {
-            "default": "event",
+            "default": "alert",
             "type": "string",
-            "enum": [
-              "question",
-              "answer",
-              "event",
-              "handoff",
-              "alert",
-              "approval_request"
-            ]
+            "const": "alert"
           },
           "subject": {
             "type": "string"

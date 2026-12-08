@@ -448,7 +448,7 @@ export function runSessionStart(): number {
   const lines: string[] = [];
   lines.push('# workflow 状态（自动注入）');
   lines.push(
-    `程序 ${st.program} · 全局 active repo: ${st.activeRepo ?? '(none)'}` +
+    `程序 ${st.program}` +
       ` · 当前会话: ${sessionLabel(lease)}` +
       (st.config.error
         ? ` · 配置解析失败: ${st.config.error}`

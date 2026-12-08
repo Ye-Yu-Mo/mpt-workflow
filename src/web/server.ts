@@ -13,7 +13,6 @@ import {
   diffUnifiedTree,
   gitInfo,
   recentLog,
-  treeExists,
   workingTreeHash,
 } from '../core/git.js';
 import { incidentState } from '../core/incidents.js';
@@ -180,34 +179,22 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           return json(res, readEvents(wf.root, limit));
         }
         if (req.method === 'GET' && p === '/api/approvals') {
-          const infoCache = new Map<string, ReturnType<typeof gitInfo>>();
-          const infoFor = (repo: string) => {
-            const key = repo;
-            const cached = infoCache.get(key);
-            if (cached) return cached;
-            const info = gitInfo(wf.repoRef(repo).abs);
-            infoCache.set(key, info);
-            return info;
-          };
           const approvals = wf
             .approvals()
-            .filter((a) => !a.used_at && !a.superseded_at && !a.canceled_at)
+            .filter((a) => !a.used_at && !a.canceled_at)
             .map((a) => {
               try {
                 const ref = wf.repoRef(a.repo);
-                const head = infoFor(a.repo).head;
-                const stale = a.staged_tree
-                  ? Boolean(a.base_head && head !== a.base_head) ||
-                    !treeExists(ref.abs, a.staged_tree)
-                  : workingTreeHash(ref.abs) !== a.tree_hash;
+                const problem = wf.approvalProblem(a);
                 return {
                   ...a,
-                  stale,
+                  stale: Boolean(problem),
+                  stale_reason: problem,
                   // Worktree-only edits are not part of a snapshot approval.
                   worktree_changed: workingTreeHash(ref.abs) !== a.tree_hash,
                 };
               } catch {
-                return { ...a, stale: true, worktree_changed: true };
+                return { ...a, stale: true, stale_reason: '无法读取仓库', worktree_changed: true };
               }
             });
           return json(res, approvals);
@@ -410,6 +397,16 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         }
         if (req.method === 'POST' && p === '/api/ops/approve') {
           const body = await readBody(req);
+          if (Array.isArray(body.items)) {
+            const results = wf.approveOpsMany(
+              body.items.map((it: unknown) => {
+                const o = (it ?? {}) as Record<string, unknown>;
+                return { id: String(o.id || ''), hash: o.hash ? String(o.hash) : undefined };
+              }),
+              'user',
+            );
+            return json(res, { results });
+          }
           const a = wf.approveOps(
             String(body.id),
             'user',
@@ -466,20 +463,12 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         }
         if (req.method === 'POST' && p === '/api/approve') {
           const body = await readBody(req);
+          if (Array.isArray(body.ids)) {
+            const results = wf.approveMany(body.ids.map(String), 'user');
+            return json(res, { results });
+          }
           const a = wf.approve(String(body.id));
           return json(res, a);
-        }
-        if (req.method === 'POST' && p === '/api/activate') {
-          const body = await readBody(req);
-          const repo = String(body.repo || '');
-          wf.setActiveRepo(repo || null);
-          logEvent(wf.root, {
-            role: 'user',
-            tool: 'web_activate',
-            repo: repo || undefined,
-            ok: true,
-          });
-          return json(res, { ok: true, activeRepo: wf.cfg.active_repo });
         }
         if (req.method === 'GET' && p === '/api/doctor') {
           return json(res, wf.doctor());
