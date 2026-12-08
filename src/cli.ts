@@ -15,7 +15,7 @@ import {
 import { incidentState } from './core/incidents.js';
 import { formatInitResult, init } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
-import { formatMessage, type MessageKind } from './core/messages.js';
+import { formatMessage } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
 import { updateQuestion } from './core/questions.js';
@@ -45,7 +45,7 @@ function usage(): string {
   mpt-workflow inbox [--role R] [--repo NAME] [--unread] [--all] [--json]
   mpt-workflow read <msg-id>
   mpt-workflow ack <msg-id> [--note TEXT]
-  mpt-workflow send --to <actor> [--to-repo NAME] [--kind K] --subject TEXT
+  mpt-workflow send --to <main|plan|todo|ops> [--to-repo NAME] --subject TEXT
                     [--body TEXT] [--blocking] [--refs JSON] [--from R]
   mpt-workflow wait [--role R] [--repo NAME] [--timeout MS]
   mpt-workflow watch [--role R] [--repo NAME] [--interval MS]
@@ -437,8 +437,13 @@ async function main() {
           (fromRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
           (fromRole === 'plan' || fromRole === 'todo' ? lease?.repo : undefined);
         if (!flags.to)
-          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops|user> --subject TEXT');
+          throw new Error('用法: mpt-workflow send --to <main|plan|todo|ops> --subject TEXT');
         const toRole = String(flags.to);
+        if (toRole === 'user') {
+          throw new Error('用户不接收消息；审批、问题和状态请看板或 status/next/questions');
+        }
+        const kind = (flags.kind as string) || 'alert';
+        if (kind !== 'alert') throw new Error('消息只允许 alert 类型');
         const toRepo =
           (flags['to-repo'] as string) ||
           (toRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
@@ -454,7 +459,7 @@ async function main() {
         const { message, duplicate } = wf.msgs.send({
           from: { role: fromRole, repo: fromRepo },
           to: { role: toRole as Role, repo: toRepo },
-          kind: ((flags.kind as string) || 'event') as MessageKind,
+          kind,
           subject: String(flags.subject || '(no subject)'),
           body: typeof flags.body === 'string' ? flags.body : '',
           refs,

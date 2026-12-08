@@ -702,7 +702,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'escalate',
-      description: '把一条消息升级给用户（并记录原因）。',
+      description: '把一条告警升级给 main（并记录原因）。',
       roles: READ_ROLES,
       schema: { id: z.string(), reason: z.string() },
       handler: (args, ctx) => {
