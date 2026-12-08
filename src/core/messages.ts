@@ -641,7 +641,10 @@ export function relayPrompt(input: {
     size += block.join('\n').length;
   }
   if (omitted) lines.push('', `- 其余 ${omitted} 条消息未展开；在该会话用 inbox 查看。`);
-  lines.push('', '处理完对每条消息调用 ack_message(id, note="...")。');
+  lines.push(
+    '',
+    '收到后先对每条消息调用 read_message(id) → ack_message(id, note="...")，再开始处理；未 ack 的 blocking 消息会拦住后续操作。',
+  );
   if (hasQuestion) {
     lines.push(
       '问题状态：open → answered（提问方应用结论并回写）→ closed；只 answer 不 close 会一直未闭合。',

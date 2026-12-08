@@ -9,11 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.12.3] - 2026-12-08
 
+### Changed
+
+- The three skills, bootstrap hard rules and relay prompt now require
+  `read_message` + `ack_message` before acting on an alert, and route deployment
+  handoffs from implementation directly to `main` instead of looping through
+  todo/plan.
+
 ### Fixed
 
-- Messages addressed to `ops@repo` now appear in the relay even when the repo
-  has no `ops` role configured. The global row shows main on the left and ops on
-  the right; repo rows stay plan / todo / pending commits.
+- Deployment repos are identified only by the fixed ids `ops` and `infra`; other
+  repos no longer become ops targets via `role: ops`. The relay shows
+  `ops@ops`/`ops@infra` globally and ignores `ops@<code-repo>` messages.
 
 ## [1.12.2] - 2026-12-08
 

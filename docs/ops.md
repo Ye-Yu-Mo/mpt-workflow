@@ -13,14 +13,14 @@ normal component repository, give it its own lifecycle and evidence, and let
 
 ## Shape
 
-Add an `ops` repo to `program.yaml` (a sibling of the code repos, **not** the
-umbrella root):
+Add a dedicated deployment repo to `program.yaml` (a sibling of the code repos,
+**not** the umbrella root). Only the ids `ops` and `infra` are deployment repos;
+other repos do not get their own ops role:
 
 ```yaml
 repos:
-  - id: ops
+  - id: ops            # or infra
     path: ops
-    role: ops          # explicit; the conventional id `ops` also works
 ```
 
 Suggested layout:

@@ -48,6 +48,14 @@ that is already covered by a closed question and an existing TODO.
    scripts directly.
 7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
    coordination. Implementers write code.
+8. **Ack alerts first.** On receiving an alert, `read_message(id)` then
+   `ack_message(id)` before continuing. An unacked blocking alert is a stop
+   condition.
+9. **Deployment is a main-to-ops decision.** An implementation agent that
+   finishes work needing deploy/restart/rollback reports directly to main with
+   repo, milestone, SHA, target, artifact, rollback and verification. Do not
+   send it back and forth through todo or plan; main decides whether to call
+   `ops_request` or hand it to the ops agent.
 
 See [references/decision-ownership.md](references/decision-ownership.md) for
 the ownership matrix and escalation examples.
@@ -148,6 +156,7 @@ and rewrites.
 Before writing PLAN/TODO or delegating:
 
 - [ ] `bootstrap(role="main")`, `status`, `next`, `questions`, `inbox` read.
+- [ ] received alerts acked before planning.
 - [ ] request framed; scope/non-goals written.
 - [ ] every unknown listed with an owner.
 - [ ] user-owned questions asked one by one and answered.
@@ -155,6 +164,7 @@ Before writing PLAN/TODO or delegating:
 - [ ] brief contains decided scope, contract, acceptance and evidence.
 - [ ] no deploy/ssh/deploy-script action is planned outside `ops_request` or
   `incident_open`.
+- [ ] deployment handoffs go main -> ops, not through todo/plan loops.
 
 If any box is unchecked, stop and ask. Do not fill the gap with a default.
 

@@ -33,6 +33,20 @@ The project must still initialize and load the MCP server:
 mpt-workflow init --root /path/to/workspace --repo <repo> --install-hooks
 ```
 
+## Message and deployment rules
+
+All three playbooks share two hard rules:
+
+1. **Ack first.** On receiving an alert, call `read_message(id)` then
+   `ack_message(id)` before acting. An unacked blocking alert gates
+   claim/complete/accept/reject and ops transitions.
+2. **Deployment goes through main.** When implementation is done and needs
+   deploy/restart/rollback, report directly to `main` with repo, milestone, SHA,
+   target, artifact, rollback and verification. Do not bounce between todo and
+   plan; main decides whether to call `ops_request` or hand it to the ops agent.
+
+The relay station's copied prompt starts with the same acknowledgement step.
+
 ## Boundary
 
 - MCP/hooks refuse remote mutation commands, enforce ops/commit approval, and

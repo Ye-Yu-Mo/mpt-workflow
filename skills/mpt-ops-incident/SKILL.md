@@ -23,9 +23,30 @@ break-glass privilege with a mandatory postmortem.
 Main does not run ssh/deploy scripts directly. `evidence_run` and agent Bash
 refuse remote mutation commands (1.10+); do not try to bypass the guard.
 
+## Receiving an alert
+
+Read and ack before doing anything else:
+
+```text
+read_message(id="msg-...")
+ack_message(id="msg-...")
+```
+
+An unacked blocking alert gates claim/complete/accept/reject and ops
+transitions. After acking, inspect the target and evidence before proposing an
+operation.
+
+## Who coordinates deployment
+
+An implementation agent that finishes work needing deploy/restart/rollback
+reports **directly to `main`** with one alert (repo, milestone, SHA, target,
+artifact, rollback, verification). It does not negotiate back and forth with
+plan or todo. `main` owns the cross-repo order and either runs `ops_request`
+itself or hands it to the ops agent.
+
 ## Normal ops flow
 
-1. Confirm target, environment and artifact digest.
+1. Ack any open alert; confirm target, environment and artifact digest.
 2. Check preflight: health, disk, previous artifact, rollback.
 3. `ops_request` with target, summary, command, reason, artifact, rollback.
 4. User reviews the full command and approves:
@@ -48,7 +69,8 @@ and review fields.
 ## Incident flow
 
 1. `incident_open(kind="dev"|"ops", summary=..., severity=...)` by main/user.
-2. User is notified with the incident id and abort instructions.
+2. The dashboard shows the incident id and abort control; no message is sent to
+   the user.
 3. During the open window, main's `ops_request` is auto-approved and tagged.
 4. `ops_apply` still one-shot; evidence records the incident id.
 5. If needed, `incident_abort` by main/user; unused auto-approvals are revoked.
@@ -84,6 +106,7 @@ the window. See [references/rollback.md](references/rollback.md).
 
 ## Checklist
 
+- [ ] received alerts acked first
 - [ ] target/artifact/rollback known
 - [ ] command fully reviewed
 - [ ] user approved exact content

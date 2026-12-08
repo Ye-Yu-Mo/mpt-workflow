@@ -53,21 +53,27 @@ const ROLE_RULES: Record<Role, string[]> = {
     '硬规则：main 只做需求讨论、跨仓决策和伞仓文档；不写实现代码、不直接部署/重启/回滚。',
     '所有运维变更走 ops_request → 用户批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
     '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
+    '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
+    '实现 agent 报告需要部署时，由 main 直接决定 ops_request 或交给 ops，不要让 todo/plan 来回确认。',
   ],
   plan: [
     '硬规则：plan 写 PLAN/TODO 和文档，不写实现源码、不部署。',
     '有架构/范围/验收歧义时先 ask main 或 user；不要用消息代替决策。',
     '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → 用户批准。',
+    '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
   ],
   todo: [
     '硬规则：todo 只按 TODO 实现；不改 PLAN/TODO 状态，不验收自己的里程碑。',
     'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝，必须走 ops_request → 用户批准。',
     '有歧义先 ask plan；不要自行扩大范围或做架构决定。',
+    '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
+    '里程碑完成需要部署时直接 alert main，由 main 决定 ops_request；不要和 plan/todo 来回确认。',
   ],
   ops: [
     '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
     '部署/重启/回滚必须走 ops_request → 用户批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
+    '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
   ],
   user: ['你是用户，拥有最终批准权；agent 的 ops/commit 审批需要你确认。'],
 };
@@ -1284,7 +1290,7 @@ function meActor(ctx: Ctx): Actor {
 
 function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
   if (role === 'plan' || role === 'todo' || role === 'ops') {
-    const opsRepo = ctx.wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
+    const opsRepo = ctx.wf.cfg.repos.find((r) => r.id === 'ops' || r.id === 'infra')?.id;
     return {
       role,
       repo: repo || ctx.repo || (role === 'ops' ? opsRepo : undefined),

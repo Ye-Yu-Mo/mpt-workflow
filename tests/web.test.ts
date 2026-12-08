@@ -14,7 +14,7 @@ function git(cwd: string, args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
 }
 
-function fixture() {
+function fixture(extraRepos: string[] = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-web-'));
   const abs = path.join(root, 'repo-a');
   fs.mkdirSync(path.join(abs, 'docs'), { recursive: true });
@@ -37,7 +37,17 @@ function fixture() {
   git(abs, ['config', 'user.name', 't']);
   git(abs, ['add', '-A']);
   git(abs, ['commit', '-qm', 'init']);
-  init({ root, program: 'web-test', repos: ['repo-a'], adopt: true });
+  for (const id of extraRepos) {
+    const p = path.join(root, id);
+    fs.mkdirSync(path.join(p, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(p, 'docs/.gitkeep'), '');
+    git(p, ['init', '-q']);
+    git(p, ['config', 'user.email', 't@example.com']);
+    git(p, ['config', 'user.name', 't']);
+    git(p, ['add', '-A']);
+    git(p, ['commit', '-qm', 'init']);
+  }
+  init({ root, program: 'web-test', repos: ['repo-a', ...extraRepos], adopt: true });
   const wf = new Workflow(root);
   wf.msgs.send({
     from: { role: 'plan', repo: 'repo-a' },
@@ -51,7 +61,7 @@ function fixture() {
 }
 
 test('dashboard renders from a live API', async () => {
-  const { root, abs, wf } = fixture();
+  const { root, abs, wf } = fixture(['infra']);
   wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: { role: 'plan', repo: 'repo-a' },
@@ -61,7 +71,7 @@ test('dashboard renders from a live API', async () => {
   });
   wf.msgs.send({
     from: { role: 'main' },
-    to: { role: 'ops', repo: 'repo-a' },
+    to: { role: 'ops', repo: 'infra' },
     kind: 'alert',
     subject: 'ops-global-check',
     body: 'ops body',
@@ -169,7 +179,7 @@ test('dashboard renders from a live API', async () => {
       'version pill rendered',
     );
 
-    assert.equal(doc.querySelectorAll('#repos .repo').length, 1, 'repo cards');
+    assert.equal(doc.querySelectorAll('#repos .repo').length, 2, 'repo cards');
     assert.equal(doc.querySelectorAll('#repos .ms').length, 2, 'milestone chips');
     assert.equal(doc.querySelectorAll('#tiles .tile').length, 5, 'five stat tiles');
     assert.ok(doc.querySelectorAll('#next .row-item').length > 0, 'next actions');
@@ -441,7 +451,7 @@ test('batch approval API handles commits and ops requests', async () => {
 });
 
 test('relay API turns agent messages into pasteable prompts', async () => {
-  const { wf } = fixture();
+  const { wf } = fixture(['infra']);
   wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: { role: 'plan', repo: 'repo-a' },
@@ -465,10 +475,17 @@ test('relay API turns agent messages into pasteable prompts', async () => {
   });
   wf.msgs.send({
     from: { role: 'main' },
-    to: { role: 'ops', repo: 'repo-a' },
+    to: { role: 'ops', repo: 'infra' },
     kind: 'alert',
     subject: 'ops needs a global relay',
     body: 'ops body',
+  });
+  wf.msgs.send({
+    from: { role: 'main' },
+    to: { role: 'ops', repo: 'repo-a' },
+    kind: 'alert',
+    subject: 'ops on a non-deployment repo',
+    body: 'must not be relayed',
   });
 
   const server = await startWebServer(wf, 0);
@@ -499,9 +516,14 @@ test('relay API turns agent messages into pasteable prompts', async () => {
     const main = relay.targets.find((t) => t.actor.role === 'main');
     assert.ok(main);
     assert.ok(main.messages.some((m) => m.subject === 'M1 is ready for review'));
-    const ops = relay.targets.find((t) => t.actor.role === 'ops' && t.actor.repo === 'repo-a');
-    assert.ok(ops, 'ops@repo-a should have a relay target even without an ops repo role');
+    const ops = relay.targets.find((t) => t.actor.role === 'ops' && t.actor.repo === 'infra');
+    assert.ok(ops, 'ops@infra should have a relay target');
     assert.ok(ops.messages.some((m) => m.subject === 'ops needs a global relay'));
+    assert.equal(
+      relay.targets.some((t) => t.actor.role === 'ops' && t.actor.repo === 'repo-a'),
+      false,
+      'non-deployment repos have no ops target',
+    );
   } finally {
     await server.close();
   }
