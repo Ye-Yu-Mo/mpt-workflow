@@ -1,5 +1,4 @@
 program: example-minimal
-active_repo: demo-service
 repos:
   - id: demo-service
     path: demo-service

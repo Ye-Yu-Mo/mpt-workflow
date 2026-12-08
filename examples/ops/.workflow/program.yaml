@@ -1,5 +1,4 @@
 program: example-ops
-active_repo: ops
 repos:
   - id: ops
     path: ops

@@ -1,5 +1,9 @@
 # Field notes: running mpt-workflow on a 4-repo, 8-milestone program
 
+> Historical note: written before v1.12. The active-repo serial lock described
+> here was removed in v1.12; repos now advance in parallel, messages are
+> alert-only, and `phase_activate` became `phase_update`.
+
 > Written after a real two-day rollout: 4 repos, 5 roles/sessions, ~30
 > milestones, 4 contract revisions and a production-like acceptance run.
 > Intended as a companion to the README, not a replacement.

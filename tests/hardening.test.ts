@@ -192,7 +192,6 @@ contracts: []
   const wf = new Workflow(root);
   assert.deepEqual(wf.repoRefs(), []);
   assert.throws(() => wf.repoConfig('root'), /保留 id/);
-  assert.throws(() => wf.setActiveRepo('root'), /保留 id/);
   assert.ok(wf.doctor().some((f) => f.code === 'reserved-repo' && f.level === 'FAIL'));
 });
 

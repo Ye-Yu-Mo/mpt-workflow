@@ -38,10 +38,13 @@ import {
 import { dirSize, formatBytes } from './gc.js';
 import {
   allChangedFiles,
+  changedPathsBetween,
   diffStatStaged,
   commit as gitCommit,
   gitInfo,
   gitlinkPaths,
+  isAncestor,
+  overlayTree,
   readTreeToIndex,
   renamedFiles,
   resetPaths,
@@ -105,7 +108,6 @@ import {
   listApprovals,
   logEvent,
   resolveApproval,
-  supersedeApprovals,
   withLock,
   writeApproval,
 } from './state.js';
@@ -243,8 +245,11 @@ export class Workflow {
     return { role, repo };
   }
 
-  /** Idempotent workflow event; never fails the state transition. */
-  private notifyEvent(input: {
+  /**
+   * Workflow transitions no longer emit messages. Agents read status/next/
+   * questions; the only message type left is an explicit agent alert.
+   */
+  private notifyEvent(_input: {
     from: Role;
     repo?: string;
     to: Actor[];
@@ -255,30 +260,29 @@ export class Workflow {
     blocking?: boolean;
     key: string;
   }): void {
-    try {
-      this.msgs.emit({
-        from: { role: input.from, repo: input.repo },
-        to: input.to,
-        kind: input.kind,
-        subject: input.subject,
-        body: input.body,
-        refs: input.refs,
-        blocking: input.blocking,
-        repo: input.repo,
-        idempotencyBase: `${this.cfg.program}:${input.key}`,
-      });
-    } catch {
-      /* notification must not break the state machine */
-    }
+    // intentionally empty
   }
 
   /** Unacked blocking messages for an actor; used to gate transitions. */
   private assertNotBlocked(role: Role, repoId: string): void {
-    const blocked = this.msgs.blockingFor({ role, repo: repoId });
+    const blockedMessages = this.msgs.blockingFor({ role, repo: repoId });
+    if (blockedMessages.length) {
+      throw new Error(
+        `有未处理的 blocking 告警，先读并 ack：${blockedMessages.map((m) => m.id).join(', ')}\n` +
+          blockedMessages.map((m) => `  ${m.id}  ${m.subject}`).join('\n'),
+      );
+    }
+    // Questions are the source of truth; blocking ones gate the addressee even
+    // though they no longer create messages.
+    const blocked = this.allQuestions().filter((q) => {
+      if (!q.blocking || q.status !== 'open') return false;
+      if (String(q.to).toLowerCase() !== role) return false;
+      return role === 'main' ? true : q.repo === repoId;
+    });
     if (blocked.length) {
       throw new Error(
-        `有未处理的 blocking 消息，先读并 ack：${blocked.map((m) => m.id).join(', ')}\n` +
-          blocked.map((m) => `  ${m.id}  ${m.subject}`).join('\n'),
+        `有未回答的 blocking 问题，先回答或关闭：${blocked.map((q) => q.id).join(', ')}\n` +
+          blocked.map((q) => `  ${q.id}  ${q.context.split('\n')[0].slice(0, 120)}`).join('\n'),
       );
     }
   }
@@ -356,26 +360,11 @@ export class Workflow {
     return this.allQuestions().find((q) => q.id === id) || null;
   }
 
-  /** Answer a question: update the file, notify the asker, clear the blocker. */
+  /** Answer a question: update the file and clear the blocker. */
   answerQuestion(q: Question, answer: string, resolution: string | undefined, by: Actor): void {
     withLock(this.root, 'questions', () =>
       updateQuestion(q.file, q.id, { status: 'answered', answer, resolution }),
     );
-    const asker = actorFromRole(String(q.from), q.repo);
-    try {
-      this.msgs.send({
-        from: by,
-        to: asker,
-        kind: 'answer',
-        subject: `${q.id} 已回答：${q.context.split('\n')[0].slice(0, 80)}`,
-        body: answer,
-        refs: { question_id: q.id, repo: q.repo || '' },
-        idempotency_key: `${this.cfg.program}:answer:${q.id}`,
-        repo: q.repo,
-      });
-    } catch {
-      /* the file is updated; notification is best-effort */
-    }
     // Clear the blocker for whoever the question was addressed to, even when a
     // human answered on their behalf (e.g. the user answering a PLAN question).
     this.msgs.ackByRef(by, 'question_id', q.id);
@@ -385,28 +374,13 @@ export class Workflow {
     }
   }
 
-  /** Close a question: update the file, notify the other party. */
+  /** Close a question: update the file and clear both sides. */
   closeQuestion(q: Question, resolution: string | undefined, by: Actor): void {
     withLock(this.root, 'questions', () =>
       updateQuestion(q.file, q.id, { status: 'closed', resolution }),
     );
     const asker = actorFromRole(String(q.from), q.repo);
     const addressee = actorFromRole(String(q.to), q.repo);
-    const other = actorKey(by) === actorKey(asker) ? addressee : asker;
-    try {
-      this.msgs.send({
-        from: by,
-        to: other,
-        kind: 'event',
-        subject: `${q.id} 已关闭`,
-        body: q.resolution || resolution || '',
-        refs: { question_id: q.id, repo: q.repo || '' },
-        idempotency_key: `${this.cfg.program}:close:${q.id}`,
-        repo: q.repo,
-      });
-    } catch {
-      /* best-effort */
-    }
     // Closing (even without an answer) must clear the blocking message on both
     // sides; otherwise the addressee stays gated by a question that is gone.
     for (const actor of [by, asker, addressee]) {
@@ -547,7 +521,6 @@ export class Workflow {
     return {
       program: this.cfg.program,
       root: this.root,
-      activeRepo: this.cfg.active_repo,
       session: this.sessionIdentity(),
       config: {
         path: configPath(this.root),
@@ -968,155 +941,116 @@ export class Workflow {
       }
     }
 
-    const activeId = this.cfg.active_repo;
-    if (!activeId) {
-      const nextPhase = this.cfg.phases.find((p) => p.status !== 'accepted' && p.status !== 'done');
-      out.push({
-        actor: 'main',
-        action: '激活一个仓',
-        detail: nextPhase
-          ? `程序阶段 ${nextPhase.id}「${nextPhase.title}」尚未完成；选择一个仓开始`
-          : '所有阶段已完成，准备最终验收',
-        blocking: false,
-      });
-      return out;
+    // Every repo advances independently; there is no global active-repo lock.
+    for (const repo of repos) {
+      const repoId = repo.id;
+      const pendingCommit = repo.milestones.filter((x) => x.status === 'accepted');
+      if (pendingCommit.length) {
+        out.push({
+          actor: 'user',
+          action: '评审并 commit',
+          detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交`,
+          repo: repoId,
+          milestone: pendingCommit[pendingCommit.length - 1].id,
+          blocking: false,
+        });
+        continue;
+      }
+
+      if (repo.milestones.length === 0) {
+        out.push({
+          actor: 'plan',
+          action: '补 PLAN.md / 里程碑',
+          detail: `${repoId} 没有解析到任何 M；先写 PLAN 的里程碑总览和 TODO-M1`,
+          repo: repoId,
+          blocking: false,
+        });
+        continue;
+      }
+
+      const m = repo.currentMilestone;
+      if (!m) {
+        out.push({
+          actor: 'main',
+          action: '仓内里程碑收尾',
+          detail: `${repoId} 所有 M 已验收；确认后进入阶段验收`,
+          repo: repoId,
+          blocking: false,
+        });
+        continue;
+      }
+
+      const worker: Role = this.repoIsOps(repoId) ? 'ops' : 'todo';
+      const planner: Role = this.repoIsOps(repoId) ? 'ops' : 'plan';
+      const base = { repo: repoId, milestone: m.id, blocking: false };
+      switch (m.status) {
+        case 'planned':
+          out.push({
+            ...base,
+            actor: planner,
+            action: `写 TODO-${m.id}.md`,
+            detail: `${repoId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
+          });
+          break;
+        case 'todo_ready':
+          out.push({
+            ...base,
+            actor: worker,
+            action: `claim 并实现 ${m.id}`,
+            detail: `${repoId} / ${m.id}「${m.title}」TODO 已就绪`,
+          });
+          break;
+        case 'implementing':
+          out.push({
+            ...base,
+            actor: worker,
+            action: `实现并用 evidence_run 记录证据`,
+            detail: `${repoId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
+          });
+          break;
+        case 'review':
+          out.push({
+            ...base,
+            actor: this.repoIsOps(repoId) ? 'main' : 'plan',
+            action: `验收 ${m.id}`,
+            detail: `${repoId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
+          });
+          break;
+        case 'rejected':
+          out.push({
+            ...base,
+            actor: worker,
+            action: `按打回意见返工 ${m.id}`,
+            detail: `${repoId} / ${m.id}「${m.title}」已被打回`,
+          });
+          break;
+        case 'accepted':
+        case 'committed':
+          out.push({
+            ...base,
+            actor: 'user',
+            action: '评审并通过 commit',
+            detail: `${repoId} / ${m.id} 已验收，等待用户 review diff 后提权提交`,
+          });
+          break;
+      }
     }
 
-    const active = repos.find((r) => r.id === activeId);
-    if (!active) {
+    if (repos.length === 0) {
       out.push({
         actor: 'main',
-        action: '修正配置',
-        detail: `active_repo=${activeId} 不在 repos 列表中`,
+        action: '配置仓库',
+        detail: 'program.yaml 还没有 repos',
         blocking: true,
       });
-      return out;
     }
 
-    const pendingCommit = active.milestones.filter((x) => x.status === 'accepted');
-    if (pendingCommit.length) {
-      out.push({
-        actor: 'user',
-        action: '评审并 commit',
-        detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交`,
-        repo: activeId,
-        milestone: pendingCommit[pendingCommit.length - 1].id,
-        blocking: false,
-      });
-      return out;
-    }
-
-    const m = active.currentMilestone;
-    if (active.milestones.length === 0) {
-      out.push({
-        actor: 'plan',
-        action: '补 PLAN.md / 里程碑',
-        detail: `${activeId} 没有解析到任何 M；先写 PLAN 的里程碑总览和 TODO-M1`,
-        repo: activeId,
-        blocking: false,
-      });
-      return out;
-    }
-    if (!m) {
-      out.push({
-        actor: 'main',
-        action: '阶段收尾',
-        detail: `${activeId} 所有 M 已验收；确认后 activate 下一个仓或进行阶段验收`,
-        repo: activeId,
-        blocking: false,
-      });
-      return out;
-    }
-
-    const worker: Role = this.repoIsOps(activeId) ? 'ops' : 'todo';
-    const planner: Role = this.repoIsOps(activeId) ? 'ops' : 'plan';
-    const base = { repo: activeId, milestone: m.id, blocking: false };
-    switch (m.status) {
-      case 'planned':
-        out.push({
-          ...base,
-          actor: planner,
-          action: `写 TODO-${m.id}.md`,
-          detail: `${activeId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
-        });
-        break;
-      case 'todo_ready':
-        out.push({
-          ...base,
-          actor: worker,
-          action: `claim 并实现 ${m.id}`,
-          detail: `${activeId} / ${m.id}「${m.title}」TODO 已就绪`,
-        });
-        break;
-      case 'implementing':
-        out.push({
-          ...base,
-          actor: worker,
-          action: `实现并用 evidence_run 记录证据`,
-          detail: `${activeId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
-        });
-        break;
-      case 'review':
-        out.push({
-          ...base,
-          actor: this.repoIsOps(activeId) ? 'main' : 'plan',
-          action: `验收 ${m.id}`,
-          detail: `${activeId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
-        });
-        break;
-      case 'rejected':
-        out.push({
-          ...base,
-          actor: worker,
-          action: `按打回意见返工 ${m.id}`,
-          detail: `${activeId} / ${m.id}「${m.title}」已被打回`,
-        });
-        break;
-      case 'accepted':
-      case 'committed':
-        out.push({
-          ...base,
-          actor: 'user',
-          action: '评审并通过 commit',
-          detail: `${activeId} / ${m.id} 已验收，等待用户 review diff 后提权提交`,
-        });
-        break;
-    }
-
-    const repoBlocking = blocking.filter((q) => q.to === 'PLAN' || q.to === 'main');
-    if (repoBlocking.length === 0) {
-      // no-op; kept for clarity
-    }
     return out;
   }
 
   /* --------------------------- mutations ---------------------------- */
 
-  setActiveRepo(id: string | null): void {
-    if (id === ROOT_REPO_ID) {
-      throw new Error(`'${ROOT_REPO_ID}' 是伞仓保留 id，不能作为 active_repo`);
-    }
-    if (id !== null) {
-      const ref = this.repoRef(id); // validate
-      if (!exists(ref.abs)) throw new Error(`仓库目录不存在: ${ref.abs}`);
-    }
-    withLock(this.root, 'program', () => {
-      const fresh = loadConfig(this.root);
-      if (fresh) this.cfg = fresh;
-      this.cfg.active_repo = id;
-      this.save();
-    });
-    // Active repo is global status; it is visible via status/next and should
-    // not spam every agent's inbox (or the relay station).
-    logEvent(this.root, {
-      role: 'main',
-      tool: 'set_active_repo',
-      repo: id ?? undefined,
-      ok: true,
-    });
-  }
-
-  /** Validate a phase activation without writing (used before the repo lock). */
+  /** Validate a phase activation without writing. */
   assertPhaseActivation(id: string, acceptPrevious = false): void {
     const p = this.cfg.phases.find((x) => x.id === id);
     if (!p) throw new Error(`未知阶段 ${id}`);
@@ -1180,13 +1114,6 @@ export class Workflow {
     return { abs, doc };
   }
 
-  private assertActiveRepo(repoId: string): void {
-    const active = this.cfg.active_repo;
-    if (active && active !== repoId) {
-      throw new Error(`仓库 ${repoId} 不是 active_repo（当前 ${active}）；先 activate ${repoId}`);
-    }
-  }
-
   claim(repoId: string, milestone: string, role: Role): MilestoneState {
     this.assertMilestoneId(milestone);
     return withLock(this.root, `todo-${repoId}-${milestone}`, () =>
@@ -1195,7 +1122,6 @@ export class Workflow {
   }
 
   private claimUnlocked(repoId: string, milestone: string, role: Role): MilestoneState {
-    this.assertActiveRepo(repoId);
     this.assertNotBlocked(role, repoId);
     const { abs, doc } = this.requireTodo(repoId, milestone);
     if (!['todo_ready', 'rejected', 'planned'].includes(doc.status)) {
@@ -1224,7 +1150,6 @@ export class Workflow {
   }
 
   private completeUnlocked(repoId: string, milestone: string, role: Role): MilestoneState {
-    this.assertActiveRepo(repoId);
     this.assertNotBlocked(role, repoId);
     const { abs, doc } = this.requireTodo(repoId, milestone);
     if (doc.status !== 'implementing') {
@@ -1284,7 +1209,6 @@ export class Workflow {
     role: Role,
     opts: { note?: string; force?: boolean } = {},
   ): MilestoneState {
-    this.assertActiveRepo(repoId);
     if (role !== 'plan' && role !== 'main') {
       throw new Error(`只有 PLAN/主 agent 能验收；当前角色 ${role}`);
     }
@@ -1360,7 +1284,6 @@ export class Workflow {
     role: Role,
     reason: string,
   ): MilestoneState {
-    this.assertActiveRepo(repoId);
     if (role !== 'plan' && role !== 'main') {
       throw new Error(`只有 PLAN/主 agent 能打回；当前角色 ${role}`);
     }
@@ -1436,7 +1359,6 @@ export class Workflow {
       if (mutation) throw new Error(opsMutationMessage(mutation.reason));
     }
     const ref = this.repoRef(repoId);
-    this.assertActiveRepo(repoId);
     this.requireTodo(repoId, milestone); // validate early
     const cwd = input.cwd ? path.resolve(ref.abs, input.cwd) : ref.abs;
     if (!within(ref.abs, cwd)) throw new Error(`evidence cwd 必须在仓库内: ${cwd}`);
@@ -1608,7 +1530,17 @@ export class Workflow {
       };
       if (allow.allowPaths?.length) env.WF_ALLOW_PATHS = allow.allowPaths.join(',');
       if (allow.allowReason) env.WF_ALLOW_REASON = allow.allowReason;
-      const read = readTreeToIndex(repoAbs, a.staged_tree, env);
+      // If HEAD moved, apply only the approved paths on top of the current
+      // commit; newer commits must have touched disjoint files.
+      const headBefore = gitInfo(repoAbs).head;
+      let tree = a.staged_tree;
+      if (a.base_head && headBefore !== a.base_head) {
+        const merged = overlayTree(repoAbs, headBefore, a.staged_tree, a.files, env);
+        if (!merged.ok) throw new Error(`git update-index 失败: ${merged.err || merged.out}`);
+        tree = merged.out.trim();
+        if (!tree) throw new Error('无法构造并行提交的 tree');
+      }
+      const read = readTreeToIndex(repoAbs, tree, env);
       if (!read.ok) throw new Error(`git read-tree 失败: ${read.err}`);
       const res = gitCommit(repoAbs, a.message, env);
       if (!res.ok) throw new Error(`git commit 失败: ${res.err || res.out}`);
@@ -1760,7 +1692,6 @@ export class Workflow {
             files,
             requested_by: input.role,
           });
-          supersedeApprovals(this.root, ROOT_REPO_ID, created.id);
           return created;
         });
         logEvent(this.root, {
@@ -1823,7 +1754,6 @@ export class Workflow {
           files,
           requested_by: input.role,
         });
-        supersedeApprovals(this.root, input.repoId, created.id);
         return created;
       });
       logEvent(this.root, {
@@ -1853,6 +1783,43 @@ export class Workflow {
     }
   }
 
+  /**
+   * Why an approval can no longer be applied, or null when it is still valid.
+   * Snapshot approvals survive a moved HEAD when disjoint files changed.
+   */
+  approvalProblem(a: Approval): string | null {
+    if (a.used_at) return '已提交';
+    if (a.canceled_at) return '已取消';
+    if (a.superseded_at) return `已被 ${a.superseded_by ?? '新的 commit_request'} 取代`;
+    const ref = this.repoRef(a.repo);
+    if (!a.staged_tree) {
+      const current = workingTreeHash(ref.abs);
+      return current === a.tree_hash ? null : `工作区内容已变化（审批时 ${a.tree_hash}）`;
+    }
+    if (!treeExists(ref.abs, a.staged_tree)) return '审批快照不存在';
+    if (!a.base_head) return null;
+    const head = gitInfo(ref.abs).head;
+    if (head === a.base_head) return null;
+    if (!isAncestor(ref.abs, a.base_head, head)) return '分支历史已变化';
+    const changed = new Set(changedPathsBetween(ref.abs, a.base_head, head));
+    const overlap = a.files.filter((f) => changed.has(f));
+    if (overlap.length) {
+      return `文件已被其他提交修改：${overlap.join(', ')}；请重新 commit_request`;
+    }
+    return null;
+  }
+
+  /**
+   * A snapshot approval can still be applied when HEAD moved, as long as the
+   * commits in between touched paths disjoint from the approved snapshot.
+   */
+  private assertSnapshotApplicable(a: Approval, _repoAbs: string): void {
+    const problem = this.approvalProblem(a);
+    if (problem && problem !== '已提交' && problem !== '已取消') {
+      throw new Error(problem);
+    }
+  }
+
   approve(id: string, by = 'user'): Approval {
     const a = resolveApproval(this.root, id);
     if (!a) throw new Error(`审批 ${id} 不存在`);
@@ -1865,13 +1832,9 @@ export class Workflow {
     }
     const ref = this.repoRef(a.repo);
     if (a.staged_tree) {
-      // New model: the reviewed snapshot is an immutable tree object. The
-      // real index/worktree may keep changing; only the branch base must match.
-      if (a.base_head && gitInfo(ref.abs).head !== a.base_head) {
-        throw new Error(
-          `分支在请求后已前进（请求 ${a.base_head.slice(0, 8)}）；请重新 commit_request`,
-        );
-      }
+      // The reviewed snapshot is an immutable tree object. The branch may have
+      // advanced, but only if the newer commits touched disjoint files.
+      this.assertSnapshotApplicable(a, ref.abs);
       if (!treeExists(ref.abs, a.staged_tree)) {
         throw new Error(`审批快照 ${a.staged_tree.slice(0, 8)} 不存在；请重新 commit_request`);
       }
@@ -1900,6 +1863,18 @@ export class Workflow {
       /* the approval is recorded; notification cleanup is best-effort */
     }
     return a;
+  }
+
+  /** Approve several commit snapshots in one action; each result is reported. */
+  approveMany(ids: string[], by = 'user'): { id: string; ok: boolean; error?: string }[] {
+    return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean))).map((id) => {
+      try {
+        this.approve(id, by);
+        return { id, ok: true };
+      } catch (e) {
+        return { id, ok: false, error: (e as Error).message };
+      }
+    });
   }
 
   /** Cancel a pending approval (user action); it can no longer be approved/committed. */
@@ -1954,11 +1929,7 @@ export class Workflow {
     let files: string[];
     let dryHash: string;
     if (a.staged_tree) {
-      if (a.base_head && gitInfo(ref.abs).head !== a.base_head) {
-        throw new Error(
-          `分支在请求后已前进（请求 ${a.base_head.slice(0, 8)}）；请重新 commit_request 并批准`,
-        );
-      }
+      this.assertSnapshotApplicable(a, ref.abs);
       if (!treeExists(ref.abs, a.staged_tree)) {
         throw new Error(`审批快照 ${a.staged_tree.slice(0, 8)} 不存在；请重新 commit_request`);
       }
@@ -2184,6 +2155,27 @@ export class Workflow {
     }
   }
 
+  /** Approve several ops requests in one action; each result is reported. */
+  approveOpsMany(
+    items: { id: string; hash?: string }[],
+    by = 'user',
+  ): { id: string; ok: boolean; error?: string }[] {
+    const seen = new Set<string>();
+    const out: { id: string; ok: boolean; error?: string }[] = [];
+    for (const item of items) {
+      const id = item.id.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      try {
+        this.approveOps(id, by, item.hash);
+        out.push({ id, ok: true });
+      } catch (e) {
+        out.push({ id, ok: false, error: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
   cancelOps(id: string, by = 'user', reason?: string): OpsApproval {
     const initial = resolveOpsApproval(this.root, id);
     if (!initial) throw new Error(`运维审批 ${id} 不存在`);
@@ -2401,23 +2393,6 @@ export class Workflow {
         code: 'legacy-lease',
         message: '存在旧的全局角色文件 runtime/role.json',
         hint: '1.0 起角色按会话存储；可删除该文件，改用 bootstrap 或 WF_ROLE/WF_REPO',
-      });
-    }
-
-    const active = this.cfg.active_repo;
-    if (active && !this.cfg.repos.some((r) => r.id === active)) {
-      push({
-        level: 'FAIL',
-        code: 'active-repo',
-        message: `active_repo=${active} 不在 repos 列表`,
-      });
-    }
-    if (!active) {
-      push({
-        level: 'WARN',
-        code: 'active-repo',
-        message: '没有激活的仓库，所有实现工作都会停滞',
-        hint: 'mpt-workflow activate <repo>',
       });
     }
 

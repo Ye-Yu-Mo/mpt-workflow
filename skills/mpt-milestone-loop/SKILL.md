@@ -24,7 +24,7 @@ If you are not sure which role you are: `bootstrap(...)`, then `status`.
 
 1. Read `status`, `next`, `doctor`, `questions`, `inbox`.
 2. Check `PLAN.md` and the TODO list. Do not create a duplicate milestone.
-3. Confirm the contract version/SHA and the active repo.
+3. Confirm the contract version/SHA and the current phase.
 4. If a user-owned decision is open, stop; see `mpt-main-intake`.
 5. If `governance.require_intake: true`, a new milestone/TODO needs an
    answered/closed question to the user.
@@ -76,8 +76,9 @@ Do not start implementation if scope_check fails.
 milestone_claim(repo="repo", milestone="M8")
 ```
 
-Only the current milestone is claimable; the active repo lock is serial. If the
-repo is not active, ask main to `phase_activate` it; do not edit files first.
+Only the current milestone in each repo is claimable. Repos advance in parallel;
+there is no active-repo lock, so do not wait for another repo to finish. If a
+blocking question or alert is open, answer/ack it before editing files.
 
 ### 3. Implement within scope
 
@@ -115,17 +116,20 @@ commit_request(repo="repo", message="feat(M8): ...", files=[...])
 commit(approval="ap-...", repo="repo")
 ```
 
-The approval binds an exact staged tree. If the index changes, the approval is
-stale; re-request. Never push.
+The approval binds an exact staged tree. If the branch advances, the snapshot
+still applies only when the newer commits touched disjoint files; otherwise
+re-request. Multiple requests may be pending and can be batch-approved. Never
+push.
 
 See [references/acceptance-and-commit.md](references/acceptance-and-commit.md)
 for stale/partial/rename cases.
 
-## Questions and handoffs
+## Questions and alerts
 
 - A decision needs a user: `ask(to="user", blocking=true)`.
 - A plan/todo clarification: `ask(to="plan"|"main")`.
-- Task assignment: `handoff`, not `question`.
+- Task assignment is PLAN/TODO state, not a message; read `next`.
+- Only urgent blockers use `send_message(kind="alert")`.
 - One `ask` is one decision. Batch questions in the question board.
 - Close with a resolution after applying the answer.
 

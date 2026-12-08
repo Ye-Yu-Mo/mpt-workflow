@@ -95,7 +95,7 @@ header.top {
   flex-wrap: wrap;
 }
 .brand { min-width: 0; }
-.brand h1, .brand .sub, .top-tools, .pill, #active-repo, #incident-msg, #incident-msg code { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+.brand h1, .brand .sub, .top-tools, .pill, #incident-msg, #incident-msg code { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 220px; }
 .brand .mark {
   width: 26px; height: 26px; border-radius: 7px;
@@ -390,7 +390,6 @@ details.ms-detail[open] summary::before { content: "▾"; }
     </div>
     <div class="top-tools">
       <span class="pill" id="version" hidden></span>
-      <span class="pill" id="active-repo"><span class="dot"></span><span>无 active repo</span></span>
       <label class="pill" title="自动刷新不会在你输入或查看详情时打断">
         <input type="checkbox" id="autorefresh" checked /> 自动刷新
       </label>
@@ -421,7 +420,9 @@ details.ms-detail[open] summary::before { content: "▾"; }
   </section>
 
   <section class="card" id="ops-card" style="margin-bottom:20px" hidden>
-    <div class="card-head"><h2>运维审批 · 部署/重启/回滚</h2><span class="count" id="ops-count"></span></div>
+    <div class="card-head"><h2>运维审批 · 部署/重启/回滚</h2><span class="count" id="ops-count"></span>
+      <button class="btn ghost" id="ops-approve-selected" style="margin-left:auto">批量批准</button>
+    </div>
     <div class="msg-help">
       不可逆操作必须由用户批准。确认目标、命令、artifact 和回滚方案后再批准；批准后 agent 才能
       <code>ops_apply</code>，命令只会执行一次。
@@ -465,12 +466,11 @@ details.ms-detail[open] summary::before { content: "▾"; }
 
     <aside class="col">
       <section class="card">
-        <div class="card-head"><h2>消息 · 发给 user</h2><span class="count" id="message-count"></span></div>
+        <div class="card-head"><h2>历史消息</h2><span class="count" id="message-count"></span></div>
         <div class="msg-filters" id="message-filters"></div>
         <div class="msg-help">
-          发给 <b>user</b> 的消息是给你看的。<b>仅标记已读</b> 只改变未读状态；
-          <b>确认已处理</b>（ack）才会解除 blocking。审批请求的详情和操作在右侧
-          「待批准提交」，批准后会自动 ack 这条通知。
+          消息系统现在只允许 agent 之间的 <b>alert</b>，不再给用户发通知。
+          审批和问题请直接在对应卡片处理；这里只保留旧消息记录。
         </div>
         <div class="list" id="messages"></div>
       </section>
@@ -482,7 +482,8 @@ details.ms-detail[open] summary::before { content: "▾"; }
 
       <section class="card">
         <div class="card-head"><h2>待批准提交</h2><span class="count" id="approval-count"></span>
-          <label class="pill" style="margin-left:auto;cursor:pointer">
+          <button class="btn ghost" id="approve-selected" style="margin-left:auto">批量批准</button>
+          <label class="pill" style="margin-left:8px;cursor:pointer">
             <input type="checkbox" id="show-stale-approvals" style="margin:0" /> 显示已失效
           </label>
         </div>
@@ -502,7 +503,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
   </div>
 
   <div class="footer">
-    <span>本地看板（仅 127.0.0.1）· 写操作：回答/关闭问题、批准提交、批准/取消运维操作、ack 消息、切换 active repo</span>
+    <span>本地看板（仅 127.0.0.1）· 写操作：回答/关闭问题、批准提交、批量批准、批准/取消运维操作、ack 告警</span>
     <span>数据源：Markdown + .workflow/runtime</span>
     <span id="auto-state" aria-live="polite"></span>
     <span id="generated"></span>
@@ -638,7 +639,7 @@ function captureFocus() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
   const refocus = (node) => (node ?? $('#refresh'))?.focus();
-  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-activate', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel', 'data-md-approve', 'data-md-cancel', 'data-cancel-msg']) {
+  for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel', 'data-md-approve', 'data-md-cancel', 'data-cancel-msg']) {
     const v = a.getAttribute(attr);
     if (v) {
       return () => {
@@ -724,17 +725,13 @@ function renderTiles(st) {
   if (st.version) { ver.hidden = false; ver.textContent = 'v' + st.version; }
   else ver.hidden = true;
 
-  const active = $('#active-repo');
-  active.classList.toggle('active', !!st.activeRepo);
-  active.innerHTML = `<span class="dot"></span><span>${st.activeRepo ? 'active: ' + esc(st.activeRepo) : '无 active repo'}</span>`;
-
   const blocking = st.blockingQuestions.length;
   const inProgress = milestones.filter(m => ['implementing', 'review'].includes(m.status)).length;
   const dirty = st.repos.filter(r => r.git.dirty).length;
 
   const tiles = [
     { label: '阻塞问题', value: blocking, hint: blocking ? '实现必须先停下回答' : '没有阻塞', sym: blocking ? 'crit' : 'good', ch: blocking ? '!' : '✓' },
-    { label: '未读消息', value: messagesData.unread, hint: messagesData.blocking.length ? `${messagesData.blocking.length} 条 blocking` : 'inbox 里没有新消息', sym: messagesData.blocking.length ? 'crit' : messagesData.unread ? 'info' : 'good', ch: messagesData.blocking.length ? '!' : '●' },
+    { label: '未读告警', value: messagesData.unread, hint: messagesData.blocking.length ? `${messagesData.blocking.length} 条 blocking` : '没有未读告警', sym: messagesData.blocking.length ? 'crit' : messagesData.unread ? 'info' : 'good', ch: messagesData.blocking.length ? '!' : '●' },
     { label: '进行中的 M', value: inProgress, hint: '实现中 + 待验收', sym: 'info', ch: '◐' },
     { label: '待批准提交', value: (window.__approvals || []).filter(a => !a.used_at && !a.superseded_at && !a.canceled_at && !a.stale).length, hint: '需要用户 review diff', sym: 'warn', ch: '!' },
     { label: '工作区有改动', value: dirty + ' / ' + st.repos.length, hint: '仓库未提交状态', sym: dirty ? 'warn' : 'good', ch: dirty ? '●' : '✓' },
@@ -774,27 +771,10 @@ function renderRepos(st) {
     const head = el('div', 'repo-head');
     head.innerHTML = `
       <h3>${esc(r.id)}</h3>
-      ${st.activeRepo === r.id
-        ? '<span class="pill active"><span class="dot"></span>active</span>'
-        : `<button class="btn ghost" data-activate="${esc(r.id)}">设为 active</button>`}
       <span class="repo-meta">${esc(r.git.branch || '?')}@${esc(r.git.shortHead || '?')}
         ${r.git.dirty ? '<span class="dirty"> · dirty ' + (r.git.changed.length + r.git.untracked.length) + '</span>' : ''}
       </span>
       <span class="repo-meta" style="margin-left:auto">${done}/${total} M</span>`;
-    const activate = head.querySelector('[data-activate]');
-    if (activate) {
-      activate.onclick = async () => {
-        activate.disabled = true;
-        try {
-          await post('/api/activate', { repo: r.id });
-          showToast(`active repo = ${r.id}`, 'ok');
-          await load();
-        } catch (e) {
-          showToast('激活失败：' + e.message);
-          activate.disabled = false;
-        }
-      };
-    }
     wrap.appendChild(head);
 
     const meter = el('div', 'meter');
@@ -1396,7 +1376,7 @@ function renderOpsApprovals() {
     const r = el('div', 'row-item');
     r.innerHTML = `
       <div class="v" style="flex:1">
-        <div class="ops-head"><code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
+        <div class="ops-head">${a.state === 'pending' && !inFlight ? `<input type="checkbox" data-ops-select="${esc(a.id)}" data-ops-hash="${esc(a.content_hash || '')}" style="margin-right:6px" aria-label="选择 ${esc(a.id)}">` : ''}<code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
         <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${esc(when)}${timeout}${a.incident_id ? ` · 事故 ${esc(a.incident_id)}` : ''}</div>
         <div class="ops-summary">
           ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
@@ -1427,6 +1407,23 @@ function renderOpsApprovals() {
     };
     box.appendChild(r);
   }
+  const batch = $('#ops-approve-selected');
+  if (batch) batch.onclick = async () => {
+    const nodes = [...box.querySelectorAll('[data-ops-select]:checked')];
+    const items = nodes.map(x => ({ id: x.dataset.opsSelect, hash: x.dataset.opsHash || undefined }));
+    if (!items.length) { showToast('先勾选要批准的运维操作'); return; }
+    if (!window.confirm(`批准 ${items.length} 个运维操作？请确认每条命令都已审阅。`)) return;
+    batch.disabled = true;
+    try {
+      const out = await post('/api/ops/approve', { items });
+      const results = out.results || [];
+      const ok = results.filter(x => x.ok).length;
+      const failed = results.filter(x => !x.ok);
+      showToast(`已批准 ${ok} 个${failed.length ? `，失败 ${failed.length} 个：${failed[0].error || ''}` : ''}`, failed.length ? '' : 'ok');
+      await load();
+    } catch (e) { showToast(e.message); }
+    finally { batch.disabled = false; }
+  };
 }
 
 function renderApprovals() {
@@ -1455,7 +1452,7 @@ function renderApprovals() {
     const r = el('div', 'row-item');
     r.innerHTML = `
       <div class="v" style="flex:1">
-        <div><code>${esc(a.id)}</code> · ${esc(repoLabel)} ${a.stale ? `<span class="tag bad">${a.approved_at ? '已批准但已失效' : staleLabel}</span>` : a.approved_at ? '<span class="tag ok">已批准</span>' : '<span class="tag">待批准</span>'}</div>
+        <div>${!a.stale && !a.approved_at ? `<input type="checkbox" data-approval-select="${esc(a.id)}" style="margin-right:6px" aria-label="选择 ${esc(a.id)}">` : ''}<code>${esc(a.id)}</code> · ${esc(repoLabel)} ${a.stale ? `<span class="tag bad">${esc(a.stale_reason || (a.approved_at ? '已批准但已失效' : staleLabel))}</span>` : a.approved_at ? '<span class="tag ok">已批准</span>' : '<span class="tag">待批准</span>'}</div>
         <div style="color:var(--ink-2)">${esc(a.message)}</div>
         <div class="repo-meta">${(a.files || []).length} 个文件 · ${a.staged_tree ? 'staged tree' : 'tree'} ${esc(a.staged_tree || a.tree_hash)}</div>
         ${a.stale ? `<div class="repo-meta" style="color:var(--critical)">已失效：${a.staged_tree ? '暂存快照' : '工作区'}在请求/批准后发生变化；请重新 commit_request</div>` : ''}
@@ -1480,6 +1477,22 @@ function renderApprovals() {
     };
     box.appendChild(r);
   }
+  const batch = $('#approve-selected');
+  if (batch) batch.onclick = async () => {
+    const ids = [...box.querySelectorAll('[data-approval-select]:checked')].map(x => x.dataset.approvalSelect);
+    if (!ids.length) { showToast('先勾选要批准的提交'); return; }
+    if (!window.confirm(`批准 ${ids.length} 个提交？`)) return;
+    batch.disabled = true;
+    try {
+      const out = await post('/api/approve', { ids });
+      const results = out.results || [];
+      const ok = results.filter(x => x.ok).length;
+      const failed = results.filter(x => !x.ok);
+      showToast(`已批准 ${ok} 个${failed.length ? `，失败 ${failed.length} 个：${failed[0].error || ''}` : ''}`, failed.length ? '' : 'ok');
+      await load();
+    } catch (e) { showToast(e.message); }
+    finally { batch.disabled = false; }
+  };
 }
 
 function renderDoctor(rows) {

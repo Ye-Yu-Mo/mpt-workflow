@@ -226,23 +226,6 @@ export function writeApproval(root: string, a: Approval): void {
   writeAtomic(p, JSON.stringify(a, null, 2));
 }
 
-/**
- * Retire older pending approvals for a repo when a new commit_request is made.
- * Without this an old request that was never committed keeps resurfacing as a
- * stale "pending" row.
- */
-export function supersedeApprovals(root: string, repo: string, keepId: string): number {
-  let n = 0;
-  for (const old of listApprovals(root)) {
-    if (old.id === keepId || old.repo !== repo || old.used_at || old.superseded_at) continue;
-    old.superseded_at = isoNow();
-    old.superseded_by = keepId;
-    writeApproval(root, old);
-    n++;
-  }
-  return n;
-}
-
 export function listApprovals(root: string): Approval[] {
   const dir = approvalsDir(root);
   if (!exists(dir)) return [];

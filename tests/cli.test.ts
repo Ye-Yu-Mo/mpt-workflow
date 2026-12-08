@@ -8,12 +8,12 @@ import { Workflow } from '../src/core/workflow.js';
 
 const CLI = path.resolve(process.cwd(), 'dist/cli.js');
 
-test('demo workspace has a ready milestone and a user message', () => {
+test('demo workspace has a ready milestone and no user messages', () => {
   const { root } = createDemoWorkspace();
   const wf = new Workflow(root);
   assert.equal(wf.milestone('demo-service', 'M1').status, 'todo_ready');
   assert.equal(wf.programStatus().repos.length, 1);
-  assert.ok(wf.msgs.forActor({ role: 'user' }).some((m) => m.subject.includes('M1')));
+  assert.equal(wf.msgs.forActor({ role: 'user' }).length, 0);
 });
 
 test('CLI --version prints the package version', { skip: !fs.existsSync(CLI) }, () => {

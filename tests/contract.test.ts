@@ -88,7 +88,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   },
   ops_apply: { roles: 'todo,ops,main,user', inputs: ['approval', 'repo'] },
   ops_approvals: { roles: 'todo,ops,main,user', inputs: [] },
-  phase_activate: { roles: 'main,user', inputs: ['repo', 'phase', 'accept_previous'] },
+  phase_update: { roles: 'main,user', inputs: ['phase', 'status', 'accept_previous'] },
 };
 
 test('MCP tool names, roles and input fields match the 1.0 contract', () => {
@@ -121,7 +121,6 @@ phases:
   assert.equal(cfg.schema_version, 1);
   assert.equal(cfg.root, path.resolve(root));
   assert.equal(cfg.program, 'demo');
-  assert.equal(cfg.active_repo, null);
   assert.deepEqual(cfg.contracts, []);
   assert.equal(cfg.phases[0].title, 'P1');
   assert.equal(cfg.phases[0].status, 'planned');
@@ -179,7 +178,6 @@ test('CLI help still lists every frozen command', { skip: !fs.existsSync(CLI) },
     'incident-close',
     'incident-abort',
     'commit',
-    'activate',
     'role',
     'acl',
     'web',

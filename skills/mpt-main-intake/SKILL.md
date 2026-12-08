@@ -1,6 +1,6 @@
 ---
 name: mpt-main-intake
-description: Use before a main-role mpt-workflow session plans or delegates any large, ambiguous, cross-repo, architecture, scope, interface, dependency, deployment or acceptance request. Forces a user intake with concrete questions, records every decision owner, and blocks PLAN/TODO work until user-owned decisions are answered. Trigger this whenever main is about to write PLAN/TODO, switch active_repo, request a commit, or ask an implementation agent to start, even if the request sounds straightforward.
+description: Use before a main-role mpt-workflow session plans or delegates any large, ambiguous, cross-repo, architecture, scope, interface, dependency, deployment or acceptance request. Forces a user intake with concrete questions, records every decision owner, and blocks PLAN/TODO work until user-owned decisions are answered. Trigger this whenever main is about to write PLAN/TODO, update a phase, request a commit, or ask an implementation agent to start, even if the request sounds straightforward.
 ---
 
 # mpt main intake
@@ -38,8 +38,8 @@ that is already covered by a closed question and an existing TODO.
    Main may propose options; it may not silently choose.
 2. **No PLAN/TODO before intake.** Do not write a new milestone, TODO or
    implementation handoff while a user-owned question is unanswered.
-3. **One `ask` is one decision.** The notification path asks one question per
-   message. A batch belongs in `docs/agent-questions.md`, not in one long paste.
+3. **One `ask` is one decision.** Ask one question per call; batch questions in
+   `docs/agent-questions.md`, not in one long paste.
 4. **Silence is not approval.** A missing answer is a blocker, not permission.
 5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
    with a resolution. An answer that lives only in chat is not a decision.

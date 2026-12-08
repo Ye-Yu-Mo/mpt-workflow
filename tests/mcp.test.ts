@@ -74,15 +74,14 @@ test('message tools through the MCP layer', async () => {
   const plan = caller(wf, 'plan');
   const main = caller(wf, 'main');
 
-  // todo -> main question is denied by the send ACL
+  // only alert is a valid message kind
   const denied = await todo('send_message', { to: 'main', kind: 'question', subject: 'x' });
   assert.equal(denied.isError, true);
-  assert.match(denied.text, /ACL/);
 
-  // todo -> plan event works
+  // todo -> plan alert works
   const sent = await todo('send_message', {
     to: 'plan',
-    kind: 'event',
+    kind: 'alert',
     subject: 'please review',
   });
   assert.ok(!sent.isError, sent.text);
@@ -97,7 +96,7 @@ test('message tools through the MCP layer', async () => {
   assert.match(ack.text, /已 ack/);
 
   // wait_message returns immediately when something is unread
-  await todo('send_message', { to: 'plan', kind: 'event', subject: 'second' });
+  await todo('send_message', { to: 'plan', kind: 'alert', subject: 'second' });
   const waited = await plan('wait_message', { timeout_ms: 1500 });
   assert.match(waited.text, /收到消息/);
 
@@ -116,7 +115,7 @@ test('a blocking message blocks the recipient through the tool layer', async () 
 
   const sent = await plan('send_message', {
     to: 'todo',
-    kind: 'question',
+    kind: 'alert',
     subject: 'stop and read this',
     blocking: true,
   });
@@ -124,7 +123,7 @@ test('a blocking message blocks the recipient through the tool layer', async () 
 
   const blocked = await todo('milestone_claim', { milestone: 'M1' });
   assert.equal(blocked.isError, true);
-  assert.match(blocked.text, /blocking 消息/);
+  assert.match(blocked.text, /blocking 告警/);
 
   const id = /(msg-\d{8}-\d{6}-[a-z0-9]{4})/.exec(sent.text)?.[1];
   await todo('ack_message', { id });

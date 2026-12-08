@@ -37,7 +37,7 @@ one-shot approvals, both under `.workflow/runtime/` (gitignored).
 | `PLAN.md` | milestone overview: `\| M1 \| name \| ... \|` rows or `### M1 — name` headings |
 | `TODO-Mn.md` | milestone status, declared files, acceptance criteria, evidence, review record |
 | `docs/agent-questions.md` | questions with `## Q-001 [open] to: main` headings |
-| `.workflow/program.yaml` | repos, phases, active repo, contract pins |
+| `.workflow/program.yaml` | repos, phases, contract pins |
 | git | branch, HEAD, working-tree hash, diffs |
 
 Status is read from, in order: YAML front matter `status:`, a `状态：` marker
@@ -88,11 +88,11 @@ answered-but-unclosed question stays visible in `next`.
 **Message**: `queued → unread → read → acked`, plus `expired` / `failed` / `canceled`.
 Delivery is at-least-once: the message is written before any wake-up attempt.
 
-**Program phase**: `planned → active → accepted → done`. Only one repository is
-`active_repo` at a time (a serial lock); `main` changes it. Activating a phase
-never changes other phases by default: if another phase is `active`, the call
-is refused unless `accept_previous=true`, in which case the old phase moves to
-`accepted` and the output lists every transition.
+**Program phase**: `planned → active → accepted → done`. Phases are still
+sequential, but repositories are not serialized: several repos may implement in
+parallel. Activating a phase never changes other phases by default: if another
+phase is `active`, the call is refused unless `accept_previous=true`, in which
+case the old phase moves to `accepted` and the output lists every transition.
 
 ## 4. Roles and ACL
 
@@ -184,13 +184,14 @@ are not part of the commit. `commit` re-checks the index tree and commits it
 **without re-running `git add`**, so the approval always refers to what the user
 reviewed. Scope at commit is judged against the **requesting role** stored on the
 approval, not whichever session executes the commit. The approval is
-single-use and local-only; there is no push path. A newer `commit_request`
-supersedes older pending approvals for the same repo (they stay on disk for
-audit), and the dashboard counts only actionable, non-stale approvals.
+single-use and local-only; there is no push path. Multiple pending approvals are
+allowed. If HEAD advances before a commit, the snapshot is applied only when the
+new commits touched files disjoint from the approval; overlapping files must be
+re-requested. The dashboard can approve several snapshots in one action.
 
 The umbrella root is committed through the same flow with the sentinel id
-`root`. It is not a configured repo (no PLAN/TODO/milestone, not eligible as
-`active_repo`), and only `main`/`user` may request or execute it. Its scope is an
+`root`. It is not a configured repo (no PLAN/TODO/milestone), and only
+`main`/`user` may request or execute it. Its scope is an
 allowlist — by default `CLAUDE.md`, `docs/**`, `milestone/**`,
 `.workflow/program.yaml`, `.workflow/.gitignore`. `main`/`user` can extend or
 replace it with `commit_whitelist` (stored as `root_commit_allow` in
@@ -227,7 +228,7 @@ ever justifies it.
 
 ```
 <root>/.workflow/
-├── program.yaml        tracked: program, repos, phases, active_repo, contracts
+├── program.yaml        tracked: program, repos, phases, contracts
 ├── .gitignore          runtime/
 └── runtime/            gitignored
     ├── events.jsonl    tool-call audit
@@ -285,8 +286,7 @@ appear in the user's diff.
 
 - Role identity is self-declared; enforcement prevents mistakes, not adversaries.
 - Bash writes are only partially checked; the pre-commit hook is the backstop.
-- One active repo at a time; true parallel implementation across repos is not
-  supported by design.
+- Repos advance in parallel; phase transitions remain explicit.
 - Single machine, single user. No multi-tenant isolation, no remote state.
 - Native Windows is not supported: `evidence_run` and the installed hooks use
   bash. See [platform-support.md](platform-support.md).

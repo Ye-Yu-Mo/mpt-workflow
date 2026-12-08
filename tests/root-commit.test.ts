@@ -219,25 +219,28 @@ test('a nested repository inside an allowed docs directory is refused', () => {
   );
 });
 
-test('a new root commit request supersedes older pending approvals', () => {
+test('a new root commit request keeps older pending approvals', () => {
   const { root, wf } = fixture();
   fs.writeFileSync(path.join(root, 'docs/a.md'), 'a2\n');
   const first = wf.requestCommit({ repoId: 'root', message: 'docs: first', role: 'main' });
   const second = wf.requestCommit({ repoId: 'root', message: 'docs: second', role: 'main' });
   const old = wf.approvals().find((a) => a.id === first.approval.id);
-  assert.equal(old?.superseded_by, second.approval.id);
-  assert.ok(old?.superseded_at);
-  assert.equal(wf.approvals().find((a) => a.id === second.approval.id)?.superseded_by, undefined);
+  assert.equal(old?.superseded_by, undefined);
+  assert.equal(old?.superseded_at, undefined);
+  assert.ok(wf.approvals().some((a) => a.id === second.approval.id));
 });
 
-test('root approval is invalidated when the branch advances', () => {
+test('root approval survives a disjoint branch advance', () => {
   const { root, wf } = fixture();
   fs.writeFileSync(path.join(root, 'docs/a.md'), 'a2\n');
   const req = wf.requestCommit({ repoId: 'root', message: 'docs: a', role: 'main' });
-  fs.writeFileSync(path.join(root, 'docs/a.md'), 'a3\n');
-  git(root, ['add', 'docs/a.md']);
-  git(root, ['commit', '-qm', 'advance']);
-  assert.throws(() => wf.approve(req.approval.id), /分支在请求后已前进/);
+  fs.writeFileSync(path.join(root, 'docs/b.md'), 'b1\n');
+  git(root, ['add', 'docs/b.md']);
+  git(root, ['commit', '-qm', 'advance elsewhere']);
+  wf.approve(req.approval.id);
+  wf.commitApproved({ repoId: 'root', approvalId: req.approval.id, role: 'main' });
+  assert.equal(git(root, ['show', 'HEAD:docs/a.md']).trim(), 'a2');
+  assert.equal(git(root, ['show', 'HEAD:docs/b.md']).trim(), 'b1');
 });
 
 test('worktree edits after a root request do not enter the commit', () => {

@@ -57,10 +57,7 @@ test('ops approval is one-shot and records evidence', async () => {
   assert.ok(a.id.startsWith('op-'));
   assert.equal(a.summary, 'restart the test service with the staged artifact');
   assert.equal(wf.opsApprovals()[0]?.approved_at, undefined);
-  assert.ok(
-    wf.msgs.forActor({ role: 'user' }).some((m) => m.refs.ops_approval_id === a.id),
-    'user is notified',
-  );
+  assert.equal(wf.msgs.forActor({ role: 'user' }).length, 0, 'user is not notified by message');
   await assert.rejects(wf.applyOps({ id: a.id, role: 'todo', repo: 'ops' }), /尚未由用户批准/);
 
   wf.approveOps(a.id);
@@ -75,6 +72,22 @@ test('ops approval is one-shot and records evidence', async () => {
 
   assert.equal(wf.opsApprovals().find((x) => x.id === a.id)?.used_at !== undefined, true);
   await assert.rejects(wf.applyOps({ id: a.id, role: 'todo', repo: 'ops' }), /已执行/);
+});
+
+test('approveOpsMany approves several pending requests', () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo a');
+  const b = request(wf, 'echo b');
+  const results = wf.approveOpsMany([{ id: a.id }, { id: b.id }]);
+  assert.deepEqual(
+    results.map((r) => [r.id, r.ok]),
+    [
+      [a.id, true],
+      [b.id, true],
+    ],
+  );
+  assert.ok(readOpsApproval(root, a.id)?.approved_at);
+  assert.ok(readOpsApproval(root, b.id)?.approved_at);
 });
 
 test('two concurrent ops_apply calls execute at most once', async () => {

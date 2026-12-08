@@ -94,12 +94,12 @@ test('ops tools are exposed to the ops role, accept stays plan/main', () => {
   assert.equal(roles('milestone_accept'), 'plan,main');
 });
 
-test('ops messages go to main or user, not plan', () => {
+test('ops messages are alert-only and go to main, not plan or user', () => {
   const { wf } = fixture();
   const sent = wf.msgs.send({
     from: { role: 'ops', repo: 'ops' },
     to: { role: 'main' },
-    kind: 'event',
+    kind: 'alert',
     subject: 'ops update',
   });
   assert.ok(sent.message.id);
@@ -108,9 +108,19 @@ test('ops messages go to main or user, not plan', () => {
       wf.msgs.send({
         from: { role: 'ops', repo: 'ops' },
         to: { role: 'plan', repo: 'ops' },
-        kind: 'event',
+        kind: 'alert',
         subject: 'no plan',
       }),
     /只能发给 main/,
+  );
+  assert.throws(
+    () =>
+      wf.msgs.send({
+        from: { role: 'ops', repo: 'ops' },
+        to: { role: 'user' },
+        kind: 'alert',
+        subject: 'no user',
+      }),
+    /用户不接收消息/,
   );
 });

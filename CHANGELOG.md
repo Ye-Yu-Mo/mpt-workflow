@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Repositories advance in parallel: `active_repo` and the serial lock are gone,
+  `phase_activate` is replaced by `phase_update`, and `next`/`status` cover all
+  repos.
+- Messages are alert-only and agent-to-agent. Workflow transitions no longer
+  emit `event`, `handoff`, `question`, `answer` or `approval_request` messages,
+  and no messages are delivered to the user; approvals and questions remain in
+  the dashboard.
+- Multiple commit requests may be pending at once. If the branch advances, an
+  approved snapshot still applies when newer commits touched disjoint files;
+  overlapping files must be re-requested.
+- The dashboard and CLI can batch-approve commit and ops requests
+  (`mpt-workflow approve <id>...`, `mpt-workflow ops-approve <id>...`).
+
 ## [1.11.1] - 2026-12-04
 
 ### Fixed

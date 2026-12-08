@@ -70,8 +70,8 @@ async function withEnvAsync<T>(
 test('config changes made by one process are visible to another instance', () => {
   const { root, wf } = fixture();
   const other = new Workflow(root);
-  wf.setActiveRepo('repo-b');
-  assert.equal(other.programStatus().activeRepo, 'repo-b');
+  wf.updatePhase('P1', 'accepted');
+  assert.equal(other.programStatus().phases.find((p) => p.id === 'P1')?.status, 'accepted');
 });
 
 test('phase activation is explicit about the previous active phase', () => {
@@ -106,7 +106,7 @@ contracts: []
   assert.equal(cfg?.phases.find((p) => p.id === 'P2')?.status, 'active');
 });
 
-test('a refused phase switch does not change active_repo', async () => {
+test('a refused phase switch leaves the phases unchanged', async () => {
   const { root, wf } = fixture();
   const cfg = loadConfig(root);
   assert.ok(cfg);
@@ -119,14 +119,14 @@ test('a refused phase switch does not change active_repo', async () => {
   });
   saveConfig(root, cfg);
   wf.refreshConfig();
-  const before = wf.programStatus().activeRepo;
 
   const tools = buildTools({ root });
   const ctx = { wf, role: 'main' as const, repo: null };
-  const out = await invokeTool(tools, 'phase_activate', { repo: 'repo-b', phase: 'P2' }, ctx);
+  const out = await invokeTool(tools, 'phase_update', { phase: 'P2' }, ctx);
   assert.equal((out as { isError?: boolean }).isError, true);
   assert.match((out as { content: { text: string }[] }).content[0].text, /仍为 active/);
-  assert.equal(wf.programStatus().activeRepo, before);
+  assert.equal(wf.cfg.phases.find((p) => p.id === 'P1')?.status, 'active');
+  assert.equal(wf.cfg.phases.find((p) => p.id === 'P2')?.status, 'planned');
 });
 
 test('a broken config blocks tools instead of using the old snapshot', async () => {
@@ -176,13 +176,12 @@ test('leases are stored per session, not in one global file', () => {
   });
 });
 
-test('status separates session identity from the global active repo', () => {
+test('status reports session identity independently of the program', () => {
   const { root } = fixture();
   withEnv({ WF_ROLE: undefined, WF_REPO: undefined, WF_SESSION: 'sess-status' }, () => {
     setRoleLease(root, { role: 'plan', repo: 'repo-a', at: '2026-01-01T00:00:00Z' });
     const wf = new Workflow(root);
     const st = wf.programStatus();
-    assert.equal(st.activeRepo, 'repo-a');
     assert.equal(st.session?.role, 'plan');
     assert.equal(st.session?.repo, 'repo-a');
     assert.equal(st.session?.id, sessionDisplay('sess-status'));
@@ -225,7 +224,6 @@ test('bootstrap writes a session lease and status shows it', async () => {
       assert.equal(readRoleLease(root, 'sess-mcp')?.role, 'plan');
       const status = await invokeTool(tools, 'status', {}, ctx);
       assert.match(String(status), /当前会话: plan@repo-a/);
-      assert.match(String(status), /全局 active repo: repo-a/);
       assert.match(String(status), /配置: [0-9a-f]{12}/);
       const mainOut = await invokeTool(tools, 'bootstrap', { role: 'main' }, ctx);
       assert.match(String(mainOut), /大需求.*先向 user 提问/);

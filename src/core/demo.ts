@@ -43,17 +43,7 @@ export function createDemoWorkspace(): { root: string; repo: string } {
   init({ root, program: 'mpt-workflow demo', repos: [repo], adopt: true });
 
   const wf = new Workflow(root);
-  try {
-    wf.msgs.send({
-      from: { role: 'main' },
-      to: { role: 'user' },
-      kind: 'event',
-      subject: 'M1 待实现',
-      body: 'TODO-M1 已就绪。用 WF_ROLE=todo WF_REPO=demo-service 启动一个会话领取它。',
-    });
-  } catch {
-    /* the demo stays useful even if messaging fails */
-  }
+  wf.msgs.ping({ role: 'main' });
 
   return { root, repo };
 }

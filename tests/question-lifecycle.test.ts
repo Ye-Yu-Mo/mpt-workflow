@@ -103,12 +103,14 @@ test('closing an unanswered blocking question clears the blocker', async () => {
   );
   const id = /Q-[A-Za-z0-9-]+/.exec(String(out))?.[0];
   assert.ok(id, String(out));
-  assert.ok(wf.msgs.blockingFor({ role: 'plan', repo: 'repo-a' }).length > 0);
+  assert.equal(wf.msgs.list().length, 0, 'asking does not create a message');
+  assert.ok(wf.allQuestions().some((q) => q.id === id && q.blocking));
 
   const q = wf.findQuestion(id);
   assert.ok(q);
   wf.closeQuestion(q, 'withdrawn', { role: 'user' });
-  assert.equal(wf.msgs.blockingFor({ role: 'plan', repo: 'repo-a' }).length, 0);
+  assert.equal(wf.findQuestion(id)?.status, 'closed');
+  assert.equal(wf.allQuestions().filter((x) => x.blocking && x.status === 'open').length, 0);
 });
 
 test('questions status=closed works and option prefixes are stripped', async () => {

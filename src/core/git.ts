@@ -219,6 +219,58 @@ export function diffStatStaged(repoAbs: string, env?: NodeJS.ProcessEnv): string
   return r.ok ? r.out.trim() : '';
 }
 
+/** Paths changed between two commits (both sides of a rename included). */
+export function changedPathsBetween(repoAbs: string, from: string, to: string): string[] {
+  const r = git(repoAbs, ['diff', '--name-only', '-z', '--no-renames', from, to]);
+  return r.ok ? r.out.split('\0').filter(Boolean) : [];
+}
+
+/** True when `ancestor` is reachable from `descendant`. */
+export function isAncestor(repoAbs: string, ancestor: string, descendant: string): boolean {
+  return git(repoAbs, ['merge-base', '--is-ancestor', ancestor, descendant]).ok;
+}
+
+/**
+ * Build a tree from `base`, replacing exactly `paths` with their blobs from
+ * `overlay`. Paths absent from the overlay are removed. This lets two approved
+ * snapshots with disjoint file sets land one after another.
+ */
+export function overlayTree(
+  repoAbs: string,
+  base: string,
+  overlay: string,
+  paths: string[],
+  env: NodeJS.ProcessEnv,
+): GitResult {
+  const read = readTreeToIndex(repoAbs, base, env);
+  if (!read.ok) return read;
+  if (!paths.length) return git(repoAbs, ['write-tree'], { env });
+  const listed = git(repoAbs, ['ls-tree', '-r', '-z', overlay, '--', ...paths], { env });
+  if (!listed.ok) return listed;
+  const present = new Set<string>();
+  const lines: string[] = [];
+  for (const entry of listed.out.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, type, oid] = entry.slice(0, tab).split(' ');
+    const p = entry.slice(tab + 1);
+    if (!mode || !oid || (type !== 'blob' && type !== 'commit')) continue;
+    present.add(p);
+    lines.push(`${mode} ${oid}\t${p}`);
+  }
+  const zero = '0'.repeat(40);
+  for (const p of paths) {
+    if (!present.has(p)) lines.push(`0 ${zero}\t${p}`);
+  }
+  const updated = git(repoAbs, ['update-index', '-z', '--index-info'], {
+    input: `${lines.join('\0')}\0`,
+    env,
+  });
+  if (!updated.ok) return updated;
+  return git(repoAbs, ['write-tree'], { env });
+}
+
 /** Reset a temp index to a base tree. */
 export function readTreeToIndex(repoAbs: string, tree: string, env: NodeJS.ProcessEnv): GitResult {
   // An unborn HEAD has no base tree; staging all files into an empty index is

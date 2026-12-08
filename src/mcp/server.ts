@@ -7,13 +7,7 @@ import { describeAcl } from '../core/acl.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
-import {
-  type Actor,
-  actorKey,
-  canSend,
-  formatMessage,
-  type MessageKind,
-} from '../core/messages.js';
+import { type Actor, actorKey, canAsk, formatMessage } from '../core/messages.js';
 import { opsApprovalState } from '../core/ops.js';
 import {
   appendQuestion,
@@ -62,7 +56,7 @@ const ROLE_RULES: Record<Role, string[]> = {
   ],
   plan: [
     '硬规则：plan 写 PLAN/TODO 和文档，不写实现源码、不部署。',
-    '有架构/范围/验收歧义时先 ask main 或 user；不要用 handoff 代替决策。',
+    '有架构/范围/验收歧义时先 ask main 或 user；不要用消息代替决策。',
     '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → 用户批准。',
   ],
   todo: [
@@ -106,7 +100,7 @@ function statusText(wf: Workflow, role: Role | null, repo: string | null): strin
   lines.push(
     `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）` : '未声明（bootstrap 或 WF_ROLE）'}`,
   );
-  lines.push(`全局 active repo: ${st.activeRepo ?? '(none)'}`);
+  lines.push(`根目录: ${st.root}`);
   lines.push(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
@@ -167,7 +161,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
   const repoParam = z
     .string()
     .optional()
-    .describe('仓库 id；默认用绑定仓或 active repo；`root` 表示伞仓文档');
+    .describe('仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档');
   const msParam = z
     .string()
     .regex(/^M\d+$/, '里程碑编号必须形如 M1')
@@ -271,7 +265,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const st = ctx.wf.programStatus();
         const lines: string[] = [];
         if (blocking.length) {
-          lines.push('先处理 blocking 消息（ack 后才能推进）：');
+          lines.push('先处理 blocking 告警（ack 后才能推进）：');
           for (const m of blocking) lines.push(`  ${m.id}  ${m.subject}`);
           lines.push('');
         }
@@ -365,7 +359,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const toUserFromMain = ctx.role === 'main' && to === 'user';
         const repoId = toUserFromMain
           ? (args.repo as string | undefined) || null
-          : (args.repo as string) || ctx.repo || ctx.wf.cfg.active_repo;
+          : (args.repo as string) || ctx.repo;
         if (!toUserFromMain && !repoId) return err('需要指定 repo');
         if (
           (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
@@ -381,7 +375,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             : to === 'main'
               ? { role: 'main' }
               : { role: 'user' };
-        const acl = canSend(meActor(ctx), toActor, 'question');
+        const acl = canAsk(meActor(ctx), toActor);
         if (!acl.ok) return err(`不能向 ${actorKey(toActor)} 提问：${acl.reason}`);
         const file =
           toUserFromMain && !repoId
@@ -414,34 +408,17 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ok: true,
           detail: { to, blocking: Boolean(args.blocking) },
         });
-        // notify the addressee (best-effort; the question file stays the source of truth)
-        try {
-          const { message } = ctx.wf.msgs.send({
-            from: meActor(ctx),
-            to: toActor,
-            kind: 'question',
-            subject: `${id} ${String(args.context).split('\n')[0].slice(0, 90)}`,
-            body: String(args.context),
-            refs: { question_id: id, repo: repoId || '' },
-            blocking: Boolean(args.blocking),
-            repo: repoId ?? undefined,
-            idempotency_key: `${ctx.wf.cfg.program}:q:${id}`,
-          });
-          ctx.wf.msgs.ping(meActor(ctx));
-          return [
-            `已创建 ${id} → ${to}（${path.relative(ctx.wf.root, file)}），已通知 ${actorKey(toActor)}（${message.id}）。`,
-            args.blocking ? 'blocking: yes —— 现在停下等待回答，不要继续实现。' : '',
-            '用户可以在看板里直接回答，或转发给对方 agent。',
-            `收到回答后：先把结论回写到 PLAN/TODO/decisions，再 close(${id}, resolution=...)。`,
-          ]
-            .filter(Boolean)
-            .join('\n');
-        } catch (e) {
-          return [
-            `已创建 ${id} → ${to}（${path.relative(ctx.wf.root, file)}）。`,
-            `通知投递失败：${(e as Error).message}（消息未丢失，对方可用 inbox 查询）`,
-          ].join('\n');
-        }
+        // The question file is the only notification channel; agents see it via
+        // questions/next, and no message is emitted.
+        ctx.wf.msgs.ping(meActor(ctx));
+        return [
+          `已创建 ${id} → ${to}（${path.relative(ctx.wf.root, file)}）。`,
+          args.blocking ? 'blocking: yes —— 现在停下等待回答，不要继续实现。' : '',
+          '用户可以在看板里直接回答；对方 agent 用 questions/next 查看。',
+          `收到回答后：先把结论回写到 PLAN/TODO/decisions，再 close(${id}, resolution=...)。`,
+        ]
+          .filter(Boolean)
+          .join('\n');
       },
     },
     {
@@ -542,14 +519,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'send_message',
-      description: '向另一个 agent 定向发送工作流消息（持久化、可查、可 ack）。受发送 ACL 限制。',
+      description:
+        '向另一个 agent 发送 alert（唯一允许的消息类型；用户不接收消息，审批和问题看看板）。',
       roles: READ_ROLES,
       schema: {
-        to: z.enum(['main', 'plan', 'todo', 'ops', 'user']),
+        to: z.enum(['main', 'plan', 'todo', 'ops']),
         to_repo: z.string().optional().describe('plan/todo 的仓库；默认自己的仓'),
-        kind: z
-          .enum(['question', 'answer', 'event', 'handoff', 'alert', 'approval_request'])
-          .default('event'),
+        kind: z.literal('alert').default('alert'),
         subject: z.string(),
         body: z.string().optional(),
         refs: z.record(z.string(), z.string()).optional(),
@@ -558,11 +534,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         idempotency_key: z.string().optional(),
       },
       handler: (args, ctx) => {
+        if (args.kind !== 'alert') return err('消息只允许 alert 类型');
         const to = resolveActor(String(args.to), args.to_repo as string | undefined, ctx);
         const { message, duplicate } = ctx.wf.msgs.send({
           from: meActor(ctx),
           to,
-          kind: args.kind as MessageKind,
+          kind: 'alert',
           subject: String(args.subject),
           body: args.body ? String(args.body) : '',
           refs: (args.refs as Record<string, string>) || {},
@@ -588,9 +565,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         repo: z.string().optional(),
         unread_only: z.boolean().optional(),
         include_acked: z.boolean().optional(),
-        kind: z
-          .enum(['question', 'answer', 'event', 'handoff', 'alert', 'approval_request'])
-          .optional(),
+        kind: z.literal('alert').optional(),
         limit: z.number().optional(),
       },
       handler: (args, ctx) => {
@@ -603,7 +578,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const list = ctx.wf.msgs.forActor(target, {
           unreadOnly: Boolean(args.unread_only),
           includeAcked: Boolean(args.include_acked),
-          kind: args.kind as MessageKind | undefined,
+          kind: args.kind as 'alert' | undefined,
           limit: args.limit as number | undefined,
         });
         const unread = ctx.wf.msgs.unreadCount(target);
@@ -682,10 +657,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'broadcast',
-      description: '向所有 plan/todo 广播（仅 main）。',
+      description: '向所有 plan/todo 广播 alert（仅 main）。',
       roles: ['main'],
       schema: {
-        kind: z.enum(['event', 'alert']).default('event'),
+        kind: z.literal('alert').default('alert'),
         subject: z.string(),
         body: z.string().optional(),
         refs: z.record(z.string(), z.string()).optional(),
@@ -698,7 +673,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const msgs = ctx.wf.msgs.emit({
           from: meActor(ctx),
           to: targets,
-          kind: args.kind as MessageKind,
+          kind: 'alert',
           subject: String(args.subject),
           body: args.body ? String(args.body) : '',
           refs: (args.refs as Record<string, string>) || {},
@@ -858,7 +833,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'commit_request',
       description:
-        '请求提交：校验 scope 后生成一次性审批 id，需要用户执行 mpt-workflow approve <id>。可选 files 只提交所选路径。',
+        '请求提交：校验 scope 后生成一次性审批 id，需要用户执行 mpt-workflow approve <id> [<id>...]。可选 files 只提交所选路径；多个请求可同时存在。',
       roles: READ_ROLES,
       schema: {
         message: z.string().describe('commit message'),
@@ -1216,45 +1191,43 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
     },
     {
-      name: 'phase_activate',
+      name: 'phase_update',
       description:
-        '主 agent 激活一个仓（串行锁），可选激活阶段。默认不改其他阶段状态；接受旧 active 阶段需 accept_previous=true。',
+        '更新程序阶段状态（默认 active）。激活新阶段时用 accept_previous=true 把旧 active 阶段改为 accepted；仓库之间没有串行锁。',
       roles: ['main', 'user'],
       schema: {
-        repo: z.string().describe('仓库 id；传空字符串表示无'),
-        phase: z.string().optional(),
+        phase: z.string().describe('阶段 id'),
+        status: z
+          .enum(['planned', 'active', 'accepted', 'done'])
+          .optional()
+          .describe('目标状态，默认 active'),
         accept_previous: z
           .boolean()
           .optional()
           .describe('激活新阶段时把旧 active 阶段显式改为 accepted'),
       },
       handler: (args, ctx) => {
-        const repo = String(args.repo || '');
-        // Validate the phase switch before changing the repo lock, so a refused
-        // activation does not leave a half-applied config.
-        if (args.phase) {
-          ctx.wf.assertPhaseActivation(String(args.phase), Boolean(args.accept_previous));
+        const phase = String(args.phase);
+        const status =
+          (args.status as 'planned' | 'active' | 'accepted' | 'done' | undefined) || 'active';
+        if (status === 'active') {
+          ctx.wf.assertPhaseActivation(phase, Boolean(args.accept_previous));
         }
-        ctx.wf.setActiveRepo(repo || null);
-        const changes = args.phase
-          ? ctx.wf.updatePhase(String(args.phase), 'active', {
-              acceptPrevious: Boolean(args.accept_previous),
-            })
-          : [];
+        const changes = ctx.wf.updatePhase(phase, status, {
+          acceptPrevious: Boolean(args.accept_previous),
+        });
         logEvent(ctx.wf.root, {
           role: ctx.role,
-          tool: 'phase_activate',
-          repo: repo || undefined,
+          tool: 'phase_update',
           ok: true,
-          detail: { phase: args.phase, changes },
+          detail: { phase, status, changes },
         });
-        const lines = [
-          repo ? `active repo = ${repo}` : 'active repo 已清空',
-          ...changes.map(
+        if (!changes.length) return `阶段 ${phase} 已经是 ${status}`;
+        return changes
+          .map(
             (c) => `阶段 ${c.id}: ${c.from} -> ${c.to}${c.auto ? '（auto, accept_previous）' : ''}`,
-          ),
-        ];
-        return lines.join('\n');
+          )
+          .join('\n');
       },
     },
   ];
@@ -1272,7 +1245,7 @@ function requireRepo(args: Record<string, unknown>, ctx: Ctx): string {
     }
     return ctx.repo;
   }
-  const repo = explicit || ctx.repo || ctx.wf.cfg.active_repo;
+  const repo = explicit || ctx.repo;
   if (!repo) throw new Error('需要指定 repo（或先 bootstrap 绑定仓库）');
   ctx.wf.repoRef(repo);
   return repo;
@@ -1314,12 +1287,7 @@ function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
     const opsRepo = ctx.wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
     return {
       role,
-      repo:
-        repo ||
-        ctx.repo ||
-        (role === 'ops' ? opsRepo : undefined) ||
-        ctx.wf.cfg.active_repo ||
-        undefined,
+      repo: repo || ctx.repo || (role === 'ops' ? opsRepo : undefined),
     };
   }
   return { role: role as Actor['role'] };

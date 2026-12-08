@@ -114,33 +114,62 @@ export function canSend(
   to: Actor,
   kind: MessageKind,
 ): { ok: boolean; reason?: string } {
+  if (kind !== 'alert') {
+    return {
+      ok: false,
+      reason: '消息只允许 alert 类型；状态与审批请看 status/next/questions 和看板',
+    };
+  }
+  if (to.role === 'user') {
+    return { ok: false, reason: '用户不接收消息；请在看看板处理审批、问题和告警' };
+  }
   if (from.role === 'system' || from.role === 'user' || from.role === 'main') {
     return { ok: true };
   }
   if (from.role === 'plan') {
     if (to.role === 'main') return { ok: true };
     if (to.role === 'todo' && to.repo === from.repo) return { ok: true };
-    if (to.role === 'user' && kind === 'alert') return { ok: true };
     return {
       ok: false,
-      reason: `plan@${from.repo ?? '?'} 只能发给 main、todo@同仓 或 user(alert)`,
+      reason: `plan@${from.repo ?? '?'} 只能发给 main 或 todo@同仓`,
     };
   }
   if (from.role === 'todo') {
     if (to.role === 'plan' && to.repo === from.repo) return { ok: true };
-    if (to.role === 'main' && kind === 'alert') return { ok: true };
+    if (to.role === 'main') return { ok: true };
     return {
       ok: false,
-      reason: `todo@${from.repo ?? '?'} 只能发给 plan@同仓 或 main(alert)`,
+      reason: `todo@${from.repo ?? '?'} 只能发给 plan@同仓 或 main`,
     };
   }
   if (from.role === 'ops') {
     if (to.role === 'main') return { ok: true };
-    if (to.role === 'user' && kind === 'alert') return { ok: true };
     return {
       ok: false,
-      reason: `ops@${from.repo ?? '?'} 只能发给 main 或 user(alert)`,
+      reason: `ops@${from.repo ?? '?'} 只能发给 main`,
     };
+  }
+  return { ok: false, reason: `未知发送方 ${from.role}` };
+}
+
+/** Asking a question is independent of the alert-only send ACL. */
+export function canAsk(from: Actor, to: Actor): { ok: boolean; reason?: string } {
+  if (from.role === 'system' || from.role === 'user' || from.role === 'main') {
+    return { ok: true };
+  }
+  if (from.role === 'plan') {
+    if (to.role === 'main') return { ok: true };
+    if (to.role === 'todo' && to.repo === from.repo) return { ok: true };
+    return { ok: false, reason: `plan@${from.repo ?? '?'} 只能问 main 或 todo@同仓` };
+  }
+  if (from.role === 'todo') {
+    if (to.role === 'plan' && to.repo === from.repo) return { ok: true };
+    if (to.role === 'main') return { ok: true };
+    return { ok: false, reason: `todo@${from.repo ?? '?'} 只能问 plan@同仓 或 main` };
+  }
+  if (from.role === 'ops') {
+    if (to.role === 'main') return { ok: true };
+    return { ok: false, reason: `ops@${from.repo ?? '?'} 只能问 main` };
   }
   return { ok: false, reason: `未知发送方 ${from.role}` };
 }
@@ -277,6 +306,9 @@ export class MessageStore {
 
   send(input: SendInput): { message: Message; duplicate: boolean } {
     const body = input.body || '';
+    if (input.kind !== 'alert') {
+      throw new Error('消息只允许 alert 类型；状态、问题和审批请看 status/next/questions 和看板');
+    }
     if (body.length > MAX_BODY) {
       throw new Error(
         `消息体 ${body.length} 字节，超过 32KB；大段内容请放 evidence 文件并只引用路径`,
@@ -496,22 +528,11 @@ export class MessageStore {
         if (updated.blocking) {
           this.send({
             from: { role: 'system' },
-            to: { role: 'user' },
+            to: { role: 'main' },
             kind: 'alert',
             subject: `消息超时未处理：${updated.subject}`,
             body: `${updated.id}（${actorKey(updated.from)} → ${actorKey(updated.to)}）已过期。请人工介入。`,
             refs: { message_id: updated.id, milestone: String(updated.refs.milestone || '') },
-            blocking: false,
-            auto: true,
-            idempotency_key: `escalate:${updated.id}`,
-          });
-          this.send({
-            from: { role: 'system' },
-            to: { role: 'main' },
-            kind: 'alert',
-            subject: `消息超时未处理：${updated.subject}`,
-            body: `${updated.id}（${actorKey(updated.from)} → ${actorKey(updated.to)}）已过期。`,
-            refs: { message_id: updated.id },
             blocking: false,
             auto: true,
             idempotency_key: `escalate-main:${updated.id}`,
@@ -527,7 +548,7 @@ export class MessageStore {
     if (!m) return null;
     const { message } = this.send({
       from: { role: 'system' },
-      to: { role: 'user' },
+      to: { role: 'main' },
       kind: 'alert',
       subject: `升级：${m.subject}`,
       body: `${reason}\n\n原消息 ${m.id}（${actorKey(m.from)} → ${actorKey(m.to)}）\n${truncate(m.body, 800)}`,

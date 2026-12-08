@@ -30,7 +30,6 @@ export interface InitResult {
   created: string[];
   existing: string[];
   repos: RepoConfig[];
-  activeRepo: string | null;
   warnings: string[];
 }
 
@@ -93,7 +92,6 @@ export function init(options: InitOptions): InitResult {
           exit_criteria: [],
         },
       ],
-      active_repo: null,
       contracts: [],
     };
     saveConfig(root, cfg);
@@ -127,9 +125,6 @@ export function init(options: InitOptions): InitResult {
       const todos = listTodoFiles(abs)
         .map((f) => parseTodo(path.join(abs, f)))
         .filter(Boolean);
-      if (todos.some((t) => t && ['implementing', 'review', 'rejected'].includes(t.status))) {
-        cfg.active_repo = r.id;
-      }
       if (!plan && todos.length === 0) warnings.push(`${r.id}: 没有 PLAN.md 也没有 TODO-Mn.md`);
       // make sure the phase lists the repo
       if (!cfg.phases.some((p) => p.repos.includes(r.id))) {
@@ -150,7 +145,6 @@ export function init(options: InitOptions): InitResult {
       if (!exists(abs)) continue;
       excludeFromGit(abs, ['.mcp.json', '.claude/settings.json']);
     }
-    if (!cfg.active_repo) cfg.active_repo = cfg.repos[0]?.id ?? null;
     // Only rewrite when something actually changed; a no-op init must not drop
     // hand-written YAML comments or unknown keys.
     if (JSON.stringify(cfg) !== cfgSnapshot) saveConfig(root, cfg);
@@ -204,7 +198,6 @@ export function init(options: InitOptions): InitResult {
     created,
     existing,
     repos: cfg.repos,
-    activeRepo: cfg.active_repo,
     warnings,
   };
 }
@@ -400,7 +393,6 @@ export function formatInitResult(r: InitResult): string {
   const lines: string[] = [];
   lines.push(`程序根目录: ${r.root}`);
   lines.push(`仓库: ${r.repos.map((x) => x.id).join(', ') || '(none)'}`);
-  lines.push(`active_repo: ${r.activeRepo ?? '(none)'}`);
   if (r.created.length) {
     lines.push('');
     lines.push('新建:');

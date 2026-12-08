@@ -43,16 +43,15 @@ The ACL is enforced by hooks, and the role is self-declared:
 - Bash writes are only best-effort checked (obvious `>` redirects). Use the
   pre-commit hook as the backstop.
 
-## `phase_activate` is refused or changes a phase
+## `phase_update` is refused or changes a phase
 
-- Activating a phase (`phase_activate(repo, phase)`) no longer silently accepts
+- Updating a phase (`phase_update(phase, status)`) no longer silently accepts
   the previously active phase. If another phase is `active`, the call fails and
   names it; pass `accept_previous=true` to move the old phase to `accepted`.
 - The output lists every transition (`P2: active -> accepted (auto,
-  accept_previous)`, `P1: planned -> active`). If no phase is given, only the
-  repository lock changes.
-- `active_repo` and phase status are global (`program.yaml`), not per-session;
-  `status` shows the current value and config version.
+  accept_previous)`, `P1: planned -> active`).
+- Phase status is global (`program.yaml`), not per-session; `status` shows the
+  current value and config version. Repositories are not locked to each other.
 
 ## A question is answered but never closes
 
@@ -167,9 +166,8 @@ The `pretool` hook validates these files before writing. Common messages and fix
 - Declare the role with `bootstrap(role, repo)` in the session, or pass
   `WF_ROLE`/`WF_REPO`. From a terminal, `mpt-workflow role ... --session ID`
   writes a specific session lease.
-- `status` distinguishes **当前会话** from the **全局 active repo**; a mismatch
-  between them is expected (the session role and the serial repo lock are
-  independent).
+- `status` shows **当前会话** separately from per-repo state. There is no global
+  active repo; several repos may implement in parallel.
 
 ## `evidence_run` fails or times out
 
@@ -194,8 +192,9 @@ The `pretool` hook validates these files before writing. Common messages and fix
   in another page.
 - If the page shows a load error, use its **重试** button and check the terminal
   running `mpt-workflow web`.
-- Only these write actions exist: answer/close a question, approve a commit, ack
-  a message, switch the active repo.
+- Only these write actions exist: answer/close a question, approve or
+  batch-approve a commit, approve/batch-approve or cancel an ops request, and
+  ack/read/cancel an alert.
 
 ## `gc` / runtime growth
 

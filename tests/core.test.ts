@@ -408,14 +408,16 @@ test('blocking question surfaces in status and next', () => {
   assert.ok(st.next.some((n) => n.actor === 'plan' && n.question === 'Q-001'));
 });
 
-test('milestone mutations require the active repo', () => {
+test('milestone mutations work in parallel repos without an active lock', () => {
   const { wf } = setup();
   const messagesBefore = wf.msgs.list().length;
-  wf.setActiveRepo('repo-b');
-  assert.equal(wf.msgs.list().length, messagesBefore, 'active repo switch sends no messages');
-  assert.throws(() => wf.claim('repo-a', 'M1', 'todo'), /不是 active_repo/);
-  wf.setActiveRepo('repo-a');
+  fs.writeFileSync(
+    path.join(wf.repoRef('repo-b').abs, 'TODO-M1.md'),
+    '# TODO-M1: first\n\n> 状态：待实现\n\n- **影响文件**：\n  - `src/lib.rs`\n',
+  );
+  assert.equal(wf.claim('repo-b', 'M1', 'todo').status, 'implementing');
   assert.equal(wf.claim('repo-a', 'M1', 'todo').status, 'implementing');
+  assert.equal(wf.msgs.list().length, messagesBefore, 'repo state changes send no messages');
 });
 
 test('init --no-adopt still excludes generated config from git', () => {
@@ -474,9 +476,6 @@ test('commit requires an approved token bound to the exact tree', () => {
   );
 
   wf.approve(req.approval.id);
-  const note = wf.msgs.list().find((m) => m.refs.approval_id === req.approval.id);
-  assert.equal(note?.status, 'acked');
-  assert.ok(note?.read_at, 'approving acks and reads the approval notification');
   const res = wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'todo' });
   assert.ok('head' in res && res.head);
   assert.throws(
@@ -484,15 +483,53 @@ test('commit requires an approved token bound to the exact tree', () => {
     /已在|已使用/,
   );
 
-  // a branch advance after the request invalidates the base
+  // a branch advance that touches the same file invalidates the snapshot
   fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 2.5 }\n');
   const req2 = wf.requestCommit({ repoId: 'repo-a', message: 'feat: y', role: 'todo' });
   wf.approve(req2.approval.id);
-  sh(repoAbs, 'git', ['commit', '--allow-empty', '-m', 'advance']);
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 3 }\n');
+  sh(repoAbs, 'git', ['add', 'src/lib.rs']);
+  sh(repoAbs, 'git', ['commit', '-qm', 'advance']);
   assert.throws(
     () => wf.commitApproved({ repoId: 'repo-a', approvalId: req2.approval.id, role: 'todo' }),
-    /分支在请求后已前进/,
+    /已被其他提交修改/,
   );
+});
+
+test('two disjoint approvals can commit sequentially', () => {
+  const { wf } = setup();
+  const repoAbs = path.join(wf.root, 'repo-a');
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 4 }\n');
+  fs.appendFileSync(path.join(repoAbs, 'PLAN.md'), '\n> parallel note\n');
+
+  const code = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: code',
+    role: 'todo',
+    files: ['src/lib.rs'],
+  });
+  const plan = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'docs: plan',
+    role: 'plan',
+    files: ['PLAN.md'],
+  });
+  assert.ok(wf.approvals().some((a) => a.id === code.approval.id));
+  assert.ok(wf.approvals().some((a) => a.id === plan.approval.id));
+
+  const results = wf.approveMany([code.approval.id, plan.approval.id]);
+  assert.deepEqual(
+    results.map((r) => [r.id, r.ok]),
+    [
+      [code.approval.id, true],
+      [plan.approval.id, true],
+    ],
+  );
+
+  wf.commitApproved({ repoId: 'repo-a', approvalId: code.approval.id, role: 'todo' });
+  wf.commitApproved({ repoId: 'repo-a', approvalId: plan.approval.id, role: 'plan' });
+  assert.match(sh(repoAbs, 'git', ['show', 'HEAD:src/lib.rs']), /fn f\(\) \{ 4 \}/);
+  assert.match(sh(repoAbs, 'git', ['show', 'HEAD:PLAN.md']), /parallel note/);
 });
 
 test('approval ids are short and support unique prefixes', () => {
@@ -792,15 +829,13 @@ test('scope globs treat regex metacharacters as literals', () => {
   assert.equal(matchGlob('a'.repeat(2000), '**/**/**'), true);
 });
 
-test('re-claim after a reject notifies plan again', async () => {
+test('re-claim after a reject emits no messages', async () => {
   const { wf } = setup();
+  const before = wf.msgs.list().length;
   wf.claim('repo-a', 'M1', 'todo');
   await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'echo ok', role: 'todo' });
   wf.complete('repo-a', 'M1', 'todo');
   wf.reject('repo-a', 'M1', 'plan', 'rework');
   wf.claim('repo-a', 'M1', 'todo');
-  const notes = wf.msgs
-    .forActor({ role: 'plan', repo: 'repo-a' }, { includeAcked: true })
-    .filter((m) => m.subject.includes('开始实现'));
-  assert.equal(notes.length, 2);
+  assert.equal(wf.msgs.list().length, before);
 });

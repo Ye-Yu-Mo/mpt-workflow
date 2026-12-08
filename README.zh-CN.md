@@ -51,7 +51,7 @@ mpt-workflow web --root /path/to/workspace --port 7788
 
 | 产物 | 作用 |
 |---|---|
-| `.workflow/program.yaml` | 程序、仓库、阶段、active repo、契约（**进 git，可 review**） |
+| `.workflow/program.yaml` | 程序、仓库、阶段、契约（**进 git，可 review**） |
 | `.workflow/.gitignore` | `runtime/` 本地状态不进 git |
 | `<root>/.mcp.json`、`<每个仓>/.mcp.json` | 给 Claude Code 注册 MCP server（写了 `.git/info/exclude`，不污染 diff） |
 | `<repo>/docs/agent-questions.md` | 缺失时补一份空问答板 |
@@ -82,25 +82,23 @@ WF_ROLE=main claude
 bootstrap(role="plan", repo="my-service")
 ```
 
-`status` 会分开显示 **当前会话**（本会话角色/仓库）和 **全局 active repo**
-（`program.yaml` 里的串行锁），并带上已加载配置的版本 hash 与时间戳。
+`status` 会显示 **当前会话**（本会话角色/仓库）、各仓状态，以及已加载配置的版本 hash
+与时间戳。仓库之间没有全局锁，可以多个仓并行开发。
 `program.yaml` 在 mtime/size 变化时会自动重载，另一个 agent 的修改无需重启即可见。
 
 装了这个 MCP 后，会话第一句就可以是 `status` 或 `next`，不用再解释“我是谁、做到哪了”。
 
-### 1.5 消息与通知
+### 1.5 agent 告警
 
-角色之间不再需要人工转发。每个状态动作都会自动给相关方发一条**持久化消息**：
+消息系统只保留 agent 之间的 **alert**：用于阻塞、异常、需要立即处理的事件。
+不再发送 event/handoff/question/answer/approval_request 通知，也不给 user 发消息；
+审批、问题、里程碑状态通过看板、`status`、`next`、`questions` 查看。
 
-```
-todo: milestone_complete   → plan@repo   「待验收」
-plan: milestone_accept     → main, user  「已验收，待 review/提交」
-plan: milestone_reject     → todo@repo   「被打回」+ 原因
-any:  commit_request       → user        approval_request + approval id
-any:  commit               → main, user  「已提交 @ sha」
-ops:  ops_request          → user        approval_request + op id
-ops:  ops_apply            → main, user  「ops target exit=N」
-todo: ask(to=PLAN)         → plan@repo   question（blocking 时拦截对方推进）
+```text
+todo → plan@同仓      「接口行为不一致，需要你确认」
+todo → main          「构建环境异常，无法继续」
+ops  → main          「部署失败，已回滚」
+main → 任意 agent    「暂停当前 M，先处理线上问题」
 ```
 
 收发：
@@ -115,23 +113,21 @@ mpt-workflow watch --role main   # 前台持续看
 
 MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 `send_message` / `broadcast`（仅 main）/ `presence` / `escalate`。
+`send_message` 的 `kind` 只接受 `alert`。
 
 规则：
 
+- **只有 alert**：其他消息类型会被直接拒绝；审批请求不再生成消息，看板直接列待批准项。
 - **不丢**：offline 时 `queued`，下一次 `bootstrap`/`inbox` 变 `unread`；消息只增不删。
 - **blocking**：未 ack 时接收方不能 `milestone_claim/complete/accept/reject`；`next` 会把它排在最前。
-  回答 question 会自动 ack 对应的阻塞消息。
-- **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 user 和 main。
+- **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 main。
 - **幂等**：带 `idempotency_key` 的重复发送只产生一条。
-- **ACL**：`todo@repo → plan@同仓`；`todo → main` 仅 `alert`；`plan → main`；`plan → todo@同仓`；
-  `ops → main`；`ops → user` 仅 `alert`；
-  `plan → user` 仅 `alert`；`main`/`user`/`system` 不受限；跨仓必须经 main。
+- **ACL**：`plan → main` 或 `todo@同仓`；`todo → plan@同仓` 或 `main`；
+  `ops → main`；`main`/`user` 可发给任意 agent。跨仓必须经 main。
+  任何角色都不能给 user 发消息。
 - **唤醒另一个 agent**：交互式 Claude Code 会话无法被本进程注入文本。用看板
-  **中转站**：它按收件人汇总待处理消息，并生成含 bootstrap、消息 ID、ack/close
+  **中转站**：它按收件人汇总未处理的 alert，并生成含 bootstrap、消息 ID、ack
   步骤的提示词，复制到对应会话即可。
-- **active repo 切换不发消息**：`phase_activate` 只更新全局状态（`status`/`next`）
-  和审计日志，不刷每个会话的 inbox；中转站也隐藏纯 `event`，只显示
-  question/answer/alert/handoff/approval 等需要处理的消息。
 - 唤醒是 best-effort：SessionStart hook 会注入未读摘要，但**消息本身以存储为准**。
 
 ### 1.6 问题生命周期
@@ -163,7 +159,7 @@ claim/complete/accept/reject。
 ### 2. 主 agent（main）
 
 - `status` / `next` / `doctor` —— 全局视图。
-- `phase_activate(repo="my-service")` —— 串行锁，一次只激活一个仓。切阶段时默认不动旧 active；用 `accept_previous=true` 才把旧阶段改为 accepted。
+- `phase_update(phase="P2")` —— 更新阶段状态。阶段之间仍然串行，仓库之间不设锁；多个仓可以同时开发。
 - `ask(to="user", ...)` —— 需要用户拍板时提问。
 - 写伞仓 `docs/`、`CLAUDE.md`、`decisions` —— 直接用 Edit/Write，不需要经过工具。
 - 提交伞仓文档：`commit_request(repo="root")` → 用户批准 → `commit(repo="root")`。
@@ -190,21 +186,21 @@ claim/complete/accept/reject。
 
 - 看板：`http://127.0.0.1:7788`
   - 问题收件箱：直接选选项、写决定 → 回写 Markdown，agent 下一次 `questions` 就能看到。**不用再复制粘贴转发。**
-  - 消息：未读 / blocking / 审批请求，点“标记已处理”即 ack；也可以直接“取消消息”。
-  - 批准提交：review 完 diff 点“批准”，agent 才能 `commit`。
-  - 切换 active repo。
-- 终端等价物：`mpt-workflow answer Q-005 --answer "..."`、`mpt-workflow approve <id>`、
+  - 批准提交：review 完 diff 点“批准”，agent 才能 `commit`；可勾选多个一次批量批准。
+  - 批准运维：可勾选多个一次批量批准。
+  - 消息：只保留历史记录；新的 agent 告警走中转站，不再有发给 user 的通知。
+- 终端等价物：`mpt-workflow answer Q-005 --answer "..."`、`mpt-workflow approve <id> [<id>...]`、
   `mpt-workflow ack msg-...`。
 
 ## 提交是怎么被拦住的
 
 ```
 agent: commit_request(message="feat: ...")
-   → server 校验 scope，返回一次性 approval id
-用户: 看板点“批准” 或 `mpt-workflow approve ap-xxx`
+   → server 在临时 index 构建评审快照，返回一次性 approval id
+用户: 看板点“批准” 或 `mpt-workflow approve ap-xxx ap-yyy`
       （作废用 `mpt-workflow cancel ap-xxx --reason "..."`）
 agent: commit(approval="ap-xxx")
-   → 校验「审批时的工作区 hash」== 当前 hash，否则拒绝（防止批准后偷改）
+   → 校验审批快照仍可应用；分支前进时，只有与审批文件不重叠才允许
    → 只做本地 git commit，永不 push
 ```
 
@@ -250,8 +246,9 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 `.claude/**`、`.mcp.json`、`.workflow/runtime/**`）即使加入也会被拒绝。
 
 其他路径会在暂存前被拒绝：子仓内容、嵌套仓库/gitlink、`.workflow/runtime/**`、
-`.mcp.json`、`.claude/**`、`.git/**` 以及临时文件。审批同样绑定工作区 hash 和
-暂存区 hash，批准后再改动会失效。伞仓提交只在本地完成，`git push` 始终由用户执行。
+`.mcp.json`、`.claude/**`、`.git/**` 以及临时文件。审批绑定暂存快照；分支前进时，
+只有与审批文件不重叠的提交才能继续应用该快照。伞仓提交只在本地完成，`git push`
+始终由用户执行。
 
 ### main 写子仓 Markdown
 
@@ -320,7 +317,7 @@ blocking `ask(to="user")` 或直接提问；得到答复前不要写 PLAN/TODO�
   影响文件可写多处 `**影响文件**`，也支持 front-matter `files: [...]` 或
   `<!-- files: ["a.ts", "b.ts"] -->`（多块合并，后两种更抗手改）。
 - `docs/agent-questions.md` —— 问答
-- `.workflow/program.yaml` —— 阶段、active repo、契约版本
+- `.workflow/program.yaml` —— 阶段、契约版本
 
 通过 `Write`/`Edit` 写 `PLAN.md` 或 `TODO-Mn.md` 时，`pretool` hook 会先校验：
 PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需要
@@ -354,8 +351,8 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ops_request` | todo/ops/main | 请求用户批准部署/重启/回滚 |
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
-| `phase_activate` | main/user | 激活仓（串行锁）；切阶段需显式 `accept_previous` |
-| `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | 定向消息 |
+| `phase_update` | main/user | 更新阶段状态；仓库之间无锁，可并行开发 |
+| `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert |
 | `wait_message` | 全部 | 长轮询等新消息（30–120s） |
 | `broadcast` / `presence` / `escalate` | main / 全部 / 全部 | 广播、在线状态、升级 |
 
@@ -377,11 +374,11 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 - **中转站**：按收件人汇总 `plan@repo` / `todo@repo` / `main` 的待处理消息，
   每条收件人记录带一份可直接粘贴的启动提示词（bootstrap、消息 ID、ack 与问题 close 规则）。
   交互式 Claude Code 会话无法被外部唤醒，所以最后一步仍需你粘贴；看板只是省掉手工组织提示词。
-- 待批准提交可先看 diff（包含新增/未跟踪文件；过大时标注截断）；工作区变化会标记并禁用批准。
-  新的 `commit_request` 会让同一仓的旧待批准请求失效；已失效的请求默认隐藏在“显示已失效”后。
-- 自动刷新不会抢输入焦点；写失败用固定 toast 提示；仓库卡片可直接“设为 active”。
+- 待批准提交可先看 diff（包含新增/未跟踪文件；过大时标注截断）。多个请求可以同时存在；
+  勾选多个后点“批量批准”。工作区变化会标记快照状态。
+- 自动刷新不会抢输入焦点；写失败用固定 toast 提示。
 
-唯一写操作：回答问题、关闭问题、批准提交、批准/取消运维操作、ack/取消/标记已读消息、切换 active repo。
+唯一写操作：回答问题、关闭问题、批准/批量批准提交、批准/批量批准及取消运维操作、ack/取消/标记已读告警。
 
 ## 运维
 

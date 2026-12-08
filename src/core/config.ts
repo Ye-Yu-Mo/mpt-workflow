@@ -10,7 +10,7 @@ export const RUNTIME_DIR = 'runtime';
 /**
  * Sentinel target for umbrella/root commits. It is never added to
  * `program.yaml.repos`, never appears in `repoRefs()`, and does not participate
- * in active_repo or milestone state.
+ * in milestone state.
  */
 export const ROOT_REPO_ID = 'root';
 
@@ -66,7 +66,6 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
       repos: p.repos || [],
       exit_criteria: p.exit_criteria || [],
     })),
-    active_repo: cfg.active_repo ?? null,
     contracts: cfg.contracts || [],
     root_commit_allow: Array.isArray(cfg.root_commit_allow)
       ? cfg.root_commit_allow.map((g) => String(g).trim()).filter(Boolean)
@@ -91,7 +90,6 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
   const data = {
     program: cfg.program,
     schema_version: version,
-    active_repo: cfg.active_repo,
     repos: cfg.repos,
     phases: cfg.phases,
     contracts: cfg.contracts,
@@ -131,6 +129,8 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
       // is otherwise indistinguishable from a legacy file.
       doc.set('schema_version', data.schema_version);
       doc.delete('root');
+      // active_repo was removed in 1.12; drop it when the file is rewritten.
+      doc.delete('active_repo');
       writeAtomic(p, doc.toString({ lineWidth: 0 }));
       return;
     }

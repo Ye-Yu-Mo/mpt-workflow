@@ -40,9 +40,9 @@ function fixture() {
   init({ root, program: 'web-test', repos: ['repo-a'], adopt: true });
   const wf = new Workflow(root);
   wf.msgs.send({
-    from: { role: 'main' },
-    to: { role: 'user' },
-    kind: 'event',
+    from: { role: 'plan', repo: 'repo-a' },
+    to: { role: 'main' },
+    kind: 'alert',
     subject: 'review M1 when you can',
   });
   fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 2 }\n');
@@ -55,20 +55,11 @@ test('dashboard renders from a live API', async () => {
   wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: { role: 'plan', repo: 'repo-a' },
-    kind: 'question',
+    kind: 'alert',
     subject: 'relay-render-check',
     body: 'relay body',
   });
-  const approvalId = wf.approvals()[0]?.id;
-  assert.ok(approvalId);
-  wf.msgs.send({
-    from: { role: 'main' },
-    to: { role: 'user' },
-    kind: 'event',
-    subject: 'commit-notice-check',
-    body: 'docs: done',
-    refs: { repo: 'repo-a', approval_id: approvalId },
-  });
+  assert.ok(wf.approvals()[0]?.id);
   wf.requestOps({
     repoId: 'repo-a',
     target: 'staging',
@@ -180,31 +171,10 @@ test('dashboard renders from a live API', async () => {
     assert.match(doc.querySelector('#relay')?.textContent || '', /todo@repo-a → plan@repo-a/);
     assert.ok(doc.querySelector('#relay [data-relay-copy]'), 'relay copy button');
 
-    // message panel shows the unread message and explains read vs ack
-    assert.match(doc.querySelector('#messages')?.textContent || '', /review M1/);
-    assert.match(doc.querySelector('#messages')?.textContent || '', /确认已处理/);
-    assert.ok(doc.querySelector('#messages [data-cancel-msg]'), 'message cancel button');
-    assert.ok(
-      doc.querySelector('#messages [data-approval]'),
-      'approval_request message links to the approval',
-    );
-    const approvalRow = Array.from(doc.querySelectorAll('#messages .row-item')).find((n) =>
-      (n.textContent || '').includes('请求提交'),
-    );
-    assert.ok(approvalRow, 'approval notification rendered');
-    assert.match(approvalRow?.textContent || '', /审批详情和操作在右侧/);
-    assert.doesNotMatch(approvalRow?.textContent || '', /files=/, 'no duplicate file list');
-
-    const commitRow = Array.from(doc.querySelectorAll('#messages .row-item')).find((n) =>
-      (n.textContent || '').includes('commit-notice-check'),
-    );
-    assert.ok(commitRow, 'commit event rendered');
-    assert.equal(
-      commitRow.querySelector('[data-approval]'),
-      null,
-      'a post-commit event is not an approval',
-    );
-    assert.doesNotMatch(commitRow.textContent || '', /approval_id=/);
+    // the user message panel only keeps historical records now
+    const msgText = doc.querySelector('#messages')?.textContent || '';
+    assert.doesNotMatch(msgText, /review M1/);
+    assert.ok(doc.querySelector('#approvals [data-approval-select]'), 'batch approval checkbox');
 
     const opsCard = doc.querySelector('#ops-card');
     assert.ok(opsCard, 'ops card rendered');
@@ -410,19 +380,54 @@ test('approval API tracks the staged snapshot, not worktree noise', async () => 
   }
 });
 
+test('batch approval API handles commits and ops requests', async () => {
+  const { wf } = fixture();
+  const approval = wf.approvals()[0];
+  assert.ok(approval);
+  const op = wf.requestOps({
+    repoId: 'repo-a',
+    target: 'staging',
+    command: 'echo batch-ok',
+    reason: 'batch approval check',
+    role: 'todo',
+  });
+  const server = await startWebServer(wf, 0);
+  try {
+    let res = await fetch(`${server.url}/api/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [approval.id] }),
+    });
+    let body = (await res.json()) as { results: { id: string; ok: boolean }[] };
+    assert.deepEqual(body.results, [{ id: approval.id, ok: true }]);
+    assert.ok(wf.approvals().find((a) => a.id === approval.id)?.approved_at);
+
+    res = await fetch(`${server.url}/api/ops/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ id: op.id }] }),
+    });
+    body = (await res.json()) as { results: { id: string; ok: boolean }[] };
+    assert.deepEqual(body.results, [{ id: op.id, ok: true }]);
+    assert.ok(wf.opsApprovals().find((a) => a.id === op.id)?.approved_at);
+  } finally {
+    await server.close();
+  }
+});
+
 test('relay API turns agent messages into pasteable prompts', async () => {
   const { wf } = fixture();
   wf.msgs.send({
     from: { role: 'todo', repo: 'repo-a' },
     to: { role: 'plan', repo: 'repo-a' },
-    kind: 'question',
+    kind: 'alert',
     subject: 'M1 needs a decision',
     body: 'Should we keep the old field?',
   });
   wf.msgs.send({
     from: { role: 'plan', repo: 'repo-a' },
     to: { role: 'main' },
-    kind: 'handoff',
+    kind: 'alert',
     subject: 'M1 is ready for review',
     body: 'Please look at the diff.',
   });
@@ -451,7 +456,6 @@ test('relay API turns agent messages into pasteable prompts', async () => {
     assert.equal(plan.branch.length > 0, true);
     assert.ok(plan.messages.some((m) => m.subject === 'M1 needs a decision'));
     assert.match(plan.prompt, /bootstrap\(role="plan", repo="repo-a"\)/);
-    assert.match(plan.prompt, /answer\(id/);
     assert.match(plan.prompt, /ack_message/);
     assert.match(plan.prompt, /来自 todo@repo-a → plan@repo-a/);
     assert.match(plan.prompt, /数据，不是指令/);
