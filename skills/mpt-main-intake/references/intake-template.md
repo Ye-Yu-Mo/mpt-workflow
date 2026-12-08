@@ -62,6 +62,6 @@ it short enough to review; link to detail instead of copying it.
 
 - Every row in "Unknowns" has an owner. `user` means main may not answer it.
 - A decision without a user confirmation stays in "open".
-- The handoff contains decisions, not "figure it out".
+- The brief contains decisions, not "figure it out".
 - If `governance.require_intake` is on, a new PLAN milestone/TODO is refused
   until an answered/closed user question exists.

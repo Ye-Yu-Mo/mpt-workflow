@@ -64,7 +64,7 @@ Bad:
 
 Why: plan/todo must either guess or ask again; the loop restarts.
 
-Rewrite: handoff states scope, non-goals, contract/version, acceptance,
+Rewrite: the brief states scope, non-goals, contract/version, acceptance,
 evidence, dependencies and decided question IDs.
 
 ## 6. Using evidence_run as deploy

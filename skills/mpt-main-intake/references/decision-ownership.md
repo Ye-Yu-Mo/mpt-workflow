@@ -15,7 +15,7 @@ answers it has only added paperwork.
 | Data source of truth, migration, retention | user | yes | decisions |
 | Acceptance standard and who verifies | user | yes | PLAN / TODO |
 | Wording, doc structure, repo sequencing | main | no need | PLAN / TODO |
-| Which agent to ask next | main | no need | handoff |
+| Which agent to ask next | main | no need | task brief |
 | Implementation detail already constrained by TODO | plan/todo | within TODO | TODO/evidence |
 | Test command, file layout inside approved scope | plan/todo | within scope | TODO |
 
@@ -46,7 +46,7 @@ C) 只做新值：范围最小，但旧 FUT 无法直接接入。
 
 - main writes "采用 A" in answer to a `to: main` question about product scope.
 - `blocking: no（但阻塞 M2）` — the tool sees no blocker, so work continues.
-- A handoff says "先按你的理解做，遇到问题再问".
+- A brief says "先按你的理解做，遇到问题再问".
 - A plan contains a decision that has no user confirmation and no decision ID.
 - Agents debate architecture in chat, then implement; no one records the answer.
 
