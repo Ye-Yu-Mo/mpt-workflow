@@ -86,6 +86,7 @@ larger feature surface.
 - [x] Batch approve commit and ops requests from the dashboard and CLI.
 - [x] Release `1.12.0`.
 - [x] Release `1.12.1` (relay station split by recipient and repo).
+- [x] Release `1.12.2` (three-column relay with per-repo commit approvals).
 
 ## 1.11 — agent playbooks and guards
 
