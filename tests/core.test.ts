@@ -75,6 +75,28 @@ function setup() {
   return { root, wf };
 }
 
+function unbornRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-unborn-'));
+  const abs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(abs, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(abs, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(abs, 'PLAN.md'),
+    '# PLAN: repo-a\n\n## 5. 里程碑总览\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'TODO-M1.md'),
+    todoBody('M1', '待实现', ['src/a.rs', 'src/b.rs']),
+  );
+  fs.writeFileSync(path.join(abs, 'src/a.rs'), 'a\n');
+  fs.writeFileSync(path.join(abs, 'src/b.rs'), 'b\n');
+  sh(abs, 'git', ['init', '-q']);
+  sh(abs, 'git', ['config', 'user.email', 't@example.com']);
+  sh(abs, 'git', ['config', 'user.name', 't']);
+  init({ root, program: 'unborn', repos: ['repo-a'], adopt: true });
+  return { root, abs, wf: new Workflow(root) };
+}
+
 /* --------------------------------- docs --------------------------------- */
 
 test('evidence_run refuses deployment commands for agents', async () => {
@@ -530,6 +552,86 @@ test('two disjoint approvals can commit sequentially', () => {
   wf.commitApproved({ repoId: 'repo-a', approvalId: plan.approval.id, role: 'plan' });
   assert.match(sh(repoAbs, 'git', ['show', 'HEAD:src/lib.rs']), /fn f\(\) \{ 4 \}/);
   assert.match(sh(repoAbs, 'git', ['show', 'HEAD:PLAN.md']), /parallel note/);
+});
+
+test('an unborn-base approval is invalidated when the first commit overlaps', () => {
+  const { abs, wf } = unbornRepo();
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: a',
+    role: 'todo',
+    files: ['src/a.rs'],
+  });
+  assert.equal(req.approval.base_head, '');
+  fs.writeFileSync(path.join(abs, 'src/a.rs'), 'external\n');
+  sh(abs, 'git', ['add', '-A']);
+  sh(abs, 'git', ['commit', '-qm', 'external first commit']);
+  assert.throws(() => wf.approve(req.approval.id), /新的首个提交/);
+});
+
+test('two unborn-base approvals merge on top of each other', () => {
+  const { abs, wf } = unbornRepo();
+  const a = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: a',
+    role: 'todo',
+    files: ['src/a.rs'],
+  });
+  const b = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: b',
+    role: 'todo',
+    files: ['src/b.rs'],
+  });
+  wf.approveMany([a.approval.id, b.approval.id]);
+  wf.commitApproved({ repoId: 'repo-a', approvalId: a.approval.id, role: 'todo' });
+  wf.commitApproved({ repoId: 'repo-a', approvalId: b.approval.id, role: 'todo' });
+  assert.match(sh(abs, 'git', ['show', 'HEAD:src/a.rs']), /a/);
+  assert.match(sh(abs, 'git', ['show', 'HEAD:src/b.rs']), /b/);
+});
+
+test('file/directory structural conflicts are rejected as overlapping', () => {
+  const { wf } = setup();
+  const repoAbs = path.join(wf.root, 'repo-a');
+  fs.writeFileSync(path.join(repoAbs, 'docs/x'), 'x\n');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'docs: x',
+    role: 'plan',
+    files: ['docs/x'],
+  });
+  fs.rmSync(path.join(repoAbs, 'docs/x'));
+  fs.mkdirSync(path.join(repoAbs, 'docs/x'));
+  fs.writeFileSync(path.join(repoAbs, 'docs/x/y'), 'y\n');
+  sh(repoAbs, 'git', ['add', '-A']);
+  sh(repoAbs, 'git', ['commit', '-qm', 'external dir']);
+  assert.throws(() => wf.approve(req.approval.id), /文件已被其他提交修改：docs\/x/);
+});
+
+test('dry-run reports the merged tree after a disjoint advance', () => {
+  const { wf } = setup();
+  const repoAbs = path.join(wf.root, 'repo-a');
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 5 }\n');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: dry',
+    role: 'todo',
+    files: ['src/lib.rs'],
+  });
+  wf.approve(req.approval.id);
+  fs.writeFileSync(path.join(repoAbs, 'src/other.rs'), 'fn g() {}\n');
+  sh(repoAbs, 'git', ['add', 'src/other.rs']);
+  sh(repoAbs, 'git', ['commit', '-qm', 'external disjoint']);
+  const dry = wf.commitApproved({
+    repoId: 'repo-a',
+    approvalId: req.approval.id,
+    role: 'todo',
+    dryRun: true,
+  });
+  assert.ok('tree_hash' in dry);
+  assert.notEqual(dry.tree_hash, req.approval.staged_tree);
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'todo' });
+  assert.equal(sh(repoAbs, 'git', ['rev-parse', 'HEAD^{tree}']).trim(), dry.tree_hash);
 });
 
 test('approval ids are short and support unique prefixes', () => {

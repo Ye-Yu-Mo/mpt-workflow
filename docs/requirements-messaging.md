@@ -5,7 +5,8 @@
 > 审批和问题看看板。本文中的多类型通知设计仅作历史记录。
 
 > 来源：fut-algo-api PLAN agent 的需求草案（2026-11-25），原文见仓库根 `docs/requirements-agent-messaging-v0.1.md`。
-> 状态：P0 + P1 + 大部分 P2 已实现；本文件记录逐条落点，便于复核。
+> 状态：下表记录 v0.1 的实现落点；其中 question/answer/event/handoff 通知、向 user
+> 投递、user 定向 alert 等行为已在 v1.12 移除，仅作历史对照。
 
 ## 1. 工具
 

@@ -59,7 +59,8 @@ Question status is `open → answered → closed` (`canceled` = withdrawn;
 `applied` is a legacy state for hand-written files with a resolution but no
 explicit status):
 
-- The addressee answers with `answer(id, ...)`; the asker is notified.
+- The addressee answers with `answer(id, ...)`; the question board and `next`
+  show that the asker must apply the answer and close it.
 - The **asker** must then apply the decision — write it into `PLAN.md`,
   `TODO-Mn.md` or `decisions` — and call `close(id, resolution=...)`.
 - A question that is only answered stays in `status`/`questions` as `answered`

@@ -274,6 +274,34 @@ test('milestone lifecycle emits no messages', async () => {
   assert.equal(wf.msgs.list().length, before, 'state transitions are read via status/next');
 });
 
+test('blocking questions gate the implementer and normalize @repo labels', async () => {
+  const { appendQuestion } = await import('../src/core/questions.js');
+  const first = fixture();
+  appendQuestion(path.join(first.wf.repoRef('repo-a').abs, 'docs/agent-questions.md'), {
+    id: 'Q-001',
+    to: 'PLAN',
+    from: 'TODO',
+    blocking: true,
+    context: 'which API?',
+  });
+  assert.throws(() => first.wf.claim('repo-a', 'M1', 'todo'), /blocking 问题/);
+  first.wf.answerQuestion(first.wf.findQuestion('Q-001')!, 'use v1', undefined, {
+    role: 'plan',
+    repo: 'repo-a',
+  });
+  assert.equal(first.wf.claim('repo-a', 'M1', 'todo').status, 'implementing');
+
+  const second = fixture();
+  appendQuestion(path.join(second.wf.repoRef('repo-a').abs, 'docs/agent-questions.md'), {
+    id: 'Q-repo-a-001',
+    to: 'TODO@repo-a',
+    from: 'PLAN',
+    blocking: true,
+    context: 'confirm the field',
+  });
+  assert.throws(() => second.wf.claim('repo-a', 'M1', 'todo'), /blocking 问题/);
+});
+
 test('question lifecycle clears the blocker without messages', async () => {
   const { wf } = fixture();
   const plan = { role: 'plan' as const, repo: 'repo-a' };

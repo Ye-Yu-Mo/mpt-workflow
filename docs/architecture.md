@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.12.3.
+> Status: current as of v1.12.4.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -220,8 +220,8 @@ if the volume ever justifies it.
 - **Blocking** alerts are checked before every milestone transition for the
   recipient. Blocking questions in `docs/agent-questions.md` gate the same
   transitions independently of messages.
-- **Expiry** is lazy: evaluated on `status`/`inbox`/`next`/`send`. Expired
-  blockers produce an escalation alert to `main`.
+- **Expiry** is lazy: evaluated on `status`/`inbox`/`next`/`bootstrap`/`wait`.
+  Expired blockers produce an escalation alert to `main`.
 - **Wake-up** is best-effort: a SessionStart hook injects unread/blocking
   summaries, and agents can long-poll with `wait_message`. Message delivery
   never depends on a wake-up succeeding.

@@ -45,7 +45,8 @@ All three playbooks share two hard rules:
    target, artifact, rollback and verification. Do not bounce between todo and
    plan; main decides whether to call `ops_request` or hand it to the ops agent.
 
-The relay station's copied prompt starts with the same acknowledgement step.
+The relay station's copied prompt includes the same read → ack step before the
+message bodies.
 
 ## Boundary
 

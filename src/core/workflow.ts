@@ -45,6 +45,7 @@ import {
   gitlinkPaths,
   isAncestor,
   overlayTree,
+  pathsInTree,
   readTreeToIndex,
   renamedFiles,
   resetPaths,
@@ -272,12 +273,18 @@ export class Workflow {
           blockedMessages.map((m) => `  ${m.id}  ${m.subject}`).join('\n'),
       );
     }
-    // Questions are the source of truth; blocking ones gate the addressee even
-    // though they no longer create messages.
+    // Questions are the source of truth; blocking ones gate both the addressee
+    // and the role waiting on that answer.
+    const waitingOn: Partial<Record<Role, string>> = {
+      todo: 'plan',
+      ops: 'main',
+      main: 'user',
+    };
     const blocked = this.allQuestions().filter((q) => {
       if (!q.blocking || q.status !== 'open') return false;
-      if (String(q.to).toLowerCase() !== role) return false;
-      return role === 'main' ? true : q.repo === repoId;
+      const to = String(q.to).toLowerCase().split('@')[0];
+      if (to !== role && to !== waitingOn[role]) return false;
+      return role === 'main' ? true : !q.repo || q.repo === repoId;
     });
     if (blocked.length) {
       throw new Error(
@@ -909,9 +916,8 @@ export class Workflow {
     const out: NextAction[] = [];
 
     for (const q of blocking) {
-      const to = String(q.to).toLowerCase();
       out.push({
-        actor: to === 'plan' ? 'plan' : to === 'user' ? 'user' : 'main',
+        actor: nextActor(String(q.to)),
         action: '回答阻塞问题',
         detail: `${q.id} (${q.from} → ${q.to})：${q.context.split('\n')[0].slice(0, 120)}`,
         repo: q.repo,
@@ -1523,7 +1529,21 @@ export class Workflow {
     files: string[],
     allow: { allowPaths?: string[]; allowReason?: string } = {},
   ): string {
+    // Serialize the final check + overlay + commit so a concurrent commit
+    // cannot slip between them and drop its files.
+    return withLock(this.root, `commit-${a.repo}`, () =>
+      this.commitSnapshotLocked(a, repoAbs, files, allow),
+    );
+  }
+
+  private commitSnapshotLocked(
+    a: Approval,
+    repoAbs: string,
+    files: string[],
+    allow: { allowPaths?: string[]; allowReason?: string } = {},
+  ): string {
     if (!a.staged_tree) throw new Error(`审批 ${a.id} 没有暂存快照`);
+    this.assertSnapshotApplicable(a, repoAbs);
     const indexPath = this.makeTempIndex();
     try {
       const env: NodeJS.ProcessEnv = {
@@ -1532,16 +1552,19 @@ export class Workflow {
       };
       if (allow.allowPaths?.length) env.WF_ALLOW_PATHS = allow.allowPaths.join(',');
       if (allow.allowReason) env.WF_ALLOW_REASON = allow.allowReason;
-      // If HEAD moved, apply only the approved paths on top of the current
-      // commit; newer commits must have touched disjoint files.
+      // If HEAD moved (including unborn -> born), apply only the approved paths
+      // on top of the current commit; newer commits must be disjoint.
       const headBefore = gitInfo(repoAbs).head;
       let tree = a.staged_tree;
-      if (a.base_head && headBefore !== a.base_head) {
+      if (headBefore !== a.base_head) {
         const merged = overlayTree(repoAbs, headBefore, a.staged_tree, a.files, env);
         if (!merged.ok) throw new Error(`git update-index 失败: ${merged.err || merged.out}`);
         tree = merged.out.trim();
         if (!tree) throw new Error('无法构造并行提交的 tree');
       }
+      // The pre-commit hook checks the tree that will actually be recorded,
+      // not the original snapshot, when the base moved.
+      env.WF_APPROVAL_TREE = tree;
       const read = readTreeToIndex(repoAbs, tree, env);
       if (!read.ok) throw new Error(`git read-tree 失败: ${read.err}`);
       const res = gitCommit(repoAbs, a.message, env);
@@ -1559,6 +1582,24 @@ export class Workflow {
         });
       }
       return head;
+    } finally {
+      this.cleanupTempIndex(indexPath);
+    }
+  }
+
+  /** The tree a snapshot commit would create, including a moved-base overlay. */
+  private mergedSnapshotTree(a: Approval, repoAbs: string): string {
+    if (!a.staged_tree) throw new Error(`审批 ${a.id} 没有暂存快照`);
+    const head = gitInfo(repoAbs).head;
+    if (head === a.base_head) return a.staged_tree;
+    const indexPath = this.makeTempIndex();
+    try {
+      const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: indexPath };
+      const merged = overlayTree(repoAbs, head, a.staged_tree, a.files, env);
+      if (!merged.ok) throw new Error(`git update-index 失败: ${merged.err || merged.out}`);
+      const tree = merged.out.trim();
+      if (!tree) throw new Error('无法构造并行提交的 tree');
+      return tree;
     } finally {
       this.cleanupTempIndex(indexPath);
     }
@@ -1799,12 +1840,22 @@ export class Workflow {
       return current === a.tree_hash ? null : `工作区内容已变化（审批时 ${a.tree_hash}）`;
     }
     if (!treeExists(ref.abs, a.staged_tree)) return '审批快照不存在';
-    if (!a.base_head) return null;
     const head = gitInfo(ref.abs).head;
+    if (!a.base_head) {
+      // The approval was created against an unborn HEAD. If HEAD has since been
+      // born, every path in it arrived after the request; any approved path
+      // that now exists would be overwritten.
+      if (!head) return null;
+      const changed = pathsInTree(ref.abs, head);
+      const overlap = overlappingPaths(a.files, changed);
+      return overlap.length
+        ? `文件已被新的首个提交修改：${overlap.join(', ')}；请重新 commit_request`
+        : null;
+    }
     if (head === a.base_head) return null;
     if (!isAncestor(ref.abs, a.base_head, head)) return '分支历史已变化';
     const changed = new Set(changedPathsBetween(ref.abs, a.base_head, head));
-    const overlap = a.files.filter((f) => changed.has(f));
+    const overlap = overlappingPaths(a.files, changed);
     if (overlap.length) {
       return `文件已被其他提交修改：${overlap.join(', ')}；请重新 commit_request`;
     }
@@ -1981,7 +2032,19 @@ export class Workflow {
       dryHash = hash;
     }
     if (input.dryRun) {
-      return { dryRun: true, files, message: a.message, tree_hash: dryHash, snapshot };
+      let reportTree = dryHash;
+      if (a.staged_tree) {
+        const head = gitInfo(ref.abs).head;
+        if (head !== a.base_head) reportTree = this.mergedSnapshotTree(a, ref.abs);
+      }
+      return {
+        dryRun: true,
+        files,
+        message: a.message,
+        tree_hash: reportTree,
+        snapshot_tree: a.staged_tree,
+        snapshot,
+      };
     }
 
     let head: string;
@@ -2166,7 +2229,14 @@ export class Workflow {
     const out: { id: string; ok: boolean; error?: string }[] = [];
     for (const item of items) {
       const id = item.id.trim();
-      if (!id || seen.has(id)) continue;
+      if (!id) {
+        out.push({ id: '', ok: false, error: '空 id' });
+        continue;
+      }
+      if (seen.has(id)) {
+        out.push({ id, ok: false, error: '重复 id' });
+        continue;
+      }
       seen.add(id);
       try {
         this.approveOps(id, by, item.hash);
@@ -2588,6 +2658,20 @@ function nextActor(label: string): Role {
   const [role, repo] = String(label).split('@');
   const actor = actorFromRole(role, repo);
   return actor.role === 'system' ? 'main' : actor.role;
+}
+
+/** Exact or file/directory structural overlap between approved and changed paths. */
+function overlappingPaths(files: string[], changed: Iterable<string>): string[] {
+  const out: string[] = [];
+  for (const f of files) {
+    for (const c of changed) {
+      if (c === f || c.startsWith(`${f}/`) || f.startsWith(`${c}/`)) {
+        out.push(f);
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 export const ROOT_COMMIT_ALLOW = [

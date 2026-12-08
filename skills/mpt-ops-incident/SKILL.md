@@ -15,8 +15,8 @@ break-glass privilege with a mandatory postmortem.
 |---|---|---|
 | deploy/restart/rollback | todo/ops/main | user |
 | routine diagnostics | todo/ops/main | no approval; read-only |
-| incident open | main/user | immediate; user notified |
-| incident apply | main (auto-approved in window) | user notified; abort possible |
+| incident open | main/user | immediate; dashboard shows the window |
+| incident apply | main (auto-approved in window) | dashboard shows the window; abort possible |
 | incident close | main/user | requires complete postmortem |
 | push | user only | — |
 

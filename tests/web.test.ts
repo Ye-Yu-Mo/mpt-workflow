@@ -185,7 +185,7 @@ test('dashboard renders from a live API', async () => {
     assert.ok(doc.querySelectorAll('#next .row-item').length > 0, 'next actions');
     assert.match(doc.querySelector('#relay')?.textContent || '', /plan@repo-a/);
     assert.match(doc.querySelector('#relay')?.textContent || '', /relay-render-check/);
-    assert.match(doc.querySelector('#relay')?.textContent || '', /todo@repo-a → plan@repo-a/);
+    assert.match(doc.querySelector('#relay')?.textContent || '', /来自 todo@repo-a/);
     assert.match(doc.querySelector('#relay')?.textContent || '', /ops-global-check/);
     assert.equal(
       doc.querySelectorAll('#relay .relay-global .relay-side').length,

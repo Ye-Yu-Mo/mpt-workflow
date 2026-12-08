@@ -44,9 +44,12 @@ ops/
 
 | Actor | Role | Responsibility |
 |---|---|---|
-| `main` | `main` | activate `ops`, coordinate, accept a run, request the commit |
-| ops agent | `ops@ops` | write PLAN/TODO/docs and source in the ops repo, claim a run, execute preflight/package/deploy/smoke through `evidence_run`, write run summary and decisions |
+| `main` | `main` | coordinate, accept a run, request the commit |
+| ops agent | `ops@ops` or `ops@infra` | write PLAN/TODO/docs and source in the deployment repo, claim a run, run preflight/package/smoke through `evidence_run`, write run summary and decisions |
 | user | `user` | approve the runbook and every irreversible action, approve the commit, push |
+
+Deploy/restart/rollback are not `evidence_run` commands: use `ops_request` →
+user approval → `ops_apply`.
 
 The dedicated `ops` role replaces the old `todo@ops` / `plan@ops` split. It can
 plan and execute inside its own ops repo, but it still cannot accept its own

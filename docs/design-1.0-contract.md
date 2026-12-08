@@ -131,7 +131,7 @@ Commands, positional arguments and flags are frozen:
 `init`, `status`, `next`, `doctor`, `migrate`, `gc`, `questions`, `answer`,
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
 `approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
-`commit`, `activate`, `role`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
+`commit`, `role`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.
 
 Exit codes: `0` success, non-zero failure. `hook pretool` and

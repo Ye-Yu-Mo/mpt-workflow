@@ -7,7 +7,7 @@ import { describeAcl } from '../core/acl.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
-import { type Actor, actorKey, canAsk, formatMessage } from '../core/messages.js';
+import { type Actor, actorKey, canAsk, formatMessage, sameActor } from '../core/messages.js';
 import { opsApprovalState } from '../core/ops.js';
 import {
   appendQuestion,
@@ -672,10 +672,14 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         refs: z.record(z.string(), z.string()).optional(),
       },
       handler: (args, ctx) => {
-        const targets: Actor[] = ctx.wf.cfg.repos.flatMap((r) => [
-          { role: 'plan' as const, repo: r.id },
-          { role: 'todo' as const, repo: r.id },
-        ]);
+        const targets: Actor[] = ctx.wf.cfg.repos.flatMap((r): Actor[] =>
+          ctx.wf.repoIsOps(r.id)
+            ? [{ role: 'ops' as const, repo: r.id }]
+            : [
+                { role: 'plan' as const, repo: r.id },
+                { role: 'todo' as const, repo: r.id },
+              ],
+        );
         const msgs = ctx.wf.msgs.emit({
           from: meActor(ctx),
           to: targets,
@@ -712,9 +716,15 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       roles: READ_ROLES,
       schema: { id: z.string(), reason: z.string() },
       handler: (args, ctx) => {
-        const m = ctx.wf.msgs.escalate(String(args.id), String(args.reason), meActor(ctx));
+        const target = ctx.wf.msgs.get(String(args.id));
+        if (!target) return err(`找不到消息 ${args.id}`);
+        const me = meActor(ctx);
+        if (!sameActor(target.to, me) && me.role !== 'main' && me.role !== 'user') {
+          return err('只能升级发给你的消息');
+        }
+        const m = ctx.wf.msgs.escalate(String(args.id), String(args.reason), me);
         if (!m) return err(`找不到消息 ${args.id}`);
-        return `已升级 ${args.id} → ${m.id}（→ user）`;
+        return `已升级 ${args.id} → ${m.id}（→ main）`;
       },
     },
     {
@@ -1053,7 +1063,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           '',
           ...(a.incident_id
             ? [
-                `事故模式 ${a.incident_id}：已由 main 自动批准（用户已收到通知）。`,
+                `事故模式 ${a.incident_id}：已由 main 自动批准（看板显示事故窗口）。`,
                 `直接调用 ops_apply(approval="${a.id}")；事故结束后写 ${`docs/incidents/${a.incident_id}.md`} 并 incident_close。`,
               ]
             : [
@@ -1141,7 +1151,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           `事故已开启: ${inc.id}（${inc.kind}）`,
           `窗口至: ${inc.expires_at}`,
           `事故文档: ${inc.doc_path}`,
-          '窗口内 main 的 ops_request 将自动批准；用户已收到通知，可 incident_abort 中止。',
+          '窗口内 main 的 ops_request 将自动批准；看板显示事故窗口，可 incident_abort 中止。',
         ].join('\n');
       },
     },

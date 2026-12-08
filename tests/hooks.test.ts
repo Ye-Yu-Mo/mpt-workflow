@@ -59,6 +59,41 @@ test('installed pre-commit hook lets a todo session commit its own milestone', {
   assert.match(git(abs, ['log', '-1', '--format=%s']), /feat\(M1\): work/);
 });
 
+test('installed pre-commit hook accepts a disjoint approval after HEAD moved', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, abs } = fixture();
+  const wf = new Workflow(root);
+  fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 2 }\n');
+  const code = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: code',
+    role: 'todo',
+    files: ['src/lib.rs'],
+  });
+  fs.appendFileSync(path.join(abs, 'PLAN.md'), '\n> plan note\n');
+  const plan = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'docs: plan',
+    role: 'plan',
+    files: ['PLAN.md'],
+  });
+  const results = wf.approveMany([code.approval.id, plan.approval.id]);
+  assert.ok(
+    results.every((r) => r.ok),
+    JSON.stringify(results),
+  );
+  wf.commitApproved({ repoId: 'repo-a', approvalId: code.approval.id, role: 'todo' });
+  const second = wf.commitApproved({
+    repoId: 'repo-a',
+    approvalId: plan.approval.id,
+    role: 'plan',
+  });
+  assert.ok('head' in second && second.head);
+  assert.match(git(abs, ['show', 'HEAD:src/lib.rs']), /fn f\(\) \{ 2 \}/);
+  assert.match(git(abs, ['show', 'HEAD:PLAN.md']), /plan note/);
+});
+
 test('installed pre-commit hook blocks files outside the TODO list', {
   skip: !fs.existsSync(CLI),
 }, () => {
