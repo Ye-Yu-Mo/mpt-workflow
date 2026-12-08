@@ -628,6 +628,8 @@ function ago(ts) {
 function isEditing() {
   if (openDetail || modalOpen) return true;
   if (document.querySelector('#approvals details[open]')) return true;
+  // Keep a batch selection alive across auto-refresh.
+  if (document.querySelector('[data-approval-select]:checked, [data-ops-select]:checked')) return true;
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
   if (a && a.closest && a.closest('.q')) return true;
