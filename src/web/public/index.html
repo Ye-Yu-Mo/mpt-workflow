@@ -304,6 +304,8 @@ details.ms-detail[open] summary::before { content: "▾"; }
 #relay, #messages { max-height: min(60vh, 560px); overflow-y: auto; }
 .relay-board { padding: 10px 16px 14px; display: flex; flex-direction: column; gap: 12px; }
 .relay-main { padding-bottom: 2px; }
+.relay-global { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+.relay-side-ops { display: flex; flex-direction: column; gap: 8px; }
 .relay-repo { border-top: 1px solid var(--grid); padding-top: 10px; }
 .relay-repo-head {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -325,7 +327,10 @@ details.ms-detail[open] summary::before { content: "▾"; }
   .relay-pair { grid-template-columns: 1fr 1fr; }
   .relay-side-approvals { grid-column: 1 / -1; }
 }
-@media (max-width: 760px) { .relay-pair { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+  .relay-pair { grid-template-columns: 1fr; }
+  .relay-global { grid-template-columns: 1fr; }
+}
 .tiles { min-height: 92px; }
 .msg-filters { display: flex; gap: 6px; padding: 9px 16px; border-bottom: 1px solid var(--grid); flex-wrap: wrap; }
 .msg-help {
@@ -1098,16 +1103,26 @@ function renderRelay(relay) {
 
   const indexed = targets.map((t, i) => ({ t, i }));
   const main = indexed.find(x => x.t.actor.role === 'main') || null;
-  if (main) {
-    const wrap = el('div', 'relay-main');
+  const opsEntries = indexed.filter(x => x.t.actor.role === 'ops');
+  if (main || opsEntries.length) {
+    const wrap = el('div', 'relay-global');
     wrap.appendChild(relaySide('main · 全局', main));
+    const opsSide = el('div', 'relay-side relay-side-ops');
+    opsSide.appendChild(el('div', 'relay-side-label', 'ops · 全局'));
+    if (!opsEntries.length) {
+      opsSide.appendChild(el('div', 'relay-empty', '无待转交'));
+    } else {
+      for (const entry of opsEntries) opsSide.appendChild(relayTargetCard(entry.t, entry.i));
+    }
+    wrap.appendChild(opsSide);
     box.appendChild(wrap);
   }
 
-  // Targets arrive in program repo order (plan, todo/ops per repo), so the
+  // Targets arrive in program repo order (plan, todo per repo), so the
   // insertion order of this map is the config order.
   const byRepo = new Map();
   for (const entry of indexed) {
+    if (entry.t.actor.role === 'ops') continue;
     const repo = entry.t.actor.repo;
     if (!repo) continue;
     if (!byRepo.has(repo)) byRepo.set(repo, []);
@@ -1130,7 +1145,7 @@ function renderRelay(relay) {
   for (const repo of repoKeys) {
     const entries = byRepo.get(repo) || [];
     const plan = entries.find(x => x.t.actor.role === 'plan') || null;
-    const worker = entries.find(x => x.t.actor.role === 'todo' || x.t.actor.role === 'ops') || null;
+    const worker = entries.find(x => x.t.actor.role === 'todo') || null;
     const sample = plan || worker;
     const repoState = (data.repos || []).find(r => r.id === repo);
     const repoPath = sample ? sample.t.repoPath : (repoState ? repoState.absPath : '');
@@ -1139,7 +1154,7 @@ function renderRelay(relay) {
     head.innerHTML = `<span class="tag">${esc(repo)}</span><span>${esc(repoPath)}${branch ? ' · ' + esc(branch) : ''}</span>`;
     const pair = el('div', 'relay-pair');
     pair.appendChild(relaySide('plan', plan));
-    pair.appendChild(relaySide(worker ? worker.t.actor.role : 'todo', worker));
+    pair.appendChild(relaySide('todo', worker));
     pair.appendChild(relayApprovalSide(repo));
     const section = el('div', 'relay-repo');
     section.appendChild(head);

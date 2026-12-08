@@ -210,6 +210,7 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
                 : [
                     { role: 'plan' as const, repo: r.id },
                     { role: 'todo' as const, repo: r.id },
+                    { role: 'ops' as const, repo: r.id },
                   ]),
             );
           }
