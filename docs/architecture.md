@@ -203,23 +203,25 @@ hashes.
 
 ## 7. Messages
 
-Messages are addressed to `role` or `role@repo`. Storage is one JSON file per
-message, which keeps inspection and recovery trivial at this volume; a SQLite
-store would be a drop-in replacement behind the same interface if the volume
-ever justifies it.
+Messages are **alert-only** and addressed to `role` or `role@repo`. They are for
+urgent, blocking agent-to-agent signals; workflow state and approvals are read
+from Markdown, `status`, `next`, `questions` and the dashboard. Storage is one
+JSON file per message, which keeps inspection and recovery trivial at this
+volume; a SQLite store would be a drop-in replacement behind the same interface
+if the volume ever justifies it.
 
-- **Send ACL** mirrors the role model: `todo@repo → plan@repo`,
-  `todo → main` (alert only), `plan → main`, `plan → todo@repo`, `main → ops`,
-  `ops → main`, `ops → user` (alert only),
-  `plan → user` (alert only); `main`, `user`, `system` unrestricted.
-- **Idempotency** is keyed by an explicit `idempotency_key`. Workflow-emitted
-  events derive a key from `program:repo:event:milestone[:sha][:actor]`, so
-  replays do not duplicate notifications.
-- **Blocking** messages are checked before every milestone transition for the
-  recipient. Answering a question acks the corresponding blocker for the
-  addressee, including when a human answers on their behalf.
+- **Send ACL** mirrors the role model: `todo@repo → plan@repo`, `todo → main`,
+  `plan → main`, `plan → todo@repo`, `main → ops`, `ops → main`; `main`, `user`
+  and `system` may alert any agent. No role may send to `user`; user-addressed
+  messages are rejected. Cross-repo traffic goes through `main`.
+- **One kind.** `send_message`/`broadcast` accept only `alert`. Workflow
+  transitions do not emit messages.
+- **Idempotency** is keyed by an explicit `idempotency_key`.
+- **Blocking** alerts are checked before every milestone transition for the
+  recipient. Blocking questions in `docs/agent-questions.md` gate the same
+  transitions independently of messages.
 - **Expiry** is lazy: evaluated on `status`/`inbox`/`next`/`send`. Expired
-  blockers produce an escalation to `user` and `main`.
+  blockers produce an escalation alert to `main`.
 - **Wake-up** is best-effort: a SessionStart hook injects unread/blocking
   summaries, and agents can long-poll with `wait_message`. Message delivery
   never depends on a wake-up succeeding.
