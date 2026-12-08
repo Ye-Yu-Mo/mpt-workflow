@@ -440,11 +440,28 @@ test('batch approval API handles commits and ops requests', async () => {
     res = await fetch(`${server.url}/api/ops/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ items: [{ id: op.id }] }),
+      body: JSON.stringify({
+        items: [{ id: op.id, hash: wf.opsApprovals().find((x) => x.id === op.id)?.content_hash }],
+      }),
     });
     body = (await res.json()) as { results: { id: string; ok: boolean }[] };
     assert.deepEqual(body.results, [{ id: op.id, ok: true }]);
     assert.ok(wf.opsApprovals().find((a) => a.id === op.id)?.approved_at);
+
+    const noHash = wf.requestOps({
+      repoId: 'repo-a',
+      target: 'staging',
+      command: 'echo no-hash',
+      reason: 'must not be approved without hash',
+      role: 'todo',
+    });
+    res = await fetch(`${server.url}/api/ops/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ id: noHash.id }] }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(wf.opsApprovals().find((a) => a.id === noHash.id)?.approved_at, undefined);
   } finally {
     await server.close();
   }

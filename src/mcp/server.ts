@@ -55,12 +55,14 @@ const ROLE_RULES: Record<Role, string[]> = {
     '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '实现 agent 报告需要部署时，由 main 直接决定 ops_request 或交给 ops，不要让 todo/plan 来回确认。',
+    'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   plan: [
     '硬规则：plan 写 PLAN/TODO 和文档，不写实现源码、不部署。',
     '有架构/范围/验收歧义时先 ask main 或 user；不要用消息代替决策。',
     '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → 用户批准。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
+    'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   todo: [
     '硬规则：todo 只按 TODO 实现；不改 PLAN/TODO 状态，不验收自己的里程碑。',
@@ -68,12 +70,14 @@ const ROLE_RULES: Record<Role, string[]> = {
     '有歧义先 ask plan；不要自行扩大范围或做架构决定。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '里程碑完成需要部署时直接 alert main，由 main 决定 ops_request；不要和 plan/todo 来回确认。',
+    'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   ops: [
     '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
     '部署/重启/回滚必须走 ops_request → 用户批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
     '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
+    'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   user: ['你是用户，拥有最终批准权；agent 的 ops/commit 审批需要你确认。'],
 };
@@ -349,7 +353,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ask',
       description:
-        '创建一个需要回答的问题并写入 docs/agent-questions.md；一次 ask 只问一个决策，多个决策可分多次 ask 或写入问答板。用户决策用 blocking=true。',
+        '创建一个需要回答的问题并写入 docs/agent-questions.md；一次 ask 只问一个决策，多个决策可分多次 ask 或写入问答板。用户决策用 blocking=true。创建后若被问方是 agent，用 send_message(to=被问方, kind="alert") 通知；to=user 时看板会显示，不要发消息。',
       roles: READ_ROLES,
       schema: {
         to: z.enum(['main', 'PLAN', 'user']).describe('问谁'),
@@ -421,6 +425,9 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           `已创建 ${id} → ${to}（${path.relative(ctx.wf.root, file)}）。`,
           args.blocking ? 'blocking: yes —— 现在停下等待回答，不要继续实现。' : '',
           '用户可以在看板里直接回答；对方 agent 用 questions/next 查看。',
+          to === 'user'
+            ? 'to=user：看板会显示，不要发消息。'
+            : `创建后用 send_message(to="${to}", kind="alert") 通知对方（问题 ${id}）。`,
           `收到回答后：先把结论回写到 PLAN/TODO/decisions，再 close(${id}, resolution=...)。`,
         ]
           .filter(Boolean)
@@ -429,7 +436,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'answer',
-      description: '回答一个问题（只有被问方可以）。写入 answer，并提示需要回写的 PLAN/TODO。',
+      description:
+        '回答一个问题（只有被问方可以）。写入 answer，并提示需要回写的 PLAN/TODO；回答后用 send_message(kind="alert") 通知提问方（提问方是 user 时不发）。',
       roles: READ_ROLES,
       schema: {
         id: z.string(),
@@ -471,6 +479,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         return [
           `已回答 ${q.id}。`,
           '提醒：回答必须回写 PLAN/TODO/decisions，不能只留在问答文件里。',
+          '用 send_message(kind="alert") 通知提问方（提问方是 user 时不发）。',
           '提问方应用后再 close。',
         ].join('\n');
       },

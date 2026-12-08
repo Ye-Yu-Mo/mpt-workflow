@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   merged tree; the overlay commit rechecks staleness under a per-repo lock.
 - Blocking questions gate `todo`/`ops`/`main` with the same role mapping as the
   pretool hook and normalize `@repo` labels.
+- Skill/role prompts now require an alert to the other agent after `ask` or
+  `answer`; questions addressed to `user` stay on the dashboard.
 - `send --to ops` and `broadcast` use the fixed `ops`/`infra` deployment repos;
   `escalate` requires the caller to be the message recipient.
 - Dashboard: the relay uses compact message cards (subject first, one metadata
@@ -26,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dashed boxes; pending approvals stay visible when the relay API fails,
   auto-refresh preserves pane scroll, batch selections and expanded text, long
   approval fields wrap, and relay/aria labels are corrected.
+- Batch ops approval now requires the visible content hash and cannot survive a
+  failed ops poll; commit selections are pruned to visible, unapproved items.
+- Control borders meet 3:1 contrast, the modal makes the background inert,
+  expand controls expose `aria-controls`, and the relay/messages panes are named
+  keyboard-scrollable regions.
 
 ## [1.12.3] - 2026-12-08
 

@@ -398,20 +398,20 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         if (req.method === 'POST' && p === '/api/ops/approve') {
           const body = await readBody(req);
           if (Array.isArray(body.items)) {
-            const results = wf.approveOpsMany(
-              body.items.map((it: unknown) => {
-                const o = (it ?? {}) as Record<string, unknown>;
-                return { id: String(o.id || ''), hash: o.hash ? String(o.hash) : undefined };
-              }),
-              'user',
-            );
+            const items = body.items.map((it: unknown) => {
+              const o = (it ?? {}) as Record<string, unknown>;
+              return { id: String(o.id || ''), hash: o.hash ? String(o.hash) : '' };
+            });
+            if (items.some((it) => !it.hash)) {
+              return json(res, { error: '运维审批缺少内容 hash，请刷新后重新审阅' }, 400);
+            }
+            const results = wf.approveOpsMany(items, 'user');
             return json(res, { results });
           }
-          const a = wf.approveOps(
-            String(body.id),
-            'user',
-            body.hash ? String(body.hash) : undefined,
-          );
+          if (!body.hash) {
+            return json(res, { error: '运维审批缺少内容 hash，请刷新后重新审阅' }, 400);
+          }
+          const a = wf.approveOps(String(body.id), 'user', String(body.hash));
           return json(res, a);
         }
         if (req.method === 'POST' && p === '/api/ops/cancel') {

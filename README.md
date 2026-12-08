@@ -414,6 +414,9 @@ mpt-workflow watch --role main
 ```
 
 - **One kind.** `send_message` accepts only `alert`; other kinds are rejected.
+- **Alert after Q&A.** After `ask` creates a question for another agent, send
+  that agent an alert with the id; after `answer`, alert the asker. Questions to
+  `user` stay on the dashboard and are not messaged.
 - **At-least-once.** A message is a file on disk; a failed wake-up never loses it.
   Offline recipients see `queued`, promoted to `unread` on their next
   `bootstrap`/`inbox`.

@@ -45,6 +45,11 @@ All three playbooks share two hard rules:
    target, artifact, rollback and verification. Do not bounce between todo and
    plan; main decides whether to call `ops_request` or hand it to the ops agent.
 
+3. **Questions get an alert.** After `ask` creates a question for another agent,
+   send that agent an alert with the question id; after `answer`, alert the
+   asker. Questions addressed to `user` stay on the dashboard; do not message
+   the user.
+
 The relay station's copied prompt includes the same read → ack step before the
 message bodies.
 

@@ -36,6 +36,9 @@ An unacked blocking alert gates claim/complete/accept/reject and ops
 transitions. After acking, inspect the target and evidence before proposing an
 operation.
 
+After creating a question to an agent, or answering one, send that agent an
+alert with the question id; the dashboard covers questions addressed to `user`.
+
 ## Who coordinates deployment
 
 An implementation agent that finishes work needing deploy/restart/rollback

@@ -149,8 +149,10 @@ send_message(to="main", kind="alert", subject="M8 ready to deploy",
 
 - Receiving an alert: `read_message(id)` -> `ack_message(id)` first. A blocking
   alert remains a stop condition until acked.
-- A decision needs a user: `ask(to="user", blocking=true)`.
-- A plan/todo clarification: `ask(to="plan"|"main")`.
+- A decision needs a user: `ask(to="user", blocking=true)`. The dashboard shows
+  it; do not send a message to the user.
+- A plan/todo clarification: `ask(to="plan"|"main")`. After creating it, send the
+  other agent an alert with the question id; after answering one, alert the asker.
 - Task assignment is PLAN/TODO state, not a message; read `next`.
 - Only urgent blockers use `send_message(kind="alert")`.
 - Deployment readiness goes to `main`, not to another implementation agent.
