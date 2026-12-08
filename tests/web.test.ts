@@ -174,8 +174,8 @@ test('dashboard renders from a live API', async () => {
     assert.equal(doc.querySelectorAll('#relay .relay-pair').length, 1, 'one paired row');
     assert.equal(
       doc.querySelectorAll('#relay .relay-pair .relay-side').length,
-      2,
-      'left and right',
+      3,
+      'plan, todo and approvals columns',
     );
     assert.match(
       doc.querySelector('#relay .relay-side-label')?.textContent || '',
@@ -186,7 +186,7 @@ test('dashboard renders from a live API', async () => {
     // the user message panel only keeps historical records now
     const msgText = doc.querySelector('#messages')?.textContent || '';
     assert.doesNotMatch(msgText, /review M1/);
-    assert.ok(doc.querySelector('#approvals [data-approval-select]'), 'batch approval checkbox');
+    assert.ok(doc.querySelector('#relay [data-approval-select]'), 'batch approval checkbox');
 
     const opsCard = doc.querySelector('#ops-card');
     assert.ok(opsCard, 'ops card rendered');
@@ -261,7 +261,7 @@ test('dashboard renders from a live API', async () => {
     assert.ok(doc.querySelector('#repos details.ms-detail'), 'milestone detail opens');
 
     // approving a commit can show the diff first
-    const diffBtn = doc.querySelector('#approvals [data-diff]') as HTMLElement | null;
+    const diffBtn = doc.querySelector('#relay [data-diff]') as HTMLElement | null;
     assert.ok(diffBtn, 'approval diff button rendered');
     diffBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     const diffDeadline = Date.now() + 5000;
