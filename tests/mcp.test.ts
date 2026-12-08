@@ -103,9 +103,47 @@ test('message tools through the MCP layer', async () => {
   // broadcast is main-only
   const b1 = await todo('broadcast', { subject: 'nope' });
   assert.equal(b1.isError, true);
+  wf.cfg.repos.push({ id: 'ops', path: 'ops' });
   const b2 = await main('broadcast', { subject: 'all hands' });
   assert.ok(!b2.isError, b2.text);
   assert.match(b2.text, /已广播/);
+  assert.ok(
+    wf.msgs
+      .forActor({ role: 'ops', repo: 'ops' }, { includeAcked: true })
+      .some((m) => m.subject === 'all hands'),
+    'ops repo receives the broadcast',
+  );
+  assert.equal(
+    wf.msgs
+      .list()
+      .some((m) => m.to.repo === 'ops' && m.to.role !== 'ops' && m.subject === 'all hands'),
+    false,
+    'no plan@ops / todo@ops orphans',
+  );
+});
+
+test('escalate requires the caller to be the recipient', async () => {
+  const { wf } = fixture();
+  const plan = caller(wf, 'plan');
+  const toMain = wf.msgs.send({
+    from: { role: 'plan', repo: 'repo-a' },
+    to: { role: 'main' },
+    kind: 'alert',
+    subject: 'for main only',
+  }).message;
+  const denied = await plan('escalate', { id: toMain.id, reason: 'peek' });
+  assert.equal(denied.isError, true);
+  assert.match(denied.text, /只能升级/);
+
+  const toPlan = wf.msgs.send({
+    from: { role: 'todo', repo: 'repo-a' },
+    to: { role: 'plan', repo: 'repo-a' },
+    kind: 'alert',
+    subject: 'for plan',
+  }).message;
+  const allowed = await plan('escalate', { id: toPlan.id, reason: 'urgent' });
+  assert.ok(!allowed.isError, allowed.text);
+  assert.match(allowed.text, /→ main/);
 });
 
 test('a blocking message blocks the recipient through the tool layer', async () => {

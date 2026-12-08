@@ -2,7 +2,7 @@
 
 A dedicated `ops` repository for packaging, deployment, pre-flight checks, smoke
 tests, run summaries and decisions. The ops agent uses the dedicated `ops` role;
-`main` activates the repo, accepts the run and requests the commit.
+`main` coordinates, accepts the run and requests the commit.
 
 ```bash
 cd examples/ops/ops
@@ -10,7 +10,6 @@ git init -q && git add -A && git commit -qm init
 cd ..
 mpt-workflow init --root . --repo ops
 mpt-workflow status
-mpt-workflow activate ops
 ```
 
 What to try:

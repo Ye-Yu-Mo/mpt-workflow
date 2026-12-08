@@ -87,7 +87,8 @@ larger feature surface.
 - [x] Release `1.12.0`.
 - [x] Release `1.12.1` (relay station split by recipient and repo).
 - [x] Release `1.12.2` (three-column relay with per-repo commit approvals).
-- [x] Release `1.12.3` (show ops messages in the global relay).
+- [x] Release `1.12.3` (global ops relay, ack-first prompts, fixed ops/infra deployment repos).
+- [x] Release `1.12.4` (subagent QA fixes for approvals, hooks, blocking questions and dashboard).
 
 ## 1.11 — agent playbooks and guards
 

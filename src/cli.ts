@@ -15,7 +15,7 @@ import {
 import { incidentState } from './core/incidents.js';
 import { formatInitResult, init } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
-import { formatMessage } from './core/messages.js';
+import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
 import { updateQuestion } from './core/questions.js';
@@ -431,7 +431,7 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const lease = readRoleLease(wf.root);
         const fromRole = ((flags.from as string) || lease?.role || 'user') as Role;
-        const opsRepo = wf.cfg.repos.find((r) => r.role === 'ops' || r.id === 'ops')?.id;
+        const opsRepo = wf.cfg.repos.find((r) => wf.repoIsOps(r.id))?.id;
         const fromRepo =
           (flags['from-repo'] as string) ||
           (fromRole === 'ops' ? opsRepo || lease?.repo : undefined) ||
@@ -528,12 +528,15 @@ async function main() {
         const reason = typeof flags.reason === 'string' ? flags.reason : '';
         if (!id || !reason) throw new Error('用法: mpt-workflow escalate <msg-id> --reason TEXT');
         const lease = readRoleLease(wf.root);
-        const m = wf.msgs.escalate(id, reason, {
-          role: (lease?.role as Role) || 'user',
-          repo: lease?.repo,
-        });
+        const msg = wf.msgs.get(id);
+        const by = { role: (lease?.role as Role) || 'user', repo: lease?.repo };
+        if (!msg) throw new Error(`找不到消息 ${id}`);
+        if (!sameActor(msg.to, by) && by.role !== 'main' && by.role !== 'user') {
+          throw new Error('只能升级发给你的消息');
+        }
+        const m = wf.msgs.escalate(id, reason, by);
         if (!m) throw new Error(`找不到消息 ${id}`);
-        console.log(`已升级 → ${m.id}`);
+        console.log(`已升级 → ${m.id}（→ main）`);
         return;
       }
 

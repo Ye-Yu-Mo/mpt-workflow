@@ -56,7 +56,8 @@ ops_apply(approval="op-...", repo="ops")
 ## Incident mode
 
 During an open incident, `main`'s `ops_request` is auto-approved and tagged with
-the incident id. The user is notified and can abort. This is still one-shot and
+the incident id. The dashboard shows the open window and can abort it; no message
+is sent to the user. This is still one-shot and
 still records evidence. It is not a license to run routine ops without review.
 
 ## Never

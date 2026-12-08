@@ -50,7 +50,7 @@ evidence, one-shot commit approvals, and persistent messaging between agents.
 ```
                         ┌─────────────────────────────────────────┐
    PLAN.md / TODO-Mn.md │              mpt-workflow                │
-   docs/agent-questions │  parse → derive state → gate → notify    │
+   docs/agent-questions │  parse → derive state → gate → alert     │
    .workflow/program.yaml        │            │           │
                         └────────┼────────────┼───────────┼────────┘
                                  │            │           │
@@ -414,6 +414,9 @@ mpt-workflow watch --role main
 ```
 
 - **One kind.** `send_message` accepts only `alert`; other kinds are rejected.
+- **Alert after Q&A.** After `ask` creates a question for another agent, send
+  that agent an alert with the id; after `answer`, alert the asker. Questions to
+  `user` stay on the dashboard and are not messaged.
 - **At-least-once.** A message is a file on disk; a failed wake-up never loses it.
   Offline recipients see `queued`, promoted to `unread` on their next
   `bootstrap`/`inbox`.
@@ -438,10 +441,10 @@ mpt-workflow watch --role main
 - repo cards with a milestone track, evidence and current state
 - question inbox — answer inline (writes back to Markdown)
 - historical message panel (new notifications to the user are disabled)
-- **Relay station** — pending alerts for `plan@repo`, `todo@repo` and `main`
-  grouped by recipient, each with a ready-to-paste prompt (bootstrap, message
-  IDs, ack rules). Interactive Claude Code sessions cannot be woken from
-  another process, so the final paste is still yours.
+- **Relay station** — pending alerts for `main`, `plan@repo`, `todo@repo` and
+  `ops@ops` / `ops@infra`, grouped by recipient, each with a ready-to-paste
+  prompt (bootstrap, message IDs, ack rules). Interactive Claude Code sessions
+  cannot be woken from another process, so the final paste is still yours.
 - pending commit approvals with a **diff review** (file list, stat, unified
   diff, including new/untracked files) before you approve; select several and
   **batch approve**. Multiple requests can be pending at once.

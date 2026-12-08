@@ -566,17 +566,29 @@ export function runPreCommit(): number {
         process.stderr.write(`[workflow] 审批 ${approval.id} 已取消或被新的请求取代\n`);
         return 1;
       }
-      if (approval.base_head && gitInfo(repoAbs).head !== approval.base_head) {
-        process.stderr.write(`[workflow] 审批 ${approval.id} 的基线分支已前进；拒绝提交\n`);
-        return 1;
+      const head = gitInfo(repoAbs).head;
+      const baseMoved = head !== (approval.base_head ?? '');
+      if (baseMoved) {
+        if (!process.env.WF_APPROVAL_TREE) {
+          process.stderr.write(
+            `[workflow] 审批 ${approval.id} 的基线已前进，且没有合并快照；请用 MCP commit 提交\n`,
+          );
+          return 1;
+        }
+        const problem = wf.approvalProblem(approval);
+        if (problem) {
+          process.stderr.write(`[workflow] ${problem}\n`);
+          return 1;
+        }
       }
-      // The approval binds an exact index tree, not just file names. An
-      // out-of-band `git commit` with edited staged content must not pass.
+      // The approval binds an exact tree, not just file names. For a moved
+      // base, commitSnapshot provides the merged tree via WF_APPROVAL_TREE.
+      const expectedTree = process.env.WF_APPROVAL_TREE || approval.staged_tree;
       const actualTree = stagedTreeOid(repoAbs);
-      if (!actualTree || actualTree !== approval.staged_tree) {
+      if (!actualTree || actualTree !== expectedTree) {
         process.stderr.write(
           `[workflow] 审批 ${approval.id} 的暂存快照已变化：` +
-            `批准 ${approval.staged_tree.slice(0, 8)}，当前 ${actualTree.slice(0, 8) || '(冲突)'}\n` +
+            `批准 ${expectedTree.slice(0, 8)}，当前 ${actualTree.slice(0, 8) || '(冲突)'}\n` +
             '请重新 commit_request 并批准。\n',
         );
         return 1;

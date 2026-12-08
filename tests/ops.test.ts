@@ -217,7 +217,10 @@ test('MCP ops_request/ops_apply and the dashboard approval API', async () => {
     const approved = await fetch(`${server.url}/api/ops/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({
+        id,
+        hash: wf.opsApprovals().find((x) => x.id === id)?.content_hash,
+      }),
     });
     assert.equal(approved.status, 200);
     list = (await (await fetch(`${server.url}/api/ops-approvals`)).json()) as {

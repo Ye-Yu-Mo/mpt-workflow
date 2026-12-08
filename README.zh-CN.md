@@ -118,6 +118,7 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 规则：
 
 - **只有 alert**：其他消息类型会被直接拒绝；审批请求不再生成消息，看板直接列待批准项。
+- **问答后通知**：`ask` 创建问题后、`answer` 回答后，用 alert 通知对方 agent；发给 `user` 的问题只看看板，不发消息。
 - **不丢**：offline 时 `queued`，下一次 `bootstrap`/`inbox` 变 `unread`；消息只增不删。
 - **blocking**：未 ack 时接收方不能 `milestone_claim/complete/accept/reject`；`next` 会把它排在最前。
 - **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 main。

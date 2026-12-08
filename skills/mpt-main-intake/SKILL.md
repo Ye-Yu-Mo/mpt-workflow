@@ -39,7 +39,10 @@ that is already covered by a closed question and an existing TODO.
 2. **No PLAN/TODO before intake.** Do not write a new milestone, TODO or
    implementation brief while a user-owned question is unanswered.
 3. **One `ask` is one decision.** Ask one question per call; batch questions in
-   `docs/agent-questions.md`, not in one long paste.
+   `docs/agent-questions.md`, not in one long paste. After creating the question,
+   notify the other **agent** with `send_message(kind="alert")`; when you answer
+   an agent's question, alert the asker. Do not message `user`; the dashboard
+   shows the question.
 4. **Silence is not approval.** A missing answer is a blocker, not permission.
 5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
    with a resolution. An answer that lives only in chat is not a decision.

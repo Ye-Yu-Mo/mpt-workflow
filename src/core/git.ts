@@ -219,6 +219,12 @@ export function diffStatStaged(repoAbs: string, env?: NodeJS.ProcessEnv): string
   return r.ok ? r.out.trim() : '';
 }
 
+/** All paths recorded in a tree (or commit), repo-relative. */
+export function pathsInTree(repoAbs: string, tree: string): string[] {
+  const r = git(repoAbs, ['ls-tree', '-r', '--name-only', '-z', tree]);
+  return r.ok ? r.out.split('\0').filter(Boolean) : [];
+}
+
 /** Paths changed between two commits (both sides of a rename included). */
 export function changedPathsBetween(repoAbs: string, from: string, to: string): string[] {
   const r = git(repoAbs, ['diff', '--name-only', '-z', '--no-renames', from, to]);

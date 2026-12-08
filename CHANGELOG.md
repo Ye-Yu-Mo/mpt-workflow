@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.4] - 2026-12-08
+
+### Fixed
+
+- Approval snapshots created on an unborn HEAD now reject an overlapping first
+  commit and overlay disjoint ones, instead of reverting or dropping files.
+- The managed pre-commit hook accepts a disjoint approved snapshot after HEAD
+  moved, checking the merged tree supplied by the MCP commit.
+- File/directory structural conflicts count as overlapping; dry-run reports the
+  merged tree; the overlay commit rechecks staleness under a per-repo lock.
+- Blocking questions gate `todo`/`ops`/`main` with the same role mapping as the
+  pretool hook and normalize `@repo` labels.
+- Skill/role prompts now require an alert to the other agent after `ask` or
+  `answer`; questions addressed to `user` stay on the dashboard.
+- `send --to ops` and `broadcast` use the fixed `ops`/`infra` deployment repos;
+  `escalate` requires the caller to be the message recipient.
+- Dashboard: the relay uses compact message cards (subject first, one metadata
+  line, no repeated repo path) and quiet `—` placeholders instead of large
+  dashed boxes; pending approvals stay visible when the relay API fails,
+  auto-refresh preserves pane scroll, batch selections and expanded text, long
+  approval fields wrap, and relay/aria labels are corrected.
+- Batch ops approval now requires the visible content hash and cannot survive a
+  failed ops poll; commit selections are pruned to visible, unapproved items.
+- Control borders meet 3:1 contrast, the modal makes the background inert,
+  expand controls expose `aria-controls`, and the relay/messages panes are named
+  keyboard-scrollable regions.
+
 ## [1.12.3] - 2026-12-08
 
 ### Changed
@@ -754,7 +781,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.3...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...HEAD
+[1.12.4]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.3...v1.12.4
 [1.12.3]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.2...v1.12.3
 [1.12.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.0...v1.12.1

@@ -205,7 +205,11 @@ export function init(options: InitOptions): InitResult {
 function resolveCliPath(): string {
   const here = path.dirname(new URL(import.meta.url).pathname);
   // dist/core/init.js -> dist/cli.js
-  return path.resolve(here, '..', 'cli.js');
+  const built = path.resolve(here, '..', 'cli.js');
+  if (exists(built)) return built;
+  // Source layout (tsx): src/core/init.ts -> <project>/dist/cli.js
+  const fromSrc = path.resolve(here, '..', '..', 'dist', 'cli.js');
+  return exists(fromSrc) ? fromSrc : built;
 }
 
 /** npx runs the package from an evictable cache; never bake that path into config. */
