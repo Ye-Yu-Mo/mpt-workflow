@@ -20,8 +20,11 @@ What to try:
    no active-repo lock.
 3. `WF_ROLE=plan WF_REPO=api claude` and `WF_ROLE=todo WF_REPO=worker claude`
    are two separate sessions with different ACLs.
-4. Cross-repo questions go through `main`; the contract lives in
-   `docs/contracts/health.md`.
+4. Cross-repo questions go through `main`; after `ask`, send the other agent an
+   alert with the question id. The contract lives in `docs/contracts/health.md`.
+5. The dashboard shows one row per repo: plan on the left, todo in the middle,
+   and that repo's pending commit approvals on the right. `ops@ops`/`ops@infra`
+   messages appear in the global ops column.
 
 Commit requests are independent per repo. When two approved snapshots touch
 disjoint files, they can be committed one after another; overlapping files must

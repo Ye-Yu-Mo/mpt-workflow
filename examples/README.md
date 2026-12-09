@@ -4,6 +4,10 @@ Each directory is a self-contained workspace you can copy or run in place.
 They are kept honest by `tests/examples.test.ts`, which parses every checked-in
 `PLAN.md` / `TODO-*.md` / `agent-questions.md`.
 
+A current dashboard screenshot (light and dark) is in
+[`assets/`](../assets/); it is generated from a copy of `multi-repo` plus a
+synthetic `infra` deployment repo.
+
 | Example | Shows |
 |---|---|
 | [minimal](minimal/) | One repo, two milestones, a question board and evidence shape |

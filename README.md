@@ -13,6 +13,11 @@ PLAN → TODO → implement → accept → commit workflow into an enforceable s
 > Status: 1.x stable. See [ROADMAP.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/ROADMAP.md) for the current release and
 > next steps.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-dark.png">
+  <img alt="mpt-workflow dashboard: relay split by recipient and repo, pending commit and ops approvals" src="assets/dashboard-light.png">
+</picture>
+
 ---
 
 ## Try it in 60 seconds

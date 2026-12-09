@@ -1,4 +1,5 @@
 program: example-rust
+schema_version: 1
 repos:
   - id: rust-service
     path: rust-service

@@ -91,6 +91,7 @@ larger feature surface.
 - [x] Release `1.12.4` (subagent QA fixes for approvals, hooks, blocking questions and dashboard).
 - [x] Release `1.12.5` (stale-approval cleanup action and collapsed milestone tracks).
 - [x] Release `1.12.6` (single-request dashboard overview, count-based message GC, main may edit program.yaml).
+- [x] Release `1.12.7` (dashboard screenshots, refreshed docs and examples).
 
 ## 1.11 — agent playbooks and guards
 

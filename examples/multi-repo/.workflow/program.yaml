@@ -1,4 +1,5 @@
 program: example-multi-repo
+schema_version: 1
 repos:
   - id: api
     path: api
