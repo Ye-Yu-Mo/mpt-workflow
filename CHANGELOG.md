@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.5] - 2026-12-09
+
+### Added
+
+- Dashboard action to cancel all stale commit approvals in one click
+  (`POST /api/approvals/cleanup`). Stale-only repo rows disappear while
+  “显示已失效” is off.
+
+### Changed
+
+- Repo milestone tracks show seven entries plus the current milestone, with an
+  “展开全部 N 个” toggle, so repos with dozens of milestones no longer dominate
+  the page.
+
 ## [1.12.4] - 2026-12-08
 
 ### Fixed
@@ -781,7 +795,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...HEAD
+[1.12.5]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...v1.12.5
 [1.12.4]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.3...v1.12.4
 [1.12.3]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.2...v1.12.3
 [1.12.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.1...v1.12.2

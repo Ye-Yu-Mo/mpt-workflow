@@ -1930,6 +1930,19 @@ export class Workflow {
     });
   }
 
+  /** Cancel every pending approval that can no longer be applied. */
+  cleanupStaleApprovals(by = 'user'): { id: string; repo: string; problem: string }[] {
+    const out: { id: string; repo: string; problem: string }[] = [];
+    for (const a of this.approvals()) {
+      if (a.used_at || a.canceled_at || a.superseded_at) continue;
+      const problem = this.approvalProblem(a);
+      if (!problem) continue;
+      this.cancelApproval(a.id, by, `stale approval cleanup: ${problem}`.slice(0, 240));
+      out.push({ id: a.id, repo: a.repo, problem });
+    }
+    return out;
+  }
+
   /** Cancel a pending approval (user action); it can no longer be approved/committed. */
   cancelApproval(id: string, by = 'user', reason?: string): Approval {
     const a = resolveApproval(this.root, id);

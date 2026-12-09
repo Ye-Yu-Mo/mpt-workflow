@@ -634,6 +634,36 @@ test('dry-run reports the merged tree after a disjoint advance', () => {
   assert.equal(sh(repoAbs, 'git', ['rev-parse', 'HEAD^{tree}']).trim(), dry.tree_hash);
 });
 
+test('cleanupStaleApprovals cancels only approvals that can no longer apply', () => {
+  const { wf } = setup();
+  const repoAbs = path.join(wf.root, 'repo-a');
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 8 }\n');
+  const stale = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: stale',
+    role: 'todo',
+    files: ['src/lib.rs'],
+  });
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 9 }\n');
+  sh(repoAbs, 'git', ['add', 'src/lib.rs']);
+  sh(repoAbs, 'git', ['commit', '-qm', 'external change']);
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 10 }\n');
+  const fresh = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: fresh',
+    role: 'todo',
+    files: ['src/lib.rs'],
+  });
+
+  const cleaned = wf.cleanupStaleApprovals('user');
+  assert.deepEqual(
+    cleaned.map((r) => r.id),
+    [stale.approval.id],
+  );
+  assert.ok(wf.approvals().find((a) => a.id === stale.approval.id)?.canceled_at);
+  assert.equal(wf.approvals().find((a) => a.id === fresh.approval.id)?.canceled_at, undefined);
+});
+
 test('approval ids are short and support unique prefixes', () => {
   const { wf } = setup();
   const repoAbs = path.join(wf.root, 'repo-a');

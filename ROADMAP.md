@@ -89,6 +89,7 @@ larger feature surface.
 - [x] Release `1.12.2` (three-column relay with per-repo commit approvals).
 - [x] Release `1.12.3` (global ops relay, ack-first prompts, fixed ops/infra deployment repos).
 - [x] Release `1.12.4` (subagent QA fixes for approvals, hooks, blocking questions and dashboard).
+- [x] Release `1.12.5` (stale-approval cleanup action and collapsed milestone tracks).
 
 ## 1.11 — agent playbooks and guards
 

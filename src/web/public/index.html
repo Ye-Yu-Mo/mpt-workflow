@@ -172,6 +172,7 @@ section.card {
 .meter > i { display: block; height: 100%; background: var(--blue); border-radius: 999px; }
 
 .track { display: flex; gap: 6px; flex-wrap: wrap; }
+.ms-more { align-self: center; font-size: 11px; padding: 3px 8px; }
 .ms {
   display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid var(--ring); background: var(--surface-1);
@@ -454,6 +455,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
   <section class="card" style="margin-bottom:20px">
     <div class="card-head"><h2>中转站 · 按接收人与仓库分区</h2><span class="count" id="relay-count"></span>
       <button class="btn ghost" id="approve-selected" style="margin-left:auto">批量批准提交</button>
+      <button class="btn ghost" id="cleanup-stale-approvals" disabled>清理失效</button>
       <label class="pill" style="margin-left:8px;cursor:pointer">
         <input type="checkbox" id="show-stale-approvals" style="margin:0" /> 显示已失效
       </label>
@@ -593,6 +595,8 @@ const selectedApprovals = new Set();
 const selectedOps = new Set();
 const expandedContexts = new Set();
 const expandedMessages = new Set();
+const expandedRepos = new Set();
+const MS_PREVIEW = 8;
 let markdownData = null;
 let incidentData = null;
 let lastIncidentSignature = '';
@@ -843,7 +847,13 @@ function renderRepos(st) {
     wrap.appendChild(meter);
 
     const track = el('div', 'track');
-    for (const m of r.milestones) {
+    const expanded = expandedRepos.has(r.id);
+    let shown = r.milestones;
+    if (!expanded && r.milestones.length > MS_PREVIEW) {
+      shown = r.milestones.slice(0, MS_PREVIEW - 1);
+      if (cur && !shown.some(m => m.id === cur.id)) shown = [...shown, cur];
+    }
+    for (const m of shown) {
       const s = STATE[m.status] || STATE.planned;
       const b = el('button', 'ms ' + m.status);
       b.innerHTML = `<span class="sy">${s.sym}</span><span class="id">${esc(m.id)}</span><span>${s.label}</span>`;
@@ -852,6 +862,17 @@ function renderRepos(st) {
       b.setAttribute('aria-label', `${m.id} ${m.title} · ${s.label}`);
       b.onclick = () => toggleDetail(wrap, r, m, b);
       track.appendChild(b);
+    }
+    if (r.milestones.length > MS_PREVIEW) {
+      const more = el('button', 'btn ghost ms-more');
+      more.textContent = expanded ? '收起' : `展开全部 ${r.milestones.length} 个`;
+      more.setAttribute('aria-expanded', String(expanded));
+      more.onclick = () => {
+        if (expandedRepos.has(r.id)) expandedRepos.delete(r.id);
+        else expandedRepos.add(r.id);
+        if (data) renderRepos(data);
+      };
+      track.appendChild(more);
     }
     wrap.appendChild(track);
 
@@ -1113,6 +1134,9 @@ function updateRelayCount() {
   const total = targets.reduce((n, t) => n + (t.count || 0), 0);
   const approvals = visibleApprovals().length;
   const stale = showStaleApprovals ? 0 : activeApprovals().filter(a => a.stale).length;
+  const staleAll = activeApprovals().filter(a => a.stale).length;
+  const cleanup = $('#cleanup-stale-approvals');
+  if (cleanup) cleanup.disabled = staleAll === 0;
   const pending = visibleApprovals().filter(a => !a.approved_at).length;
   const approved = visibleApprovals().filter(a => a.approved_at).length;
   const parts = [];
@@ -1140,7 +1164,7 @@ function renderRelay(relay) {
   if (!box) return;
   box.innerHTML = '';
   const targets = relayData.targets || [];
-  const approvals = activeApprovals();
+  const approvals = visibleApprovals();
   relayLoadFailed = failed;
   if (failed) {
     box.appendChild(el('div', 'empty', '中转站加载失败，请点「刷新」重试。'));
@@ -1870,7 +1894,21 @@ autoBox.onchange = () => {
 $('#refresh').onclick = () => load();
 $('#retry').onclick = () => load();
 $('#show-closed').onchange = (e) => { showClosed = e.target.checked; if (data) renderQuestions(data); };
-$('#show-stale-approvals').onchange = (e) => { showStaleApprovals = e.target.checked; renderApprovals(); };
+$('#show-stale-approvals').onchange = (e) => {
+  showStaleApprovals = e.target.checked;
+  renderRelay(relayLoadFailed ? null : relayData);
+  renderApprovals();
+};
+$('#cleanup-stale-approvals').onclick = async () => {
+  const btn = $('#cleanup-stale-approvals');
+  if (!window.confirm('取消所有已失效的待批准提交？此操作不可恢复。')) return;
+  btn.disabled = true;
+  try {
+    const out = await post('/api/approvals/cleanup', {});
+    showToast(`已清理 ${(out.results || []).length} 个失效审批`, 'ok');
+    await load();
+  } catch (e) { showToast(e.message); btn.disabled = false; }
+};
 $('#theme').onclick = () => {
   const cur = document.documentElement.getAttribute('data-theme');
   const next = cur === 'dark' ? 'light' : cur === 'light' ? 'dark' : (matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark');
