@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.12.5.
+> Status: current as of v1.12.6.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -108,7 +108,9 @@ case the old phase moves to `accepted` and the output lists every transition.
 path matches `main_markdown_allow`, or after an approved `markdown_allow`
 write grant (30-minute window, exact paths). Whitelist changes are themselves
 approved requests; the tool writes `program.yaml`, and the config diff still
-appears in the next umbrella commit. `.git/**`, `.claude/**`, `.mcp.json`,
+appears in the next umbrella commit. `main` may also edit `program.yaml`
+directly (repos/phases/contracts); the change still needs a root commit
+approval. `.git/**`, `.claude/**`, `.mcp.json`,
 `.workflow/**`, `docs/agent-questions.md` and `docs/evidence/**` stay refused
 even when a whitelist glob matches.
 

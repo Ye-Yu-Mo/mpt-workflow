@@ -41,11 +41,11 @@ import {
   changedPathsBetween,
   diffStatStaged,
   commit as gitCommit,
-  gitInfo,
   gitlinkPaths,
   isAncestor,
   overlayTree,
   pathsInTree,
+  gitInfo as readGitInfo,
   readTreeToIndex,
   renamedFiles,
   resetPaths,
@@ -114,6 +114,7 @@ import {
 } from './state.js';
 import type {
   DoctorFinding,
+  GitInfo,
   MilestoneState,
   NextAction,
   ProgramConfig,
@@ -143,6 +144,8 @@ export class Workflow {
   private cfgLoadedAt = '';
   private cfgMtime = '';
   private cfgError?: string;
+  /** Request-scoped cache used by the web overview endpoint. */
+  private gitCache?: Map<string, GitInfo>;
 
   constructor(root: string, cfg?: ProgramConfig) {
     this.root = path.resolve(root);
@@ -150,6 +153,31 @@ export class Workflow {
     if (!loaded) throw new Error(`未找到 ${path.join(this.root, '.workflow/program.yaml')}`);
     this.cfg = loaded;
     this.trackConfigState();
+  }
+
+  /** Share one git status result across the sections of a dashboard snapshot. */
+  withGitCache<T>(fn: () => T): T {
+    const previous = this.gitCache;
+    if (!previous) this.gitCache = new Map();
+    try {
+      return fn();
+    } finally {
+      if (!previous) this.gitCache = undefined;
+    }
+  }
+
+  private gitInfo(repoAbs: string): GitInfo {
+    if (!this.gitCache) return readGitInfo(repoAbs);
+    const cached = this.gitCache.get(repoAbs);
+    if (cached) return cached;
+    const info = readGitInfo(repoAbs);
+    this.gitCache.set(repoAbs, info);
+    return info;
+  }
+
+  /** Public read used by the dashboard; respects an active withGitCache scope. */
+  gitInfoFor(repoAbs: string): GitInfo {
+    return this.gitInfo(repoAbs);
   }
 
   /** Record the current file stat/hash without replacing the in-memory config. */
@@ -418,7 +446,7 @@ export class Workflow {
     for (const m of plan?.milestoneIds || []) ids.add(m);
     for (const m of todos.keys()) ids.add(m);
 
-    const git = gitInfo(ref.abs);
+    const git = this.gitInfo(ref.abs);
 
     const milestones: MilestoneState[] = [...ids]
       .sort((a, b) => Number(/(\d+)/.exec(a)?.[1]) - Number(/(\d+)/.exec(b)?.[1]))
@@ -908,7 +936,7 @@ export class Workflow {
 
   /** Allowlisted umbrella files with uncommitted changes (empty without a git root). */
   rootPendingFiles(): string[] {
-    if (!gitInfo(this.root).available) return [];
+    if (!this.gitInfo(this.root).available) return [];
     return allChangedFiles(this.root).filter((f) => isRootCommitAllowed(f, this.rootCommitAllow()));
   }
 
@@ -1171,7 +1199,7 @@ export class Workflow {
     let text = readTextRequired(abs);
     text = setTodoStatus(text, 'review');
     // Record the SHA that was actually verified now, not only at accept time.
-    const verifiedSha = latest?.head || gitInfo(this.repoRef(repoId).abs).head;
+    const verifiedSha = latest?.head || this.gitInfo(this.repoRef(repoId).abs).head;
     if (verifiedSha) text = setTodoSha(text, verifiedSha);
     writeAtomic(abs, text);
     logEvent(this.root, { role, tool: 'milestone_complete', repo: repoId, milestone, ok: true });
@@ -1237,7 +1265,7 @@ export class Workflow {
     }
 
     const ref = this.repoRef(repoId);
-    const gi = gitInfo(ref.abs);
+    const gi = this.gitInfo(ref.abs);
     const currentHash = workingTreeHash(ref.abs);
     let note = opts.note || '';
     if (latest?.tree && latest.tree !== workingTreeOid(ref.abs)) {
@@ -1301,7 +1329,7 @@ export class Workflow {
     if (doc.status !== 'review') {
       throw new Error(`${milestone} 当前状态为 ${doc.statusRaw}，只有待验收的 M 可以打回`);
     }
-    const gi = gitInfo(this.repoRef(repoId).abs);
+    const gi = this.gitInfo(this.repoRef(repoId).abs);
     let text = readTextRequired(abs);
     text = setTodoStatus(text, 'rejected');
     text = appendReview(text, {
@@ -1373,7 +1401,7 @@ export class Workflow {
 
     const started = Date.now();
     const result = await runCommand(command, cwd, input.timeoutMs ?? 900_000);
-    const gi = gitInfo(ref.abs);
+    const gi = this.gitInfo(ref.abs);
     const tree = workingTreeOid(ref.abs);
 
     const recorded = withLock(this.root, `todo-${repoId}-${milestone}`, () => {
@@ -1554,7 +1582,7 @@ export class Workflow {
       if (allow.allowReason) env.WF_ALLOW_REASON = allow.allowReason;
       // If HEAD moved (including unborn -> born), apply only the approved paths
       // on top of the current commit; newer commits must be disjoint.
-      const headBefore = gitInfo(repoAbs).head;
+      const headBefore = this.gitInfo(repoAbs).head;
       let tree = a.staged_tree;
       if (headBefore !== a.base_head) {
         const merged = overlayTree(repoAbs, headBefore, a.staged_tree, a.files, env);
@@ -1569,7 +1597,7 @@ export class Workflow {
       if (!read.ok) throw new Error(`git read-tree 失败: ${read.err}`);
       const res = gitCommit(repoAbs, a.message, env);
       if (!res.ok) throw new Error(`git commit 失败: ${res.err || res.out}`);
-      const head = gitInfo(repoAbs).head;
+      const head = this.gitInfo(repoAbs).head;
       // Keep the user's real index consistent for the committed paths only.
       const reset = resetPaths(repoAbs, files);
       if (!reset.ok) {
@@ -1590,7 +1618,7 @@ export class Workflow {
   /** The tree a snapshot commit would create, including a moved-base overlay. */
   private mergedSnapshotTree(a: Approval, repoAbs: string): string {
     if (!a.staged_tree) throw new Error(`审批 ${a.id} 没有暂存快照`);
-    const head = gitInfo(repoAbs).head;
+    const head = this.gitInfo(repoAbs).head;
     if (head === a.base_head) return a.staged_tree;
     const indexPath = this.makeTempIndex();
     try {
@@ -1638,7 +1666,7 @@ export class Workflow {
     files: string[],
     opts: { staged?: boolean; env?: NodeJS.ProcessEnv; tree?: string } = {},
   ): void {
-    const gi = gitInfo(this.root);
+    const gi = this.gitInfo(this.root);
     if (!gi.available && gi.error !== 'no commits yet') {
       throw new Error(`伞仓不是 git 仓库: ${this.root}`);
     }
@@ -1695,7 +1723,7 @@ export class Workflow {
       if (input.role !== 'main' && input.role !== 'user') {
         throw new Error(`只有 main/user 能提交伞仓；当前角色 ${input.role}`);
       }
-      const gi = gitInfo(this.root);
+      const gi = this.gitInfo(this.root);
       if (!gi.available && gi.error !== 'no commits yet') {
         throw new Error(`伞仓不是 git 仓库: ${this.root}`);
       }
@@ -1766,7 +1794,7 @@ export class Workflow {
     const selected = this.normalizeSelected(input.files);
     if (selected.length) this.assertRenameSelection(ref.abs, selected);
     const milestone = this.milestoneForCommit(input.repoId, input.milestone);
-    const base = gitInfo(ref.abs).head;
+    const base = this.gitInfo(ref.abs).head;
     const indexPath = this.makeTempIndex();
     try {
       const env = { GIT_INDEX_FILE: indexPath };
@@ -1840,7 +1868,7 @@ export class Workflow {
       return current === a.tree_hash ? null : `工作区内容已变化（审批时 ${a.tree_hash}）`;
     }
     if (!treeExists(ref.abs, a.staged_tree)) return '审批快照不存在';
-    const head = gitInfo(ref.abs).head;
+    const head = this.gitInfo(ref.abs).head;
     if (!a.base_head) {
       // The approval was created against an unborn HEAD. If HEAD has since been
       // born, every path in it arrived after the request; any approved path
@@ -2047,7 +2075,7 @@ export class Workflow {
     if (input.dryRun) {
       let reportTree = dryHash;
       if (a.staged_tree) {
-        const head = gitInfo(ref.abs).head;
+        const head = this.gitInfo(ref.abs).head;
         if (head !== a.base_head) reportTree = this.mergedSnapshotTree(a, ref.abs);
       }
       return {
@@ -2082,7 +2110,7 @@ export class Workflow {
       if (input.allowReason) env.WF_ALLOW_REASON = input.allowReason;
       const res = gitCommit(ref.abs, a.message, Object.keys(env).length ? env : undefined);
       if (!res.ok) throw new Error(`git commit 失败: ${res.err || res.out}`);
-      head = gitInfo(ref.abs).head;
+      head = this.gitInfo(ref.abs).head;
     }
 
     a.used_at = isoNow();
@@ -2359,7 +2387,7 @@ export class Workflow {
     writeOpsApproval(this.root, a);
     const started = Date.now();
     const result = await runCommand(a.command, ref.abs, a.timeout_ms ?? 600_000);
-    const gi = gitInfo(ref.abs);
+    const gi = this.gitInfo(ref.abs);
     const tree = workingTreeOid(ref.abs);
     const fullOutput = [
       `$ ${a.command}`,
@@ -2492,7 +2520,7 @@ export class Workflow {
         continue;
       }
       const conf = this.repoConfig(ref.id);
-      const gi = gitInfo(ref.abs);
+      const gi = this.gitInfo(ref.abs);
       if (!gi.available) {
         push({
           level: 'FAIL',

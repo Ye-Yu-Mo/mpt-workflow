@@ -5,7 +5,9 @@ import { exists } from './fsutil.js';
 import { opsApprovalsDir } from './ops.js';
 
 export interface GcOptions {
-  /** Processed messages/approvals older than this are eligible. Default 30. */
+  /** Keep at most this many messages; oldest processed messages are retired. Default 1000. */
+  maxMessages?: number;
+  /** Processed approvals older than this are eligible. Default 30. */
   olderThanDays?: number;
   /** Delete evidence logs older than this many days. 0 keeps all evidence. */
   evidenceDays?: number;
@@ -24,7 +26,7 @@ export interface GcReport {
   apply: boolean;
   runtimeBytesBefore: number;
   runtimeBytesAfter: number;
-  messages: GcGroup & { total: number };
+  messages: GcGroup & { total: number; max: number };
   approvals: GcGroup & { total: number };
   opsApprovals: GcGroup & { total: number };
   presence: GcGroup;
@@ -98,6 +100,7 @@ function olderThan(ts: string | undefined, cutoffMs: number): boolean {
  * truncated tail.
  */
 export function runGc(root: string, opts: GcOptions = {}): GcReport {
+  const maxMessages = opts.maxMessages ?? 1000;
   const days = opts.olderThanDays ?? 30;
   const evidenceDays = opts.evidenceDays ?? 0;
   const apply = Boolean(opts.apply);
@@ -107,7 +110,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
   const runtime = runtimeDir(root);
 
   const before = dirSize(runtime);
-  const messages: GcReport['messages'] = { total: 0, removable: [], bytes: 0 };
+  const messages: GcReport['messages'] = { total: 0, removable: [], bytes: 0, max: maxMessages };
   const approvals: GcReport['approvals'] = { total: 0, removable: [], bytes: 0 };
   const opsApprovals: GcReport['opsApprovals'] = { total: 0, removable: [], bytes: 0 };
   const presence: GcGroup = { removable: [], bytes: 0 };
@@ -116,6 +119,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
 
   const msgDir = path.join(runtime, 'messages');
   if (exists(msgDir)) {
+    const records: { path: string; status?: string; ts?: string }[] = [];
     for (const name of fs.readdirSync(msgDir)) {
       if (!name.endsWith('.json')) continue;
       const p = path.join(msgDir, name);
@@ -138,10 +142,17 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
               : m.status === 'failed'
                 ? m.created_at
                 : undefined;
-      if (olderThan(ts, cutoffMs)) {
-        messages.removable.push(p);
-        messages.bytes += fileSize(p);
-      }
+      records.push({ path: p, status: m.status, ts });
+    }
+    // Retire by total count, not age: only processed messages are eligible,
+    // oldest first, until the active store fits under the cap.
+    const overflow = Math.max(0, records.length - maxMessages);
+    const processed = records
+      .filter((r) => ['acked', 'canceled', 'expired', 'failed'].includes(String(r.status)))
+      .sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+    for (const r of processed.slice(0, overflow)) {
+      messages.removable.push(r.path);
+      messages.bytes += fileSize(r.path);
     }
   }
 
@@ -276,7 +287,7 @@ export function formatGcReport(r: GcReport): string {
     `GC ${r.apply ? '已执行' : 'dry-run（加 --apply 执行删除）'}`,
     `截止时间: ${r.cutoff}`,
     `runtime: ${formatBytes(r.runtimeBytesBefore)}${r.apply ? ` -> ${formatBytes(r.runtimeBytesAfter)}` : ''}`,
-    `消息: ${r.messages.removable.length}/${r.messages.total} 个可删除 (${formatBytes(r.messages.bytes)})`,
+    `消息: ${r.messages.removable.length}/${r.messages.total} 个可退役 (${formatBytes(r.messages.bytes)})，上限 ${r.messages.max}`,
     `审批: ${r.approvals.removable.length}/${r.approvals.total} 个可删除 (${formatBytes(r.approvals.bytes)})`,
     `运维审批: ${r.opsApprovals.removable.length}/${r.opsApprovals.total} 个可删除 (${formatBytes(r.opsApprovals.bytes)})`,
     `在线状态: ${r.presence.removable.length} 个 (${formatBytes(r.presence.bytes)})`,

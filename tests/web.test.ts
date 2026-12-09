@@ -467,6 +467,45 @@ test('batch approval API handles commits and ops requests', async () => {
   }
 });
 
+test('overview returns the dashboard sections in one request', async () => {
+  const { wf } = fixture(['infra']);
+  wf.msgs.send({
+    from: { role: 'plan', repo: 'repo-a' },
+    to: { role: 'main' },
+    kind: 'alert',
+    subject: 'overview-check',
+  });
+  const server = await startWebServer(wf, 0);
+  try {
+    const res = await fetch(`${server.url}/api/overview`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      status: { repos: { id: string }[]; version?: string };
+      approvals: unknown[];
+      relay: { targets: { messages: { subject: string }[] }[] } | null;
+      doctor: unknown[] | null;
+      messages: { messages: unknown[] };
+      events: unknown[] | null;
+      ops: unknown[] | null;
+      markdown: unknown | null;
+      incidents: unknown[] | null;
+    };
+    assert.equal(body.status.repos.length, 2);
+    assert.ok(Array.isArray(body.approvals));
+    assert.ok(
+      body.relay?.targets.some((t) => t.messages.some((m) => m.subject === 'overview-check')),
+    );
+    assert.ok(Array.isArray(body.doctor));
+    assert.ok(Array.isArray(body.messages.messages));
+    assert.ok(Array.isArray(body.events));
+    assert.ok(Array.isArray(body.ops));
+    assert.ok(body.markdown);
+    assert.ok(Array.isArray(body.incidents));
+  } finally {
+    await server.close();
+  }
+});
+
 test('relay API turns agent messages into pasteable prompts', async () => {
   const { wf } = fixture(['infra']);
   wf.msgs.send({

@@ -36,7 +36,7 @@ function usage(): string {
   mpt-workflow demo
   mpt-workflow --version
   mpt-workflow status [--root DIR] [--json]
-  mpt-workflow gc [--root DIR] [--older-than DAYS] [--evidence-days DAYS] [--apply] [--json]
+  mpt-workflow gc [--root DIR] [--max-messages N] [--older-than DAYS] [--evidence-days DAYS] [--apply] [--json]
   mpt-workflow next [--root DIR]
   mpt-workflow doctor [--root DIR]
   mpt-workflow migrate [--root DIR] [--apply]
@@ -332,6 +332,7 @@ async function main() {
           return n;
         };
         const report = runGc(wf.root, {
+          maxMessages: numberFlag('max-messages', 1000),
           olderThanDays: numberFlag('older-than', 30),
           evidenceDays: numberFlag('evidence-days', 0),
           apply: boolFlag(flags, 'apply'),
