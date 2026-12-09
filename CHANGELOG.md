@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.6] - 2026-12-09
+
+### Added
+
+- `GET /api/overview` returns the whole dashboard in one request. A
+  request-scoped git cache makes status, approvals, relay and doctor reuse each
+  repo's `git status`; the dashboard now makes one request instead of nine.
+- `main` may edit `.workflow/program.yaml` directly (repos, phases, contracts);
+  a root commit approval is still required before it lands.
+
+### Changed
+
+- `gc` retires messages by total count instead of age. Above `--max-messages`
+  (default 1000), the oldest processed messages are removed; unread and unacked
+  messages are kept. `--older-than` now applies to approvals and presence.
+
 ## [1.12.5] - 2026-12-09
 
 ### Added
@@ -795,7 +811,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...HEAD
+[1.12.6]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...v1.12.6
 [1.12.5]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...v1.12.5
 [1.12.4]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.3...v1.12.4
 [1.12.3]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.2...v1.12.3

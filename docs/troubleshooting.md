@@ -199,12 +199,13 @@ The `pretool` hook validates these files before writing. Common messages and fix
 
 ## `gc` / runtime growth
 
-- `mpt-workflow gc` is a **dry run**. It lists processed messages, used
-  approvals, stale presence and stale locks older than the threshold.
-- `mpt-workflow gc --apply` deletes them. Unread messages and pending approvals
-  are never deleted.
+- `mpt-workflow gc` is a **dry run**. It lists messages that would be retired,
+  used approvals, stale presence and stale locks.
+- `mpt-workflow gc --apply` retires the oldest processed messages once the
+  active store exceeds `--max-messages` (default 1000). Unread messages and
+  pending approvals are never deleted.
 - Evidence is kept unless you pass `--evidence-days N`.
-- `--older-than N` changes the processed-state threshold (default 30 days).
+- `--older-than N` changes the approval/presence threshold (default 30 days).
 - `doctor` warns when `runtime/` exceeds 100 MB.
 
 ## Node.js / platform

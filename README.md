@@ -470,15 +470,17 @@ mpt-workflow doctor                          # runtime size + stale CLI paths
 mpt-workflow migrate                         # preview the 1.0 config migration
 mpt-workflow migrate --apply                 # add schema_version, drop machine-specific root
 mpt-workflow gc                              # dry run: list eligible state
-mpt-workflow gc --apply                      # delete processed messages/approvals
-                                             # older than 30 days + stale presence/locks
+mpt-workflow gc --apply                      # retire processed messages above 1,000;
+                                             # clean old approvals/presence/locks
+mpt-workflow gc --apply --max-messages 5000  # raise the message-count cap
 mpt-workflow gc --apply --evidence-days 90   # also delete full evidence logs older than 90 days
 ```
 
 `gc` is a dry run unless you pass `--apply`. It never removes unread messages or
-pending approvals, and evidence logs are kept unless `--evidence-days` is set
-(the TODO keeps a truncated tail). Use `--older-than N` to change the processed
-state threshold.
+pending approvals. Messages are retired by total count: above `--max-messages`
+(default 1000), the oldest processed messages go first and unread/unacked ones
+are kept. Approvals and presence use `--older-than` (default 30 days); evidence
+logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 
 ## MCP tools
 

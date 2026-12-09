@@ -49,9 +49,8 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'root', glob: '.mcp.json' },
       { base: 'root', glob: '.git/**' },
       { base: 'root', glob: '.workflow/runtime/**' },
-      // main changes config through tools, so the Markdown whitelist cannot be
-      // edited without the dedicated approval flow.
-      { base: 'root', glob: '.workflow/program.yaml' },
+      // main may edit program.yaml directly (repo/phase/contract changes), but
+      // it still needs a root commit approval before the change lands.
       // Questions are created/answered through tools, not by hand.
       { base: 'root', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: '.claude/**' },
@@ -149,7 +148,10 @@ export function resolveScope(
 ): { scope: AclDecision['scope']; normalized: string; ownerRepo?: string } {
   const real = realPath(absPath);
   const realRepo = realPath(repoAbs);
-  if (within(realRepo, real)) {
+  const realRoot = realPath(root);
+  // The umbrella root is not a component repo even when it is passed as the
+  // bound repo (main sessions use repoId ''/`root`).
+  if (realRepo !== realRoot && within(realRepo, real)) {
     return { scope: 'repo', normalized: relTo(realRepo, real), ownerRepo: repoId };
   }
   for (const r of allRepos) {
@@ -157,7 +159,6 @@ export function resolveScope(
       return { scope: 'repo', normalized: relTo(realPath(r.abs), real), ownerRepo: r.id };
     }
   }
-  const realRoot = realPath(root);
   if (within(realRoot, real)) {
     return { scope: 'root', normalized: relTo(realRoot, real) };
   }

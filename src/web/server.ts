@@ -33,6 +33,128 @@ const PUBLIC_DIR =
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
+function dashboardStatus(wf: Workflow) {
+  const st = wf.programStatus();
+  for (const repo of st.repos) {
+    for (const m of repo.milestones) {
+      if (m.evidence) m.evidence = m.evidence.map((e) => ({ ...e, outputTail: '' }));
+    }
+  }
+  return { ...st, version: VERSION };
+}
+
+function dashboardApprovals(wf: Workflow) {
+  return wf
+    .approvals()
+    .filter((a) => !a.used_at && !a.canceled_at)
+    .map((a) => {
+      try {
+        const ref = wf.repoRef(a.repo);
+        const problem = wf.approvalProblem(a);
+        return {
+          ...a,
+          stale: Boolean(problem),
+          stale_reason: problem,
+          // Worktree-only edits are not part of a snapshot approval.
+          worktree_changed: workingTreeHash(ref.abs) !== a.tree_hash,
+        };
+      } catch {
+        return { ...a, stale: true, stale_reason: '无法读取仓库', worktree_changed: true };
+      }
+    });
+}
+
+function dashboardRelay(wf: Workflow) {
+  const targets: Actor[] = [{ role: 'main' }];
+  for (const r of wf.cfg.repos) {
+    targets.push(
+      ...(wf.repoIsOps(r.id)
+        ? [{ role: 'ops' as const, repo: r.id }]
+        : [
+            { role: 'plan' as const, repo: r.id },
+            { role: 'todo' as const, repo: r.id },
+          ]),
+    );
+  }
+  const infoCache = new Map<string, { path: string; branch: string }>();
+  const infoFor = (repo?: string): { path: string; branch: string } => {
+    const key = repo ?? '';
+    const cached = infoCache.get(key);
+    if (cached) return cached;
+    const repoPath = repo ? wf.repoRef(repo).abs : wf.root;
+    const gi = wf.gitInfoFor(repoPath);
+    const info = { path: repoPath, branch: gi.available ? gi.branch : '' };
+    infoCache.set(key, info);
+    return info;
+  };
+  const ACTIONABLE = new Set(['question', 'answer', 'alert', 'approval_request', 'handoff']);
+  const out = [];
+  for (const target of targets) {
+    const unread = wf.msgs.forActor(target, { unreadOnly: true, limit: 100 });
+    const blocking = wf.msgs.blockingFor(target);
+    const byId = new Map([...unread, ...blocking].map((m) => [m.id, m]));
+    const messages = [...byId.values()]
+      .filter((m) => m.blocking || ACTIONABLE.has(m.kind))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    if (messages.length === 0) continue;
+    const info = infoFor(target.repo);
+    out.push({
+      actor: target,
+      repoPath: info.path,
+      branch: info.branch,
+      count: messages.length,
+      blocking: messages.filter((m) => m.blocking).length,
+      messages,
+      prompt: relayPrompt({
+        role: target.role,
+        repo: target.repo,
+        repoPath: info.path,
+        branch: info.branch || undefined,
+        messages,
+      }),
+    });
+  }
+  return { targets: out };
+}
+
+function dashboardMessages(
+  wf: Workflow,
+  role: 'main' | 'plan' | 'todo' | 'ops' | 'user',
+  repo: string | undefined,
+  all: boolean,
+  limit: number,
+) {
+  const target = { role, repo };
+  return {
+    actor: target,
+    unread: wf.msgs.unreadCount(target),
+    blocking: wf.msgs.blockingFor(target),
+    messages: wf.msgs.forActor(target, {
+      includeAcked: all,
+      includeCanceled: all,
+      limit,
+    }),
+  };
+}
+
+function dashboardOps(wf: Workflow) {
+  return wf.opsApprovals().map((a) => ({ ...a, state: opsApprovalState(a) }));
+}
+
+function dashboardMarkdown(wf: Workflow) {
+  return {
+    whitelist: wf.mainMarkdownAllow(),
+    requests: wf.markdownRequests().map((r) => ({
+      ...r,
+      state: markdownRequestState(r),
+    })),
+  };
+}
+
+function dashboardIncidents(wf: Workflow) {
+  return wf.incidents().map((i) => ({ ...i, state: incidentState(i) }));
+}
+
 /** Host header without the port, for loopback-only enforcement. */
 function hostName(req: http.IncomingMessage): string {
   return (req.headers.host || '').replace(/:\d+$/, '');
@@ -163,13 +285,40 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
     try {
       if (p.startsWith('/api/')) {
         if (req.method === 'GET' && p === '/api/status') {
-          const st = wf.programStatus();
-          for (const repo of st.repos) {
-            for (const m of repo.milestones) {
-              if (m.evidence) m.evidence = m.evidence.map((e) => ({ ...e, outputTail: '' }));
-            }
-          }
-          return json(res, { ...st, version: VERSION });
+          return json(res, dashboardStatus(wf));
+        }
+        if (req.method === 'GET' && p === '/api/overview') {
+          // One synchronous pass, sharing git status across every section.
+          const payload = wf.withGitCache(() => {
+            const safe = <T>(fn: () => T, fallback: T): T => {
+              try {
+                return fn();
+              } catch {
+                return fallback;
+              }
+            };
+            return {
+              status: dashboardStatus(wf),
+              approvals: safe(() => dashboardApprovals(wf), []),
+              messages: safe(() => dashboardMessages(wf, 'user', undefined, true, 100), {
+                actor: { role: 'user', repo: undefined },
+                unread: 0,
+                blocking: [],
+                messages: [],
+              }),
+              relay: safe(() => dashboardRelay(wf), null),
+              doctor: safe(() => wf.doctor(), null),
+              events: safe<ReturnType<typeof readEvents> | null>(
+                () => readEvents(wf.root, 120),
+                null,
+              ),
+              ops: safe(() => dashboardOps(wf), null),
+              markdown: safe(() => dashboardMarkdown(wf), null),
+              incidents: safe(() => dashboardIncidents(wf), null),
+              version: VERSION,
+            };
+          });
+          return json(res, payload);
         }
         if (req.method === 'GET' && p === '/api/questions') {
           return json(res, wf.allQuestions());

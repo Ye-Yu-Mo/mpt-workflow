@@ -268,8 +268,8 @@ markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
 
 白名单保存在 `.workflow/program.yaml` 的 `main_markdown_allow`（全局、仓库相对
 glob）。白名单批准后立即写入配置，但配置变更仍会进入下一次伞仓提交审批。`main`
-不能直接 `Write` `program.yaml`，必须走配置工具。限时授权只放行写操作，最终提交
-仍要经过 commit 审批。
+可以直接 `Write`/`Edit` `program.yaml` 增删仓库、阶段或契约，仍要经过 root 提交
+审批。限时授权只放行写操作，最终提交仍要经过 commit 审批。
 
 ### 运维操作（部署/重启/回滚）
 
@@ -388,13 +388,14 @@ mpt-workflow doctor                          # 运行时体积 + 失效 CLI 路�
 mpt-workflow migrate                         # 预览 1.0 配置迁移
 mpt-workflow migrate --apply                 # 写入 schema_version，删除机器相关的 root
 mpt-workflow gc                              # dry-run，只报告
-mpt-workflow gc --apply                      # 删除 30 天前已处理的消息/审批，以及过期 presence/lock
+mpt-workflow gc --apply                      # 消息超过 1000 条时退役最旧的已处理消息；清理旧审批/presence/lock
+mpt-workflow gc --apply --max-messages 5000  # 提高消息总量上限
 mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整证据日志
 ```
 
 `gc` 默认不删除，`--apply` 才执行。未读消息和待批准审批永远不会被删除；
-证据默认保留，只有显式 `--evidence-days` 才清理（`docs/evidence/Mn.jsonl` 里仍有截断副本）。
-`--older-than N` 可以改已处理状态的阈值。
+消息按总量退役：活跃消息超过 `--max-messages`（默认 1000）时，从最旧的已处理消息开始删除，未读/未 ack 的不动。
+审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。
 
 ## 语言与客户端
 

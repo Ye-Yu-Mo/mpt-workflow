@@ -78,8 +78,8 @@ test('main Markdown whitelist is empty by default and can be approved', () => {
     checkAcl('main', path.join(root, '.workflow/program.yaml'), root, '', root, [
       { id: 'repo-a', abs: repo },
     ]).allowed,
-    false,
-    'main cannot edit the whitelist config directly',
+    true,
+    'main may edit program.yaml directly; a root commit approval still applies',
   );
 });
 

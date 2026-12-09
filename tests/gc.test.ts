@@ -72,7 +72,7 @@ function fixture() {
 
 test('gc dry-run reports eligible state without deleting anything', () => {
   const { root, msgDir, oldEv, lock } = fixture();
-  const r = runGc(root, { olderThanDays: 30, evidenceDays: 30, apply: false });
+  const r = runGc(root, { maxMessages: 2, olderThanDays: 30, evidenceDays: 30, apply: false });
 
   assert.equal(r.apply, false);
   assert.equal(r.messages.total, 4);
@@ -94,7 +94,7 @@ test('gc dry-run reports eligible state without deleting anything', () => {
 
 test('gc apply deletes only eligible state', () => {
   const { root, msgDir, oldEv, newEv, lock } = fixture();
-  const r = runGc(root, { olderThanDays: 30, evidenceDays: 30, apply: true });
+  const r = runGc(root, { maxMessages: 2, olderThanDays: 30, evidenceDays: 30, apply: true });
 
   assert.equal(r.apply, true);
   assert.ok(!fs.existsSync(path.join(msgDir, 'old-acked.json')));
@@ -112,6 +112,15 @@ test('gc apply deletes only eligible state', () => {
   assert.ok(!fs.existsSync(path.join(approvalsDir(root), 'ap-old-used.json')));
   assert.ok(fs.existsSync(path.join(approvalsDir(root), 'ap-old-pending.json')));
   assert.ok(r.runtimeBytesAfter <= r.runtimeBytesBefore);
+});
+
+test('gc keeps processed messages while the store is under the count cap', () => {
+  const { root, msgDir } = fixture();
+  const r = runGc(root, { maxMessages: 10, olderThanDays: 30, apply: true });
+  assert.equal(r.messages.total, 4);
+  assert.deepEqual(r.messages.removable, []);
+  assert.ok(fs.existsSync(path.join(msgDir, 'old-acked.json')));
+  assert.ok(fs.existsSync(path.join(msgDir, 'old-expired.json')));
 });
 
 test('doctor reports stale CLI references and runtime size', () => {
@@ -144,7 +153,7 @@ test('gc reports deletion failures instead of claiming success', {
   const { root, msgDir } = fixture();
   fs.chmodSync(msgDir, 0o555);
   try {
-    const r = runGc(root, { olderThanDays: 30, apply: true });
+    const r = runGc(root, { maxMessages: 2, olderThanDays: 30, apply: true });
     assert.ok(r.failed.length > 0);
     assert.ok(fs.existsSync(path.join(msgDir, 'old-acked.json')));
   } finally {

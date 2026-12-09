@@ -427,7 +427,7 @@ test('Markdown grants cannot be redirected through links', {
   const { root, a } = twoRepoFixture();
   const wf = new Workflow(root);
   const symlink = path.join(a, 'notes.md');
-  fs.symlinkSync(path.join(root, '.workflow/program.yaml'), symlink);
+  fs.symlinkSync(path.join(root, '.mcp.json'), symlink);
   const grant = wf.requestMarkdown({
     kind: 'write',
     repoId: 'repo-a',

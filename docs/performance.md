@@ -72,6 +72,16 @@ macOS 25.5, Node 24.6, v1.4.1:
   of milliseconds for 17 recipients and 5k messages is acceptable. Reducing it
   further would mean maintaining per-actor indexes, which the on-disk design
   deliberately avoids.
+- **The dashboard uses one `/api/overview` request.** It runs status, approvals,
+  relay, doctor, messages, ops, markdown, incidents and events in one
+  `withGitCache` pass, so the 24-repo trade_system workspace reuses each
+  `git status` instead of repeating it across nine requests. Measured locally:
+  ~0.8s for the overview vs ~1.5s for the same endpoints called separately, and
+  one HTTP round-trip instead of nine.
+- **`gc` retires messages by total count.** Above `--max-messages` (default
+  1000), the oldest acknowledged/canceled/expired messages are removed; unread
+  and unacked messages are never touched. `--older-than` now only applies to
+  approvals and presence.
 - **`commit_request` cost is the snapshot**, not the approval: temp index,
   `read-tree`, `add`, `write-tree`, per-file hashes. It is a one-shot user action.
 
@@ -80,9 +90,8 @@ macOS 25.5, Node 24.6, v1.4.1:
 - Keep the number of configured repos reasonable; `status`/`next` cost grows
   with the number of repos, and all repos are scanned because they advance in
   parallel.
-- Use `gc --apply --older-than 7` (or ack/close messages) if inboxes grow into
-  the thousands; the cache keeps reads cheap, but every process still stats the
-  directory and copies the list.
+- Use `gc --apply --max-messages 1000` when the active message count grows; no
+  date-based message deletion is needed.
 - Evidence appends are O(file) per record; the full log stays in
   `.workflow/runtime/evidence/` and the tracked JSONL keeps only a truncated
   tail.

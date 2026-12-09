@@ -1820,42 +1820,37 @@ async function load(opts = {}) {
   });
   const restoreFocus = captureFocus();
   try {
-    const [st, approvals, messages] = await Promise.all([
-      get('/api/status'), get('/api/approvals'),
-      get('/api/messages?role=user&all=1&limit=100'),
-    ]);
-    // Someone started typing while the requests were in flight: do not replace
+    const ov = await get('/api/overview');
+    // Someone started typing while the request was in flight: do not replace
     // the focused DOM. The next tick will retry.
     if (opts.auto && isEditing()) return;
-    const [eventsRes, doctorRes, relayRes, opsRes, mdRes, incRes] = await Promise.allSettled([
-      get('/api/events?limit=120'), get('/api/doctor'), get('/api/relay'),
-      get('/api/ops-approvals'), get('/api/markdown-approvals'), get('/api/incidents'),
-    ]);
+    const st = ov.status;
+    if (!st) throw new Error('overview missing status');
     data = st;
-    window.__approvals = approvals;
-    messagesData = messages;
-    opsData = opsRes.status === 'fulfilled' ? opsRes.value : null;
-    markdownData = mdRes.status === 'fulfilled' ? mdRes.value : null;
-    incidentData = incRes.status === 'fulfilled' ? incRes.value : incidentData;
+    window.__approvals = ov.approvals || [];
+    messagesData = ov.messages || { actor: { role: 'user' }, unread: 0, blocking: [], messages: [] };
+    opsData = ov.ops ?? null;
+    markdownData = ov.markdown ?? null;
+    incidentData = ov.incidents ?? incidentData;
     renderTiles(st);
     renderRepos(st);
     renderQuestions(st);
-    renderRelay(relayRes.status === 'fulfilled' ? relayRes.value : null);
+    renderRelay(ov.relay ?? null);
     renderMessages();
     renderNext(st);
     renderApprovals();
     renderOpsApprovals();
     renderMarkdownApprovals();
     renderIncidentBanner();
-    renderDoctor(doctorRes.status === 'fulfilled' ? doctorRes.value : null);
-    renderTimeline(eventsRes.status === 'fulfilled' ? eventsRes.value : null);
+    renderDoctor(ov.doctor ?? null);
+    renderTimeline(ov.events ?? null);
     for (const p of paneScrolls) {
       if (p.n && p.n.isConnected) p.n.scrollTop = p.top;
     }
     // The primary status call succeeded; a stale banner from an earlier failure
     // must not stay on screen. Panel failures get their own empty state.
     hideError();
-    if (eventsRes.status === 'rejected' || doctorRes.status === 'rejected' || relayRes.status === 'rejected' || opsRes.status === 'rejected' || mdRes.status === 'rejected' || incRes.status === 'rejected') {
+    if (ov.relay === null || ov.doctor === null || ov.events === null || ov.ops === null || ov.markdown === null || ov.incidents === null) {
       showToast('部分面板加载失败（doctor/events/relay/ops/markdown/incidents），可点「刷新」重试');
     }
     $('#generated').textContent = `更新于 ${new Date(st.generatedAt).toLocaleTimeString()} · 配置 ${st.config?.version ?? '?'}` +
