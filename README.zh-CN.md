@@ -4,6 +4,11 @@
 
 > 状态：1.x 稳定版。当前版本与下一步见 [ROADMAP.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/ROADMAP.md)。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-dark.png">
+  <img alt="mpt-workflow 看板：中转站按接收人和仓库分区，右侧为待批准提交和运维审批" src="assets/dashboard-light.png">
+</picture>
+
 多 agent、多仓开发的**流程状态机**：一个本地 MCP server + 一个只读看板。
 
 它替代的不是“文档”，而是文档背后那套**靠人转发、靠自觉遵守的协作流程**：

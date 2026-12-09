@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.7] - 2026-12-09
+
+### Added
+
+- Light and dark dashboard screenshots in `assets/`, embedded in both READMEs.
+
+### Changed
+
+- Refreshed docs and examples for the 1.12 behavior: single-request `/api/overview`,
+  count-based message retirement, `main` editing `program.yaml` directly, the
+  three-column relay and global `ops` column. Example `program.yaml` files now
+  declare `schema_version: 1`.
+
 ## [1.12.6] - 2026-12-09
 
 ### Added
@@ -811,7 +824,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...HEAD
+[1.12.7]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...v1.12.7
 [1.12.6]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...v1.12.6
 [1.12.5]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...v1.12.5
 [1.12.4]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.3...v1.12.4

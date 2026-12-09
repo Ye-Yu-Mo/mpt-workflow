@@ -1,4 +1,5 @@
 program: example-minimal
+schema_version: 1
 repos:
   - id: demo-service
     path: demo-service

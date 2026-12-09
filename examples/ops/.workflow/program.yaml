@@ -1,4 +1,5 @@
 program: example-ops
+schema_version: 1
 repos:
   - id: ops
     path: ops
