@@ -470,6 +470,16 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           const a = wf.approve(String(body.id));
           return json(res, a);
         }
+        if (req.method === 'POST' && p === '/api/approvals/cleanup') {
+          const results = wf.cleanupStaleApprovals('user');
+          logEvent(wf.root, {
+            role: 'user',
+            tool: 'approval_cleanup',
+            ok: true,
+            detail: { count: results.length, ids: results.map((r) => r.id) },
+          });
+          return json(res, { results });
+        }
         if (req.method === 'GET' && p === '/api/doctor') {
           return json(res, wf.doctor());
         }
