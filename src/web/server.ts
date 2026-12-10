@@ -328,6 +328,8 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
               incidents: safe(() => dashboardIncidents(wf), null),
               agents: safe(() => wf.orcaAgents.list(), []),
               lanes: safe(() => wf.lanes.open(), []),
+              // TDD is a 1.14 preview; only show it when explicitly enabled.
+              tdd: wf.cfg.orca?.tdd === true,
               version: VERSION,
             };
           });
