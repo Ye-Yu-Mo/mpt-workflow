@@ -17,6 +17,22 @@ import { isWorkflowManaged, Workflow } from './workflow.js';
 
 export { type RoleLease, readRoleLease, setRoleLease } from './session.js';
 
+/** CLI subcommands only the user may run (agents are refused in Bash). */
+const USER_ONLY_CLI = new Set([
+  'approve',
+  'commit',
+  'init',
+  'migrate',
+  'ops-approve',
+  'ops-run',
+  'ops-cancel',
+  'markdown-approve',
+  'markdown-cancel',
+  'incident-open',
+  'incident-close',
+  'incident-abort',
+]);
+
 export interface HookInput {
   session_id?: string;
   cwd?: string;
@@ -435,13 +451,23 @@ function guardBash(
     const mainNormalPush = mutation === 'push' && lease.role === 'main' && !forcePush(cmd);
     if (opsMut && !mainNormalPush) return `${opsMutationMessage(opsMut.reason)}\n`;
   }
-  const cliOp =
-    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|init|migrate|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel|incident-open|incident-close|incident-abort)\b/.test(
-      cmd,
-    ) ||
-    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\s+(?:approve|commit|init|migrate|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel|incident-open|incident-close|incident-abort)\b/.test(
-      cmd,
-    );
+  // Scan every token after the binary, not just the token next to it: global
+  // flags (`--root DIR migrate`) must not smuggle a user-only command past the
+  // guard.
+  let cliOp = false;
+  for (const re of [
+    /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\b([^;&|\n]*)/g,
+    /(?:^|[\s;&|])(?:[^\s;&|]*\/)?cli\.(?:js|ts)\b([^;&|\n]*)/g,
+  ]) {
+    for (const m of cmd.matchAll(re)) {
+      const tokens = (m[1] || '').match(/(?:[^\s"'`]+|"[^"]*"|'[^']*')/g) ?? [];
+      if (tokens.some((t) => USER_ONLY_CLI.has(t.replace(/^['"]|['"]$/g, '')))) {
+        cliOp = true;
+        break;
+      }
+    }
+    if (cliOp) break;
+  }
   if (lease.role !== 'user' && cliOp) {
     return '[workflow] approve/commit/init/migrate/ops-* 是用户操作；agent 不能自己批准、提交、初始化或迁移工作区。\n';
   }

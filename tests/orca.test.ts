@@ -86,6 +86,7 @@ if (args[0] === 'orchestration' && args[1] === 'worker-start') {
 if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
 if (args[0] === 'orchestration' && args[1] === 'worker-show') out({ ok: true, result: { worker: { state: process.env.FAKE_WORKER_STATE || 'stopped' } } });
 if (args[0] === 'terminal' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
+if (args[0] === 'chat' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
 if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
 if (args[0] === 'worktree' && args[1] === 'create') {
   out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
@@ -1401,4 +1402,60 @@ test('session titles are stable per actor', async () => {
     sessionTitle({ role: 'todo', repo: 'repo-a', lane: 'M3' }, 'M3 实现中'),
     'repo-a · todo · M3 实现中',
   );
+});
+
+test('nameSession renames a chat session when there is no terminal', () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-chat-'));
+  const bin = fakeOrca(dir);
+  const log = path.join(dir, 'calls.jsonl');
+  const out = withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: bin,
+      ORCA_TERMINAL_HANDLE: undefined,
+      ORCA_AGENT_PANE: undefined,
+      ORCA_WORKSPACE_ID: undefined,
+      ORCA_PANE_KEY: 'pane-chat',
+      FAKE_PANE: 'pane-chat',
+      FAKE_ORCA_LOG: log,
+    },
+    () => wf.nameSession({ role: 'plan', repo: 'repo-a' }),
+  );
+  assert.equal(out, true);
+  const calls = fs
+    .readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { args: string[] });
+  const rename = calls.find((c) => c.args[0] === 'chat' && c.args[1] === 'rename');
+  assert.ok(rename, 'chat rename was invoked');
+  assert.equal(rename?.args[rename.args.indexOf('--session') + 1], 'sess-1');
+  assert.equal(rename?.args[rename.args.indexOf('--name') + 1], 'repo-a · plan · M1 待实现');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('orca.session_names=false disables session renaming', () => {
+  const { root } = repoFixture();
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error('missing config');
+  cfg.orca = { ...(cfg.orca || {}), enabled: true, session_names: false };
+  saveConfig(root, cfg);
+  const wf = new Workflow(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-noname-'));
+  const bin = fakeOrca(dir);
+  const log = path.join(dir, 'calls.jsonl');
+  const out = withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: bin,
+      ORCA_TERMINAL_HANDLE: 'term_noname',
+      FAKE_ORCA_LOG: log,
+    },
+    () => wf.nameSession({ role: 'plan', repo: 'repo-a' }, 'term_noname'),
+  );
+  assert.equal(out, false);
+  assert.ok(!fs.existsSync(log));
+  fs.rmSync(dir, { recursive: true, force: true });
 });

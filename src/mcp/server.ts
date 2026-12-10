@@ -301,7 +301,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         ctx.declared = true;
         ctx.wf.msgs.ping(me);
         try {
-          ctx.wf.nameSession(me, binding.mailbox);
+          ctx.wf.nameSession(me, binding.mailbox, identity);
         } catch {
           /* naming is cosmetic; never fail bootstrap */
         }

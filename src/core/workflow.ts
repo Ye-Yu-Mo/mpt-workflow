@@ -134,9 +134,11 @@ import {
   detectOrcaIdentity,
   listWorkers,
   OrcaAgentRegistry,
+  type OrcaIdentity,
   orcaEnabled,
   type Reservation,
   removeWorktree,
+  renameChat,
   renameTerminal,
   replyOrcaMail,
   sendOrcaMail,
@@ -561,13 +563,19 @@ export class Workflow {
    * Best-effort Orca terminal tab title for this actor. Called on bootstrap so
    * a session is identifiable without hand-renaming it.
    */
-  nameSession(actor: Actor, mailbox?: string): boolean {
+  nameSession(actor: Actor, mailbox?: string, known?: OrcaIdentity | null): boolean {
     if (!this.orcaIsEnabled() || this.cfg.orca?.session_names === false) return false;
-    const identity = detectOrcaIdentity(this.cfg.orca);
-    const handle = identity?.terminal ?? (mailbox?.startsWith('term_') ? mailbox : undefined);
-    if (!handle) return false;
+    const identity = known !== undefined ? known : detectOrcaIdentity(this.cfg.orca);
     const title = sessionTitle(actor, this.sessionProgress(actor));
-    return renameTerminal(handle, title, this.cfg.orca).ok;
+    const handle = identity?.terminal ?? (mailbox?.startsWith('term_') ? mailbox : undefined);
+    if (handle) return renameTerminal(handle, title, this.cfg.orca).ok;
+    const sessionId =
+      identity?.sessionId ??
+      (mailbox?.startsWith('orca_session_id:')
+        ? mailbox.slice('orca_session_id:'.length)
+        : undefined);
+    if (sessionId) return renameChat(sessionId, title, this.cfg.orca).ok;
+    return false;
   }
 
   /** Register a session as an actor. Enforces one live writer per actor. */
@@ -4588,7 +4596,7 @@ export class Workflow {
         push({
           level: 'WARN',
           code: 'doc-layout',
-          message: `无效的 doc_layout（按 flat 处理）: ${bad.join(', ')}`,
+          message: `无效的 doc_layout（已忽略，按 program/flat 生效）: ${bad.join(', ')}`,
           hint: '只接受 flat 或 docs；docs 布局请用 mpt-workflow migrate --docs',
         });
       }

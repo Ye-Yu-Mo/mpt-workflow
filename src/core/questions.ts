@@ -508,6 +508,16 @@ function flatIndexIsGenerated(repoAbs: string): boolean {
   return exists(file) && isGeneratedQuestionsIndex(readText(file));
 }
 
+function hasPerQuestionFiles(repoAbs: string): boolean {
+  try {
+    return fs
+      .readdirSync(questionDir(repoAbs, 'docs'))
+      .some((n) => /^Q-[A-Za-z0-9_-]+\.md$/.test(n));
+  } catch {
+    return false;
+  }
+}
+
 /** Append one question under the selected layout. Caller holds the questions lock. */
 export function appendRepoQuestion(
   repoAbs: string,
@@ -515,13 +525,14 @@ export function appendRepoQuestion(
   q: NewQuestion & { id: string },
 ): string {
   if (layout !== 'docs') {
-    if (!flatIndexIsGenerated(repoAbs)) {
-      const file = questionsIndexFile(repoAbs, 'flat');
-      appendQuestion(file, q);
-      return file;
+    const board = questionsIndexFile(repoAbs, 'flat');
+    const perQuestionHalfState = !exists(board) && hasPerQuestionFiles(repoAbs);
+    if (!flatIndexIsGenerated(repoAbs) && !perQuestionHalfState) {
+      appendQuestion(board, q);
+      return board;
     }
-    // A generated index in flat mode is a half-migrated repo; keep questions in
-    // per-question files rather than refusing or losing them.
+    // A generated index or existing per-question files in flat mode are a
+    // half-migrated repo; keep questions in per-question files.
     return writePerQuestion(repoAbs, q);
   }
   return writePerQuestion(repoAbs, q);

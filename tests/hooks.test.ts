@@ -734,6 +734,8 @@ test('agent Bash cannot run init or migrate', { skip: !fs.existsSync(CLI) }, () 
   const { abs } = fixture();
   for (const command of [
     'mpt-workflow migrate --docs --apply',
+    'mpt-workflow --root . migrate --docs --apply',
+    'mpt-workflow --root . approve ap-x',
     'mpt-workflow init --root . --install-hooks',
   ]) {
     const r = hookStatus('todo', 'repo-a', abs, 'Bash', { command });
