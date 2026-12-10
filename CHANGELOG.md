@@ -29,6 +29,9 @@ naming. The default layout and all existing workspaces are unchanged.
 - Orca terminal tabs are named `repo · role · progress` on `bootstrap` and
   `agent_spawn` via `orca terminal rename`; `orca.session_names: false`
   disables it.
+- An accepted TODO can be edited again: validation accepts ticked `- [x]`
+  acceptance items and `parseTodo` retains them, so changing its regression
+  command is no longer refused by the hook.
 
 ## [1.14.0] - 2026-12-10
 

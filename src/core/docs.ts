@@ -179,7 +179,9 @@ function collectFilesUnder(body: string, marker: RegExp): string[] {
 function collectCheckboxes(text: string): string[] {
   const out: string[] = [];
   for (const line of text.split('\n')) {
-    const m = /^\s*-\s*\[\s?\]\s*(.+)$/.exec(line);
+    // Accepted TODOs are ticked; keep those items so the contract still parses
+    // and the TODO can be edited (e.g. its regression command) after accept.
+    const m = /^\s*-\s*\[(?: |x|X)\]\s*(.+)$/.exec(line);
     if (m) out.push(m[1].trim());
   }
   return out;
@@ -407,7 +409,7 @@ export function validateTodoText(raw: string, fileAbs: string): string[] {
 
   const acceptanceText = section(body, /验收标准/) || '';
   if (!acceptanceText || !collectCheckboxes(acceptanceText).length) {
-    errors.push('`## 验收标准` 下至少需要一个 `- [ ]` 可执行检查项');
+    errors.push('`## 验收标准` 下至少需要一个 `- [ ]` 或 `- [x]` 检查项');
   }
   return errors;
 }
