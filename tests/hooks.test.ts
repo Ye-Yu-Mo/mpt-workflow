@@ -729,3 +729,15 @@ test('docs layout: hooks validate docs/PLAN.md and docs/TODO-Mn.md', {
   assert.equal(redirect.status, 2);
   assert.match(redirect.stderr, /Write\/Edit/);
 });
+
+test('agent Bash cannot run init or migrate', { skip: !fs.existsSync(CLI) }, () => {
+  const { abs } = fixture();
+  for (const command of [
+    'mpt-workflow migrate --docs --apply',
+    'mpt-workflow init --root . --install-hooks',
+  ]) {
+    const r = hookStatus('todo', 'repo-a', abs, 'Bash', { command });
+    assert.equal(r.status, 2, command);
+    assert.match(r.stderr, /用户操作/);
+  }
+});

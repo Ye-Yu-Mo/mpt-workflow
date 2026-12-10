@@ -3,7 +3,7 @@ import path from 'node:path';
 import { configPath, loadConfig, runtimeDir } from './config.js';
 import type { DocLayout } from './doc-layout.js';
 import { ensureDir, exists, readText, writeAtomic } from './fsutil.js';
-import { allChangedFiles, gitInfo } from './git.js';
+import { allChangedFiles, git, gitInfo } from './git.js';
 import { LaneStore } from './lanes.js';
 import {
   applyConfigPreviewUnlocked,
@@ -87,11 +87,24 @@ function sameContent(a: string, b: string): boolean {
   return a.replace(/\s*$/, '') === b.replace(/\s*$/, '');
 }
 
+/** Would git ignore this destination? Migrating into it would lose the file. */
+function gitIgnored(repoAbs: string, rel: string): boolean {
+  if (!gitInfo(repoAbs).available) return false;
+  return git(repoAbs, ['check-ignore', '-q', rel]).ok;
+}
+
 function planMove(plan: Plan, repo: string, repoAbs: string, fromRel: string): void {
   const fromAbs = path.join(repoAbs, ...fromRel.split('/'));
   const toRel = `docs/${path.posix.basename(fromRel)}`;
   const toAbs = path.join(repoAbs, ...toRel.split('/'));
   if (!exists(fromAbs)) return;
+  if (gitIgnored(repoAbs, toRel)) {
+    plan.conflicts.push(
+      `${repo}: ${toRel} 被 .gitignore 忽略；迁移会丢失 ${fromRel}，先调整 .gitignore`,
+    );
+    plan.actions.push({ repo, kind: 'conflict', from: fromRel, to: toRel });
+    return;
+  }
   if (exists(toAbs)) {
     if (sameContent(readText(fromAbs), readText(toAbs))) {
       plan.moves.push({ repo, repoAbs, fromRel, toRel, dedupe: true });
@@ -117,11 +130,23 @@ function planQuestions(plan: Plan, repo: string, repoAbs: string, repoLabel?: st
   const indexRel = posix(path.relative(repoAbs, indexAbs));
   const text = exists(indexAbs) ? readText(indexAbs) : '';
   let needsIndex = false;
+  const seen = new Set<string>();
 
   if (text && !isGeneratedQuestionsIndex(text)) {
     for (const { id, block } of splitLegacyQuestionBlocks(text)) {
+      if (seen.has(id)) {
+        plan.conflicts.push(`${repo}: 索引里问题 id ${id} 重复；先手工合并再迁移`);
+        plan.actions.push({ repo, kind: 'conflict', detail: id });
+        continue;
+      }
+      seen.add(id);
       const toRel = `docs/questions/${id}.md`;
       const toAbs = path.join(repoAbs, ...toRel.split('/'));
+      if (gitIgnored(repoAbs, toRel)) {
+        plan.conflicts.push(`${repo}: ${toRel} 被 .gitignore 忽略，无法保存问题 ${id}`);
+        plan.actions.push({ repo, kind: 'conflict', to: toRel, detail: id });
+        continue;
+      }
       if (exists(toAbs)) {
         if (!sameContent(readText(toAbs), block)) {
           plan.conflicts.push(`${repo}: 问题 ${id} 在索引与 ${toRel} 中内容不同；先手工合并`);
@@ -146,6 +171,13 @@ function planQuestions(plan: Plan, repo: string, repoAbs: string, repoLabel?: st
     const expected = renderQuestionsIndex(parseRepoQuestions(repoAbs, 'docs', repoLabel));
     needsIndex = true;
     if (exists(indexAbs) && sameContent(expected, readText(indexAbs))) needsIndex = false;
+  }
+  // A repo without any board still gets the generated index that `init` would
+  // create, so a later doctor run does not warn about a missing board.
+  if (!needsIndex && !text && repoLabel) needsIndex = true;
+  if (needsIndex && gitIgnored(repoAbs, indexRel)) {
+    plan.conflicts.push(`${repo}: ${indexRel} 被 .gitignore 忽略，无法生成索引`);
+    needsIndex = false;
   }
 
   if (needsIndex) {

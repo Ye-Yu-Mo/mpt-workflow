@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import YAML from 'yaml';
 import { checkAcl } from './acl.js';
 import { type Actor, actorKey } from './actors.js';
 import { gitMutationReason, opsMutationMessage, opsMutationReason } from './command-guard.js';
@@ -25,6 +26,7 @@ import {
 import {
   appendEvidenceFile,
   listTodoFiles,
+  listTodoFilesDetailed,
   markAcceptanceDone,
   parseEvidence,
   parseEvidenceFile,
@@ -4520,6 +4522,33 @@ export class Workflow {
         hint: `把该仓库改名为其他 id；'${ROOT_REPO_ID}' 专指伞仓文档`,
       });
     }
+    // `normalizeConfig` drops invalid layouts (falling back to flat); report the
+    // raw typo instead of silently behaving as flat.
+    try {
+      const raw = YAML.parseDocument(readText(configPath(this.root))).toJS() as {
+        doc_layout?: unknown;
+        repos?: { id?: unknown; doc_layout?: unknown }[];
+      } | null;
+      const bad: string[] = [];
+      if (raw?.doc_layout !== undefined && raw.doc_layout !== 'flat' && raw.doc_layout !== 'docs') {
+        bad.push(`program doc_layout=${String(raw.doc_layout)}`);
+      }
+      for (const r of raw?.repos || []) {
+        if (r?.doc_layout !== undefined && r.doc_layout !== 'flat' && r.doc_layout !== 'docs') {
+          bad.push(`${String(r.id ?? '?')} doc_layout=${String(r.doc_layout)}`);
+        }
+      }
+      if (bad.length) {
+        push({
+          level: 'WARN',
+          code: 'doc-layout',
+          message: `无效的 doc_layout（按 flat 处理）: ${bad.join(', ')}`,
+          hint: '只接受 flat 或 docs；docs 布局请用 mpt-workflow migrate --docs',
+        });
+      }
+    } catch {
+      /* YAML errors are reported elsewhere */
+    }
     const legacyLease = path.join(runtimeDir(this.root), 'role.json');
     if (exists(legacyLease)) {
       push({
@@ -4582,6 +4611,7 @@ export class Workflow {
 
       const paths = this.docPaths(ref.id);
       const planDoc = parsePlan(ref.abs, paths.layout);
+      const todoInfo = listTodoFilesDetailed(ref.abs, paths.layout);
       if (!planDoc) {
         push({
           level: 'WARN',
@@ -4589,12 +4619,13 @@ export class Workflow {
           repo: ref.id,
           message: `缺少 ${paths.planRel}`,
         });
-      } else if (planDoc.fallback) {
+      }
+      if (planDoc?.fallback || todoInfo.fallback) {
         push({
           level: 'WARN',
           code: 'doc-layout-mixed',
           repo: ref.id,
-          message: `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN；可能是迁移未完成`,
+          message: `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN/TODO；可能是迁移未完成`,
           hint: '运行 mpt-workflow migrate --docs 预览，或修正 doc_layout',
         });
       }
@@ -4853,7 +4884,7 @@ export function isMachineManagedFile(file: string, layout: DocLayout = 'flat'): 
   return (
     todo ||
     p === 'docs/agent-questions.md' ||
-    /^docs\/questions\/[^/]+\.md$/.test(p) ||
+    (layout === 'docs' && /^docs\/questions\/[^/]+\.md$/.test(p)) ||
     /^docs\/evidence\/(?:M\d+|OPS)\.jsonl$/.test(p) ||
     /^docs\/milestones\/M\d+\/handoff\.md$/.test(p)
   );

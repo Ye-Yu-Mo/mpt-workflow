@@ -330,16 +330,9 @@ function questionDir(repoAbs: string, layout: DocLayout): string {
   return path.join(repoAbs, ...docPaths(layout).questionsDirRel.split('/'));
 }
 
-/** Read the questions for one repo under the selected layout. */
-export function parseRepoQuestions(
-  repoAbs: string,
-  layout: DocLayout = 'flat',
-  repo?: string,
-): Question[] {
-  if (layout !== 'docs') {
-    return parseQuestionsFile(questionsIndexFile(repoAbs, 'flat'), repo);
-  }
-  const dir = questionDir(repoAbs, layout);
+/** Parse `docs/questions/Q-*.md` (docs mode), sorted by id. */
+function parsePerQuestionFiles(repoAbs: string, repo?: string): Question[] {
+  const dir = questionDir(repoAbs, 'docs');
   const out: Question[] = [];
   let names: string[] = [];
   try {
@@ -355,12 +348,42 @@ export function parseRepoQuestions(
     const found = parseQuestionsFile(path.join(dir, name), repo).find((q) => q.id === id);
     if (found) out.push(found);
   }
-  // Half-migrated repos may still carry `## Q-` blocks in the index.
-  const seen = new Set(out.map((q) => q.id));
-  for (const q of parseQuestionsFile(questionsIndexFile(repoAbs, 'docs'), repo)) {
-    if (!seen.has(q.id)) out.push(q);
+  return out;
+}
+
+/** Per-question files plus any legacy `## Q-` blocks still in the index. */
+function mergeLegacyBlocks(
+  repoAbs: string,
+  base: Question[],
+  layout: DocLayout,
+  repo?: string,
+): Question[] {
+  const seen = new Set(base.map((q) => q.id));
+  for (const q of parseQuestionsFile(questionsIndexFile(repoAbs, layout), repo)) {
+    if (!seen.has(q.id)) base.push(q);
   }
-  return out.sort((a, b) => compareQuestionIds(a.id, b.id));
+  return base.sort((a, b) => compareQuestionIds(a.id, b.id));
+}
+
+/**
+ * Read the questions for one repo under the selected layout. The flat layout
+ * also reads per-question files when its board is missing or generated — a
+ * crash between migration steps (config is written last) must not hide open
+ * questions or blockers.
+ */
+export function parseRepoQuestions(
+  repoAbs: string,
+  layout: DocLayout = 'flat',
+  repo?: string,
+): Question[] {
+  if (layout === 'docs') {
+    return mergeLegacyBlocks(repoAbs, parsePerQuestionFiles(repoAbs, repo), 'docs', repo);
+  }
+  const direct = parseQuestionsFile(questionsIndexFile(repoAbs, 'flat'), repo);
+  if (direct.length) return direct;
+  const perFile = parsePerQuestionFiles(repoAbs, repo);
+  if (!perFile.length) return direct;
+  return mergeLegacyBlocks(repoAbs, perFile, 'flat', repo);
 }
 
 /** Allocate an id free both as an id and as a per-question filename. */
@@ -457,6 +480,34 @@ export function regenerateQuestionsIndex(repoAbs: string, layout: DocLayout, rep
   writeAtomic(questionsIndexFile(repoAbs, layout), renderQuestionsIndex(questions));
 }
 
+function writePerQuestion(repoAbs: string, q: NewQuestion & { id: string }): string {
+  importLegacyQuestions(repoAbs, 'docs');
+  const file = questionFilePath(repoAbs, 'docs', q.id);
+  if (exists(file)) throw new Error(`问题文件已存在: ${path.basename(file)}`);
+  ensureDir(path.dirname(file));
+  writeAtomic(file, renderQuestion(q));
+  regenerateQuestionsIndex(repoAbs, 'docs');
+  return file;
+}
+
+function updatePerQuestion(
+  repoAbs: string,
+  id: string,
+  patch: { status?: QuestionStatus; answer?: string; resolution?: string },
+): boolean {
+  importLegacyQuestions(repoAbs, 'docs');
+  const file = questionFilePath(repoAbs, 'docs', id);
+  if (!exists(file)) return false;
+  const ok = updateQuestion(file, id, patch);
+  if (ok) regenerateQuestionsIndex(repoAbs, 'docs');
+  return ok;
+}
+
+function flatIndexIsGenerated(repoAbs: string): boolean {
+  const file = questionsIndexFile(repoAbs, 'flat');
+  return exists(file) && isGeneratedQuestionsIndex(readText(file));
+}
+
 /** Append one question under the selected layout. Caller holds the questions lock. */
 export function appendRepoQuestion(
   repoAbs: string,
@@ -464,17 +515,16 @@ export function appendRepoQuestion(
   q: NewQuestion & { id: string },
 ): string {
   if (layout !== 'docs') {
-    const file = questionsIndexFile(repoAbs, 'flat');
-    appendQuestion(file, q);
-    return file;
+    if (!flatIndexIsGenerated(repoAbs)) {
+      const file = questionsIndexFile(repoAbs, 'flat');
+      appendQuestion(file, q);
+      return file;
+    }
+    // A generated index in flat mode is a half-migrated repo; keep questions in
+    // per-question files rather than refusing or losing them.
+    return writePerQuestion(repoAbs, q);
   }
-  importLegacyQuestions(repoAbs, layout);
-  const file = questionFilePath(repoAbs, layout, q.id);
-  if (exists(file)) throw new Error(`问题文件已存在: ${path.basename(file)}`);
-  ensureDir(path.dirname(file));
-  writeAtomic(file, renderQuestion(q));
-  regenerateQuestionsIndex(repoAbs, layout);
-  return file;
+  return writePerQuestion(repoAbs, q);
 }
 
 /** Patch status/answer/resolution and keep the generated index in sync. */
@@ -485,12 +535,12 @@ export function updateRepoQuestion(
   patch: { status?: QuestionStatus; answer?: string; resolution?: string },
 ): boolean {
   if (layout !== 'docs') {
-    return updateQuestion(questionsIndexFile(repoAbs, 'flat'), id, patch);
+    if (!flatIndexIsGenerated(repoAbs)) {
+      const index = questionsIndexFile(repoAbs, 'flat');
+      if (updateQuestion(index, id, patch)) return true;
+      if (!exists(questionFilePath(repoAbs, 'docs', id))) return false;
+    }
+    return updatePerQuestion(repoAbs, id, patch);
   }
-  importLegacyQuestions(repoAbs, layout);
-  const file = questionFilePath(repoAbs, layout, id);
-  if (!exists(file)) return false;
-  const ok = updateQuestion(file, id, patch);
-  if (ok) regenerateQuestionsIndex(repoAbs, layout);
-  return ok;
+  return updatePerQuestion(repoAbs, id, patch);
 }

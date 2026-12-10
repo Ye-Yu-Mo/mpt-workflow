@@ -67,9 +67,9 @@ export interface DocPaths {
   canonicalRel(rel: string): string;
 }
 
-const PLAN_RE = /^PLAN\.md$/;
-const TODO_RE = /^TODO-(M\d+)\.md$/;
-const DOCS_TODO_RE = /^docs\/TODO-(M\d+)\.md$/;
+const PLAN_RE = /^PLAN\.md$/i;
+const TODO_RE = /^TODO-(M\d+)\.md$/i;
+const DOCS_TODO_RE = /^docs\/todo-(m\d+)\.md$/;
 const QUESTIONS_INDEX_REL = 'docs/agent-questions.md';
 
 function flatPaths(): DocPaths {
@@ -87,22 +87,35 @@ function flatPaths(): DocPaths {
       return QUESTIONS_INDEX_REL;
     },
     classify(rel) {
-      const p = toPosixRel(rel);
-      if (PLAN_RE.test(p)) return 'plan';
-      if (TODO_RE.test(p)) return 'todo';
+      const p = toPosixRel(rel).toLowerCase();
+      if (PLAN_RE.test(p) || p === 'docs/plan.md') return 'plan';
+      if (TODO_RE.test(p) || /^docs\/todo-m\d+\.md$/.test(p)) return 'todo';
       return null;
     },
     isPlanRel(rel) {
-      return PLAN_RE.test(toPosixRel(rel));
+      const p = toPosixRel(rel).toLowerCase();
+      return PLAN_RE.test(p) || p === 'docs/plan.md';
     },
     isTodoRel(rel) {
-      return TODO_RE.test(toPosixRel(rel));
+      const p = toPosixRel(rel).toLowerCase();
+      return TODO_RE.test(p) || /^docs\/todo-m\d+\.md$/.test(p);
     },
     isQuestionsManagedRel(rel) {
-      return toPosixRel(rel) === QUESTIONS_INDEX_REL;
+      const p = toPosixRel(rel).toLowerCase();
+      return p === QUESTIONS_INDEX_REL || p.startsWith('docs/questions/');
     },
     canonicalRel(rel) {
-      return toPosixRel(rel);
+      // Case-folded so a case-insensitive filesystem cannot spell around the
+      // ACL rules. In flat mode `docs/PLAN.md` and `docs/TODO-Mn.md` are
+      // discovery fallbacks, so they map onto the root state names too.
+      const p = toPosixRel(rel).toLowerCase();
+      if (p === 'docs/plan.md') return 'plan.md';
+      const todo = /^docs\/todo-(m\d+)\.md$/.exec(p);
+      if (todo) return `todo-${todo[1]}.md`;
+      if (p === 'docs/agent-questions.md' || p.startsWith('docs/questions/')) {
+        return 'docs/agent-questions.md';
+      }
+      return p;
     },
   };
 }
@@ -123,26 +136,28 @@ function docsPaths(): DocPaths {
       return `docs/questions/${id}.md`;
     },
     classify(rel) {
-      const p = toPosixRel(rel);
-      if (p === 'docs/PLAN.md') return 'plan';
+      const p = toPosixRel(rel).toLowerCase();
+      if (p === 'docs/plan.md') return 'plan';
       if (DOCS_TODO_RE.test(p)) return 'todo';
       return null;
     },
     isPlanRel(rel) {
-      return toPosixRel(rel) === 'docs/PLAN.md';
+      return toPosixRel(rel).toLowerCase() === 'docs/plan.md';
     },
     isTodoRel(rel) {
-      return DOCS_TODO_RE.test(toPosixRel(rel));
+      return DOCS_TODO_RE.test(toPosixRel(rel).toLowerCase());
     },
     isQuestionsManagedRel(rel) {
-      const p = toPosixRel(rel);
+      const p = toPosixRel(rel).toLowerCase();
       return p === QUESTIONS_INDEX_REL || /^docs\/questions\/[^/]+$/.test(p);
     },
     canonicalRel(rel) {
-      const p = toPosixRel(rel);
-      if (p === 'docs/PLAN.md') return 'PLAN.md';
+      // Case-folded before matching; the returned names are the frozen ACL
+      // spellings (ACL lowercases them again).
+      const p = toPosixRel(rel).toLowerCase();
+      if (p === 'docs/plan.md') return 'PLAN.md';
       const todo = DOCS_TODO_RE.exec(p);
-      if (todo) return `TODO-${todo[1]}.md`;
+      if (todo) return `TODO-${todo[1].toUpperCase()}.md`;
       if (p === QUESTIONS_INDEX_REL || p.startsWith('docs/questions/')) {
         return QUESTIONS_INDEX_REL;
       }

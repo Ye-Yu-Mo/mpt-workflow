@@ -48,7 +48,11 @@ test('doc layout paths are exact and safe', () => {
   assert.equal(flat.questionRel('Q-repo-a-001'), 'docs/agent-questions.md');
   assert.equal(flat.classify('PLAN.md'), 'plan');
   assert.equal(flat.classify('TODO-M2.md'), 'todo');
-  assert.equal(flat.classify('docs/TODO-M1.md'), null);
+  // docs/PLAN.md and docs/TODO-Mn.md are discovery fallbacks in flat mode.
+  assert.equal(flat.classify('docs/TODO-M1.md'), 'todo');
+  assert.equal(flat.classify('DOCS/TODO-M1.MD'), 'todo');
+  assert.equal(flat.canonicalRel('docs/PLAN.md'), 'plan.md');
+  assert.equal(flat.canonicalRel('Docs/Questions/Q-x.md'), 'docs/agent-questions.md');
   assert.equal(flat.isQuestionsManagedRel('docs/agent-questions.md'), true);
 
   const docs = docPaths('docs');
@@ -58,6 +62,11 @@ test('doc layout paths are exact and safe', () => {
   assert.equal(docs.classify('docs/PLAN.md'), 'plan');
   assert.equal(docs.classify('docs/TODO-M2.md'), 'todo');
   assert.equal(docs.classify('PLAN.md'), null);
+  // Case-insensitive filesystems must not spell around the layout rules.
+  assert.equal(docs.classify('Docs/PLAN.md'), 'plan');
+  assert.equal(docs.classify('docs/plan.md'), 'plan');
+  assert.equal(docs.canonicalRel('Docs/PLAN.md'), 'PLAN.md');
+  assert.equal(docs.canonicalRel('Docs/questions/Q-x.md'), 'docs/agent-questions.md');
   assert.equal(docs.isQuestionsManagedRel('docs/questions/Q-root-1.md'), true);
   assert.equal(docs.canonicalRel('docs/PLAN.md'), 'PLAN.md');
   assert.equal(docs.canonicalRel('docs/TODO-M3.md'), 'TODO-M3.md');
@@ -82,6 +91,7 @@ test('machine-managed files follow the layout', () => {
   assert.equal(isMachineManagedFile('docs/TODO-M1.md', 'docs'), true);
   assert.equal(isMachineManagedFile('TODO-M1.md', 'docs'), false);
   assert.equal(isMachineManagedFile('docs/questions/Q-a-1.md', 'docs'), true);
+  assert.equal(isMachineManagedFile('docs/questions/Q-a-1.md', 'flat'), false);
   assert.equal(isMachineManagedFile('docs/agent-questions.md', 'docs'), true);
   assert.equal(isWorkflowManaged('docs/PLAN.md', 'docs'), true);
   assert.equal(isWorkflowManaged('PLAN.md', 'docs'), false);
@@ -103,6 +113,18 @@ test('docs-layout ACL maps documents onto the frozen rules', () => {
   assert.equal(acl('main', 'docs/questions/Q-repo-a-1.md'), false);
   assert.equal(acl('todo', 'docs/PLAN.md'), false);
   assert.equal(acl('todo', 'docs/questions/Q-repo-a-1.md'), false);
-  // Flat rules still behave when no layout option is passed.
+  // Case variants must not bypass the docs-layout protections.
+  assert.equal(acl('todo', 'Docs/PLAN.md'), false);
+  assert.equal(acl('main', 'Docs/Questions/Q-x.md'), false);
+  // Flat rules still behave when no layout option is passed, and a flat repo
+  // cannot use docs/PLAN.md as unprotected state.
   assert.equal(checkAcl('todo', `${repo}/PLAN.md`, root, 'repo-a', repo, repos).allowed, false);
+  assert.equal(
+    checkAcl('todo', `${repo}/docs/PLAN.md`, root, 'repo-a', repo, repos).allowed,
+    false,
+  );
+  assert.equal(
+    checkAcl('main', `${repo}/Docs/Questions/Q-x.md`, root, 'repo-a', repo, repos).allowed,
+    false,
+  );
 });

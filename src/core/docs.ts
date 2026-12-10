@@ -113,16 +113,24 @@ function todoRelsIn(dir: string, prefix: string): string[] | null {
  * to the other layout so a half-finished migration stays visible; writes never
  * use the fallback.
  */
-export function listTodoFiles(repoAbs: string, layout: DocLayout = 'flat'): string[] {
+export function listTodoFilesDetailed(
+  repoAbs: string,
+  layout: DocLayout = 'flat',
+): { files: string[]; fallback: boolean } {
   const primary = docPaths(layout);
   const primaryDir = primary.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
   const primaryPrefix = primary.layout === 'docs' ? 'docs/' : '';
   const found = todoRelsIn(primaryDir, primaryPrefix);
-  if (found?.length) return found;
+  if (found?.length) return { files: found, fallback: false };
   const alt = alternateDocPaths(layout);
   const altDir = alt.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
   const altPrefix = alt.layout === 'docs' ? 'docs/' : '';
-  return todoRelsIn(altDir, altPrefix) ?? found ?? [];
+  const altFiles = todoRelsIn(altDir, altPrefix) ?? found ?? [];
+  return { files: altFiles, fallback: altFiles.length > 0 };
+}
+
+export function listTodoFiles(repoAbs: string, layout: DocLayout = 'flat'): string[] {
+  return listTodoFilesDetailed(repoAbs, layout).files;
 }
 
 function parseFileList(raw: string): string[] {

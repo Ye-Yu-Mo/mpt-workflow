@@ -396,24 +396,48 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const apply = boolFlag(flags, 'apply');
         const docs = boolFlag(flags, 'docs');
-        const r = migrateConfig(wf.root, apply);
-        if (r.changes.length === 0) {
-          console.log(`配置已是最新（schema_version=${SCHEMA_VERSION}）。`);
-        } else {
-          console.log(`${apply ? '已迁移' : '迁移预览'} .workflow/program.yaml：`);
-          for (const c of r.changes) console.log(`  - ${c}`);
-          if (!apply) {
-            console.log('');
-            console.log(r.after.trimEnd());
+        const printConfig = (r: ReturnType<typeof migrateConfig>) => {
+          if (r.changes.length === 0) {
+            console.log(`配置已是最新（schema_version=${SCHEMA_VERSION}）。`);
+          } else {
+            console.log(`${apply ? '已迁移' : '迁移预览'} .workflow/program.yaml：`);
+            for (const c of r.changes) console.log(`  - ${c}`);
+            if (!apply) {
+              console.log('');
+              console.log(r.after.trimEnd());
+            }
           }
-        }
+        };
+        const printDocs = (d: ReturnType<typeof migrateDocs>) => {
+          if (!d.actions.length && !d.conflicts.length && !d.warnings.length) {
+            console.log('docs 布局已是最新。');
+            return;
+          }
+          console.log('');
+          console.log(`${apply ? '已迁移' : 'docs 布局迁移预览'}：`);
+          for (const a of d.actions) {
+            const from = a.from ? `${a.from} → ` : '';
+            const to = a.to ?? '';
+            const detail = a.detail ? `（${a.detail}）` : '';
+            console.log(`  [${a.repo}] ${a.kind}: ${from}${to}${detail}`);
+          }
+          for (const w of d.warnings) console.log(`  WARN: ${w}`);
+          for (const c of d.conflicts) console.log(`  冲突: ${c}`);
+        };
+
         if (!docs) {
+          const r = migrateConfig(wf.root, apply);
+          printConfig(r);
           if (!apply && r.changes.length) {
             console.log('');
             console.log('预览模式；加 --apply 写入。');
           }
           return;
         }
+
+        // Docs migration first: its preview must surface conflicts before the
+        // config phase writes anything. On apply, migrateDocs owns the config
+        // write (schema + doc_layout) so a conflict leaves the config untouched.
         let d: ReturnType<typeof migrateDocs>;
         try {
           d = migrateDocs(wf.root, apply);
@@ -422,24 +446,14 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        if (!d.actions.length && !d.conflicts.length && !d.warnings.length) {
-          console.log('docs 布局已是最新。');
-          return;
-        }
-        console.log('');
-        console.log(`${apply ? '已迁移' : 'docs 布局迁移预览'}：`);
-        for (const a of d.actions) {
-          const from = a.from ? `${a.from} → ` : '';
-          const to = a.to ?? '';
-          const detail = a.detail ? `（${a.detail}）` : '';
-          console.log(`  [${a.repo}] ${a.kind}: ${from}${to}${detail}`);
-        }
-        for (const w of d.warnings) console.log(`  WARN: ${w}`);
-        for (const c of d.conflicts) console.log(`  冲突: ${c}`);
         if (d.conflicts.length) {
+          printDocs(d);
           process.exitCode = 1;
           return;
         }
+        if (!apply) printConfig(migrateConfig(wf.root, false));
+        else printConfig(migrateConfig(wf.root, true));
+        printDocs(d);
         if (!apply) {
           console.log('');
           console.log('预览模式；加 --apply 执行。');

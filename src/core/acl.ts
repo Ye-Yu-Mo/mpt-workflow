@@ -258,10 +258,12 @@ export function checkAcl(
   // `.Claude/settings.json` cannot slip past the `.claude/**` deny rule.
   // In the docs layout, PLAN/TODO/questions map onto their frozen flat names
   // so the rule table does not need a second copy.
-  const canonical = opts.docLayout ? docPaths(opts.docLayout).canonicalRel(normalized) : normalized;
+  const canonical = docPaths(opts.docLayout ?? 'flat').canonicalRel(normalized);
   // `docs/questions/**` is mpt-reserved in every layout; a half-migrated repo
   // must not let an agent hand-edit the per-question files.
-  const guarded = canonical.startsWith('docs/questions/') ? 'docs/agent-questions.md' : canonical;
+  const guarded = canonical.toLowerCase().startsWith('docs/questions/')
+    ? 'docs/agent-questions.md'
+    : canonical;
   const matchPath = guarded.toLowerCase();
   const matches = (r: AclRule) => r.base === scope && matchGlob(matchPath, r.glob.toLowerCase());
 

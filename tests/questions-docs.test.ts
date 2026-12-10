@@ -151,3 +151,33 @@ test('index rendering escapes table cells and sorts by id', () => {
   assert.ok(text.indexOf('Q-b-1') < text.indexOf('Q-b-2'));
   assert.match(text, /first line \\\| pipe/);
 });
+
+test('flat mode reads and updates per-question files from a generated index', () => {
+  const abs = repo();
+  appendRepoQuestion(abs, 'docs', {
+    id: 'Q-repo-a-001',
+    to: 'PLAN',
+    from: 'todo',
+    blocking: true,
+    context: 'half-migrated',
+  });
+  // Config still says flat, but the board is a generated index.
+  const seen = parseRepoQuestions(abs, 'flat', 'repo-a');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].blocking, true);
+  assert.equal(updateRepoQuestion(abs, 'flat', seen[0].id, { status: 'closed' }), true);
+  assert.equal(parseRepoQuestions(abs, 'flat')[0].status, 'closed');
+
+  appendRepoQuestion(abs, 'flat', {
+    id: 'Q-repo-a-002',
+    to: 'PLAN',
+    from: 'todo',
+    blocking: false,
+    context: 'second',
+  });
+  const all = parseRepoQuestions(abs, 'flat', 'repo-a');
+  assert.deepEqual(
+    all.map((q) => q.id),
+    ['Q-repo-a-001', 'Q-repo-a-002'],
+  );
+});
