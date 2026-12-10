@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing relay format, and `ack_message` replies.
 - New MCP tools: `agent_spawn`, `agent_stop`, `agent_status`, `lane_merge`,
   `lane_release`.
-- `test` role for TDD: plan spawns `test` (red) → `todo` (green) → `test`
-  (verify), then accepts. `test` writes tests only.
+- **1.14 preview:** a `test` role and TDD flow (red → green → verify → commit)
+  behind `orca.tdd: true` (default **false** in 1.13). The role, tools and
+  evidence gates are present; the default path remains plan → todo → accept.
 - Per-milestone worktree lanes: one lane per `(repo, milestone)`, `.mpt-root` /
   `.mpt-lane.json` discovery, lane-aware ACL/hooks/evidence/approvals, state
   overlay, and `Mpt-Lane` commit trailers.

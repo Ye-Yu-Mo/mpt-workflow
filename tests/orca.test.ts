@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { checkAcl } from '../src/core/acl.js';
 import { actorKey, actorMatches, parseActor } from '../src/core/actors.js';
-import { findRootDetailed, writeRootPointer } from '../src/core/config.js';
+import { findRootDetailed, loadConfig, saveConfig, writeRootPointer } from '../src/core/config.js';
 import { excludeFromGit, init } from '../src/core/init.js';
 import { Workflow } from '../src/core/workflow.js';
 
@@ -121,6 +121,11 @@ function repoFixture() {
   git(repoAbs, ['add', '-A']);
   git(repoAbs, ['commit', '-qm', 'init']);
   init({ root, program: 'orca-test', repos: ['repo-a'], adopt: true });
+  const cfg = loadConfig(root);
+  if (cfg) {
+    cfg.orca = { enabled: true, tdd: true };
+    saveConfig(root, cfg);
+  }
   git(repoAbs, ['add', '-A']);
   git(repoAbs, ['commit', '-qm', 'scaffold']);
   return { root, repoAbs };
@@ -494,6 +499,7 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
     },
     () => {
       const wf = new Workflow(root);
+      if (wf.cfg.orca) wf.cfg.orca.tdd = false;
       const res = wf.spawnAgent({
         caller: { role: 'plan', repo: 'repo-a' },
         role: 'todo',

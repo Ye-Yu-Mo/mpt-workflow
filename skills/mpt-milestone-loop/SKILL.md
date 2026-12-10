@@ -63,9 +63,10 @@ so `scope_check` reports no files and the commit is refused.
 
 ## The loop
 
-### TDD on Orca (default when `orca.tdd: true`)
+### TDD on Orca (1.14 preview, `orca.tdd: true`)
 
-One milestone, one worktree lane, sequential workers:
+TDD is off by default in 1.13. When enabled, one milestone uses one worktree
+lane and sequential workers:
 
 ```text
 plan:  agent_spawn(test, repo, M8, tdd_phase="red", worktree="lane")

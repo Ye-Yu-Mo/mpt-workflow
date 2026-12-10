@@ -221,8 +221,9 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 - `agent_spawn(role="todo"|"test", repo, milestone)` creates/reuses one git
   worktree lane per milestone. The lane carries its own branch, evidence,
   approval snapshot and commit; `status` overlays lane state on canonical.
-- TDD is the default when `orca.tdd: true`: test red → todo green → test verify
-  → plan accept → user-approved commit → `lane_merge` → `lane_release`.
+- TDD is a **1.14 preview** behind `orca.tdd: true` (default false in 1.13):
+  test red → todo green → test verify → plan accept → user-approved commit →
+  `lane_merge` → `lane_release`. `orca.tdd: false` keeps the plan → todo path.
 - `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
   a cross-Run refusal falls back to asking the parent plan.
 
@@ -233,7 +234,7 @@ orca:
   enabled: auto        # auto | true | false
   hierarchy: strict    # strict | legacy
   lanes: true
-  tdd: true
+  tdd: false           # 1.14 preview; true enables the test role/TDD gates
 ```
 
 Outside Orca, nothing changes: the queue + dashboard relay remain the

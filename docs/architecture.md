@@ -114,9 +114,9 @@ outside Orca the queue + dashboard relay behave exactly as before.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
   falls back to asking the parent. Long-lived plan/ops use `--keep-open`;
   todo/test workers are disposable.
-- **TDD.** When `orca.tdd` is on, plan spawns `test` (red), then `todo` (green),
-  then `test` (verify), then accepts. `test` writes only tests; `plan`/`main`
-  still own `milestone_accept`.
+- **TDD (1.14 preview).** When `orca.tdd` is on (default off in 1.13), plan
+  spawns `test` (red), then `todo` (green), then `test` (verify), then accepts.
+  `test` writes only tests; `plan`/`main` still own `milestone_accept`.
 - **Lanes.** One worktree lane per `(repo, milestone)`. The lane has its own
   branch, TODO/evidence, staged approval snapshot and commit trailer
   (`Mpt-Lane`). `.mpt-root` / `.mpt-lane.json` attach the worktree to the

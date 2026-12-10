@@ -105,6 +105,12 @@ status
 an active worker, uncommitted changes, a pending approval, or an unmerged lane
 (main may force).
 
+## TDD (1.14 preview)
+
+TDD is off by default (`orca.tdd: false` in 1.13). When `orca.tdd: true`, plan
+spawns `test` red → `todo` green → `test` verify → accepts. `test` writes tests
+only; plan/main still own `milestone_accept`.
+
 ## Hard rules
 
 - Never push, force-push, deploy, restart, rollback or edit remote hosts from a

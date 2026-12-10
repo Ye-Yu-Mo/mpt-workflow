@@ -3,15 +3,25 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
-## 1.13 — Orca orchestration, TDD and worktree lanes
+## 1.14 — TDD preview and documentation Phase 2
+
+- [ ] `test` role and TDD red → green → verify → commit flow enabled by
+      `orca.tdd: true` (default off in 1.13).
+- [ ] test-file hash freeze, structured `docs/milestones/Mn/handoff.md`,
+      force+reason audit.
+- [ ] `docs/decisions/` and `docs/proposals/` hierarchy; ACL owner rules.
+- [ ] Phase 2: `doc_layout`, PLAN/TODO migration, per-question files.
+
+## 1.13 — Orca orchestration and worktree lanes
 
 - [ ] Orca identity/mailbox binding, single-writer leases and spawn reservations.
 - [ ] Orca mail delivery with the existing relay format; ack replies.
-- [ ] `test` role and TDD flow (red → green → verify → accept).
 - [ ] Per-milestone worktree lanes, state overlay, lane-aware approvals/hooks.
 - [ ] `agent_spawn` / `agent_stop` / `agent_status` / `lane_merge` /
       `lane_release`.
-- [ ] Dashboard/CLI visibility; docs, skill and contract updates.
+- [ ] Dashboard/CLI visibility; docs and contract updates.
+- [ ] Documentation Phase 1: `docs/decisions/`, `docs/proposals/`,
+      `docs/milestones/` (test/TDD surfaces behind `orca.tdd`, default off).
 
 ## 0.4 — hardening and first release
 

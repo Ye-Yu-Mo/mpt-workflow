@@ -2072,7 +2072,7 @@ export class Workflow {
           });
           continue;
         }
-        const tdd = this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? true);
+        const tdd = this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false);
         if (tdd && lane.tdd_phase === 'red') {
           out.push({
             ...base,
@@ -2222,7 +2222,7 @@ export class Workflow {
           });
           break;
         case 'todo_ready':
-          if (this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? true)) {
+          if (this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false)) {
             out.push({
               ...base,
               actor: planner,
@@ -2247,7 +2247,7 @@ export class Workflow {
           });
           break;
         case 'review':
-          if (this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? true)) {
+          if (this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false)) {
             out.push({
               ...base,
               actor: planner,
@@ -2601,7 +2601,7 @@ export class Workflow {
   }
 
   private tddEnabled(): boolean {
-    return this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? true);
+    return this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false);
   }
 
   /** TDD gate: red (test) → green (todo) → verify (test). */

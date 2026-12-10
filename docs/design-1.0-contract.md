@@ -113,7 +113,7 @@ orca?:                     # optional; Orca control-plane integration
   lanes?: boolean
   lanes_for_ops?: boolean
   auto_add_repos?: boolean
-  tdd?: boolean
+  tdd?: boolean            # 1.14 preview; default false in 1.13
   spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
             todo?: worker|lane; worktree?: current|lane; keep_open?: boolean }
   mail?: { type?: question|handoff|status; priority_blocking?: high|urgent }
