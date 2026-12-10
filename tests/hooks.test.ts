@@ -737,9 +737,15 @@ test('agent Bash cannot run init or migrate', { skip: !fs.existsSync(CLI) }, () 
     'mpt-workflow --root . migrate --docs --apply',
     'mpt-workflow --root . approve ap-x',
     'mpt-workflow init --root . --install-hooks',
+    'mpt-workflow \\\n migrate --docs --apply',
+    'mpt-workflow --root . \\\n migrate --docs --apply',
   ]) {
     const r = hookStatus('todo', 'repo-a', abs, 'Bash', { command });
     assert.equal(r.status, 2, command);
     assert.match(r.stderr, /用户操作/);
   }
+  const gitContinuation = hookStatus('todo', 'repo-a', abs, 'Bash', {
+    command: 'git \\\n commit -m x',
+  });
+  assert.equal(gitContinuation.status, 2);
 });

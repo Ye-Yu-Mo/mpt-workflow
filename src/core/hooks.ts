@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
-import { opsMutationMessage, opsMutationReason } from './command-guard.js';
+import { normalizeGuardText, opsMutationMessage, opsMutationReason } from './command-guard.js';
 import { findRootDetailed, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
 import { exists, realPath, within } from './fsutil.js';
@@ -417,11 +417,14 @@ function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
 
 function guardBash(
   wf: Workflow,
-  cmd: string,
+  rawCmd: string,
   lease: RoleLease,
   cwd: string,
   repos: { id: string; abs: string }[],
 ): string | null {
+  // The shell joins `\` + newline; scan the joined form so both the git and
+  // CLI guards cannot be split across lines.
+  const cmd = normalizeGuardText(rawCmd);
   let mutation = gitMutation(cmd);
   if (!mutation) {
     // `bash -c 'git commit ...'` hides the real command behind a shell wrapper.
