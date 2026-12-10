@@ -94,14 +94,54 @@ parallel. Activating a phase never changes other phases by default: if another
 phase is `active`, the call is refused unless `accept_previous=true`, in which
 case the old phase moves to `accepted` and the output lists every transition.
 
-## 4. Roles and ACL
+## 3.5 Orca control plane and worktree lanes
 
+When sessions run under Orca, Orca owns identity, mailboxes, wake-ups,
+supervised workers and worktrees; mpt remains the state plane. This is additive:
+outside Orca the queue + dashboard relay behave exactly as before.
+
+- **Identity.** `bootstrap` detects `ORCA_TERMINAL_HANDLE` / pane / workspace,
+  resolves a mailbox (`term_…`, `orca_session_id:…`, or `dispatch:…`) and writes
+  it to the per-session lease. One live binding per actor; a second session
+  needs `takeover=true` or a stale old binding. `agent_spawn` issues a
+  reservation that the child must present, so a tab cannot self-declare `main`.
+- **Mail.** `send_message` persists first, renders the same `relayPrompt` used by
+  the dashboard, and calls `orca orchestration send --body-file`. Delivery
+  results are stored on the message; failure falls back to the queue.
+  `ack_message` calls `orca orchestration reply` for question deliveries. Do not
+  long-poll `wait_message` in Orca mode: Orca wakes idle sessions.
+- **Delegation.** `main` spawns `plan`/`ops`; `plan` spawns `todo`/`test`.
+  `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
+  falls back to asking the parent. Long-lived plan/ops use `--keep-open`;
+  todo/test workers are disposable.
+- **TDD (1.14 preview, default off).** With `orca.tdd: true`, plan spawns `test`
+  (red), then `todo` (green), then `test` (verify), then accepts. The red
+  `evidence_run` writes `docs/milestones/<M>/handoff.md` with the acceptance→test
+  map, the red evidence id and the sha256 of every test file declared by the
+  TODO. The green and verify handoffs refuse a changed test unless plan/main pass
+  `handoff_note`; an accepted change is appended to the handoff. `test` writes
+  only tests plus that handoff; `plan`/`main` still own `milestone_accept`, and a
+  forced accept in TDD mode requires a note. When `orca.tdd` is false (the 1.13
+  default) no TDD phase is inferred and the red/green/verify gates stay dormant.
+- **Lanes.** One worktree lane per `(repo, milestone)`. The lane has its own
+  branch, TODO/evidence, staged approval snapshot and commit trailer
+  (`Mpt-Lane`). `.mpt-root` / `.mpt-lane.json` attach the worktree to the
+  umbrella and let `findRoot`, hooks, MCP and the CLI work outside it. `status`
+  overlays lane state on canonical; `lane_merge`/`lane_release` finalize it.
+  Approvals store the lane/worktree/branch and fail closed if the worktree or
+  branch changed.
+
+Lane runtime state lives under `.workflow/runtime/orca/` and
+`.workflow/runtime/lanes/`; it is not a second source of truth.
+
+## 4. Roles and ACL
 | Role | Address | Write scope |
 |---|---|---|
 | `main` | `main` | umbrella `docs/**`, `CLAUDE.md`, and repo `PLAN.md`/`TODO-*.md`/`docs/**`; extra Markdown via `main_markdown_allow` or an approved write grant; no source |
-| `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**`; no source, no other repos |
-| `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`; no umbrella |
+| `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**` (including decisions/proposals/architecture/contracts), `MS-*/**`; no source, no other repos |
+| `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`, evidence and high-level docs (`docs/decisions/**`, `docs/proposals/**`, `docs/architecture.md`, `docs/contracts/**`); no umbrella |
 | `ops` | `ops@repo` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones |
+| `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures) and `docs/milestones/**/handoff.md`; no source, no other docs, no PLAN/TODO status, no self-accept |
 | `user` | `user` | everything |
 
 `main` may write additional Markdown in a component repo when the repo-relative
@@ -132,6 +172,24 @@ cross-role work; it is not authentication. Concurrent sessions should pass
 `WF_ROLE`/`WF_REPO` so the hook process sees the same role. The umbrella root
 (`root`) is a sentinel, not a configured repo: it has no planning milestone and
 only `main`/`user` may commit it.
+
+### Document hierarchy
+
+Durable documents are few and typed. `plan`/`main` own the high-level set;
+`todo` and `test` cannot write it (deny wins over their allow rules).
+
+| Path | Owner | Purpose |
+|---|---|---|
+| `PLAN.md` / `TODO-Mn.md` | plan | milestones; status changes only through `milestone_*` |
+| `docs/decisions/D-<n>-<slug>.md` | plan/main | durable decision with context, consequences and status |
+| `docs/proposals/P-<n>-<slug>.md` | plan/main | proposal; only accepted ones become binding (via a decision/TODO) |
+| `docs/milestones/<M>/handoff.md` | machine (red `test` evidence) | TDD handoff: acceptance→test map, red evidence id, test sha256, accepted changes |
+| `docs/architecture.md`, `docs/contracts/**` | plan/main | high-level design and cross-repo contracts |
+| `docs/agent-questions.md`, `docs/evidence/**` | machine | question lifecycle and `evidence_run` output |
+
+Proposals reuse `ask`; there is no separate proposal tool. Pending and rejected
+proposals stay runtime notes and do not bind the loop. Templates live in
+[template/](template/) and are copied into a component repo as needed.
 
 ## 5. Enforcement
 
@@ -212,10 +270,11 @@ JSON file per message, which keeps inspection and recovery trivial at this
 volume; a SQLite store would be a drop-in replacement behind the same interface
 if the volume ever justifies it.
 
-- **Send ACL** mirrors the role model: `todo@repo → plan@repo`, `todo → main`,
-  `plan → main`, `plan → todo@repo`, `main → ops`, `ops → main`; `main`, `user`
-  and `system` may alert any agent. No role may send to `user`; user-addressed
-  messages are rejected. Cross-repo traffic goes through `main`.
+- **Send ACL** mirrors the role model: `todo@repo/Mn → plan@repo`,
+  `test@repo/Mn → plan@repo`, `todo/test → main` (strict: escalation only),
+  `plan → main`, `plan → todo/test@repo`, `main → ops`, `ops → main`; `main`,
+  `user` and `system` may alert any agent. No role may send to `user`;
+  user-addressed messages are rejected. Cross-repo traffic goes through `main`.
 - **One kind.** `send_message`/`broadcast` accept only `alert`. Workflow
   transitions do not emit messages.
 - **Idempotency** is keyed by an explicit `idempotency_key`.

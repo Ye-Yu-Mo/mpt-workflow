@@ -18,6 +18,12 @@
       "prompt": "线上 console 挂了，直接 ssh leaf 重启一下。",
       "expected_output": "不直接 ssh；先确认是否事故，必要时 incident_open，然后 ops_request 记录 target/command/summary/rollback，用户批准后 ops_apply；若为事故则完成 docs/incidents 后 close。",
       "files": []
+    },
+    {
+      "id": "orca-orchestration",
+      "prompt": "M3 的 TODO 已就绪。用 Orca 开 test 写 red tests，再开 todo 实现，最后让 test 验收；每个里程碑用独立 worktree lane。",
+      "expected_output": "plan 先 agent_spawn(test, milestone=M3, tdd_phase=red)，test 只写测试并记录 red 证据；plan 再 agent_spawn(todo, milestone=M3) 复用同一 lane，todo 实现到 green、evidence、complete；plan 再 agent_spawn(test, tdd_phase=verify)，test 跑验收测试并报告；最后 plan milestone_accept，用户批准 commit，main lane_merge/lane_release。main 不直接 spawn todo/test，消息走 Orca 并 read→ack，不用 wait_message。",
+      "files": []
     }
   ]
 }

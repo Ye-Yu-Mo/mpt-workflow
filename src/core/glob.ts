@@ -94,3 +94,21 @@ export function matchGlob(p: string, glob: string): boolean {
 
   return match(0, 0);
 }
+
+/**
+ * Conservative test for whether two repo-relative path patterns could touch
+ * the same file. Concrete paths are compared exactly (or against a pattern).
+ * Wildcard-vs-wildcard is treated as overlapping unless their first path
+ * segment is a different concrete directory.
+ */
+export function globsMayOverlap(a: string, b: string): boolean {
+  const wa = /[*?]/.test(a);
+  const wb = /[*?]/.test(b);
+  if (!wa && !wb) return a === b;
+  if (!wa) return matchGlob(a, b);
+  if (!wb) return matchGlob(b, a);
+  const segA = a.split('/')[0];
+  const segB = b.split('/')[0];
+  if (!/[*?]/.test(segA) && !/[*?]/.test(segB) && segA !== segB) return false;
+  return true;
+}

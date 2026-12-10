@@ -18,13 +18,14 @@
     "evals/evals.json",
     "evals/main-intake",
     "evals/milestone-loop",
-    "evals/ops-incident"
+    "evals/ops-incident",
+    "evals/orca-orchestration"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "dev": "tsx src/cli.ts",
-    "test": "node --import tsx --test tests/*.test.ts",
-    "test:coverage": "c8 --include='src/**/*.ts' --check-coverage --lines 70 --functions 70 --branches 60 --statements 70 --reporter=text --reporter=lcov node --import tsx --test tests/*.test.ts",
+    "test": "MPT_NO_ORCA=1 node --import tsx --test tests/*.test.ts",
+    "test:coverage": "MPT_NO_ORCA=1 c8 --include='src/**/*.ts' --check-coverage --lines 70 --functions 70 --branches 60 --statements 70 --reporter=text --reporter=lcov node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
     "lint": "biome check .",

@@ -11,13 +11,12 @@ import {
   diffUnified,
   diffUnifiedStaged,
   diffUnifiedTree,
-  gitInfo,
   recentLog,
   workingTreeHash,
 } from '../core/git.js';
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
-import { type Actor, relayPrompt } from '../core/messages.js';
+import { type Actor, actorKey, relayPrompt, sameActor } from '../core/messages.js';
 import { opsApprovalState } from '../core/ops.js';
 import { logEvent, readEvents } from '../core/state.js';
 import type { Workflow } from '../core/workflow.js';
@@ -67,47 +66,59 @@ function dashboardApprovals(wf: Workflow) {
 function dashboardRelay(wf: Workflow) {
   const targets: Actor[] = [{ role: 'main' }];
   for (const r of wf.cfg.repos) {
-    targets.push(
-      ...(wf.repoIsOps(r.id)
-        ? [{ role: 'ops' as const, repo: r.id }]
-        : [
-            { role: 'plan' as const, repo: r.id },
-            { role: 'todo' as const, repo: r.id },
-          ]),
-    );
+    if (wf.repoIsOps(r.id)) {
+      targets.push({ role: 'ops', repo: r.id });
+      continue;
+    }
+    targets.push({ role: 'plan', repo: r.id });
+    targets.push({ role: 'todo', repo: r.id });
+    for (const lane of wf.lanes.active(r.id)) {
+      targets.push({
+        role: lane.actor.startsWith('test@') ? 'test' : 'todo',
+        repo: r.id,
+        lane: lane.milestone,
+      });
+    }
   }
   const infoCache = new Map<string, { path: string; branch: string }>();
-  const infoFor = (repo?: string): { path: string; branch: string } => {
-    const key = repo ?? '';
+  const infoFor = (repo?: string, lane?: string): { path: string; branch: string } => {
+    const key = `${repo ?? ''}/${lane ?? ''}`;
     const cached = infoCache.get(key);
     if (cached) return cached;
-    const repoPath = repo ? wf.repoRef(repo).abs : wf.root;
+    const laneState = repo && lane ? wf.laneFor(repo, lane) : null;
+    const repoPath = laneState ? laneState.worktree_abs : repo ? wf.repoRef(repo).abs : wf.root;
     const gi = wf.gitInfoFor(repoPath);
-    const info = { path: repoPath, branch: gi.available ? gi.branch : '' };
+    const info = { path: repoPath, branch: laneState?.branch || (gi.available ? gi.branch : '') };
     infoCache.set(key, info);
     return info;
   };
   const ACTIONABLE = new Set(['question', 'answer', 'alert', 'approval_request', 'handoff']);
   const out = [];
   for (const target of targets) {
-    const unread = wf.msgs.forActor(target, { unreadOnly: true, limit: 100 });
-    const blocking = wf.msgs.blockingFor(target);
+    // Relay cards are exact: lane mail on the lane card, legacy repo-level
+    // mail on the repo card. The agent's inbox still sees both.
+    const unread = wf.msgs.forActor(target, { unreadOnly: true, exact: true, limit: 100 });
+    const blocking = wf.msgs.blockingFor(target).filter((m) => sameActor(m.to, target));
     const byId = new Map([...unread, ...blocking].map((m) => [m.id, m]));
     const messages = [...byId.values()]
       .filter((m) => m.blocking || ACTIONABLE.has(m.kind))
       .sort((a, b) => a.created_at.localeCompare(b.created_at));
     if (messages.length === 0) continue;
-    const info = infoFor(target.repo);
+    const info = infoFor(target.repo, target.lane);
+    const binding = wf.orcaAgents.get(actorKey(target));
     out.push({
       actor: target,
       repoPath: info.path,
       branch: info.branch,
+      mailbox: binding?.dispatch ? `dispatch:${binding.dispatch}` : binding?.mailbox,
       count: messages.length,
       blocking: messages.filter((m) => m.blocking).length,
+      delivered: messages.filter((m) => m.deliveries?.orca?.state === 'delivered').length,
       messages,
       prompt: relayPrompt({
         role: target.role,
         repo: target.repo,
+        lane: target.lane,
         repoPath: info.path,
         branch: info.branch || undefined,
         messages,
@@ -315,10 +326,20 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
               ops: safe(() => dashboardOps(wf), null),
               markdown: safe(() => dashboardMarkdown(wf), null),
               incidents: safe(() => dashboardIncidents(wf), null),
+              agents: safe(() => wf.orcaAgents.list(), []),
+              lanes: safe(() => wf.lanes.open(), []),
+              // TDD is a 1.14 preview; only show it when explicitly enabled.
+              tdd: wf.cfg.orca?.tdd === true,
               version: VERSION,
             };
           });
           return json(res, payload);
+        }
+        if (req.method === 'GET' && p === '/api/agents') {
+          return json(res, wf.orcaAgents.list());
+        }
+        if (req.method === 'GET' && p === '/api/lanes') {
+          return json(res, wf.lanes.open());
         }
         if (req.method === 'GET' && p === '/api/questions') {
           return json(res, wf.allQuestions());
@@ -349,69 +370,11 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           return json(res, approvals);
         }
         if (req.method === 'GET' && p === '/api/relay') {
-          // Messages to agents cannot be injected into an interactive Claude
-          // Code session; the dashboard returns a ready-to-paste prompt.
-          const targets: Actor[] = [{ role: 'main' }];
-          for (const r of wf.cfg.repos) {
-            targets.push(
-              ...(wf.repoIsOps(r.id)
-                ? [{ role: 'ops' as const, repo: r.id }]
-                : [
-                    { role: 'plan' as const, repo: r.id },
-                    { role: 'todo' as const, repo: r.id },
-                  ]),
-            );
-          }
-          // Read-only: do not promote/expire here. `forActor({unreadOnly})`
-          // already includes queued messages, and a polled GET should not change
-          // another actor's delivery state.
-          const infoCache = new Map<string, { path: string; branch: string }>();
-          const infoFor = (repo?: string): { path: string; branch: string } => {
-            const key = repo ?? '';
-            const cached = infoCache.get(key);
-            if (cached) return cached;
-            const repoPath = repo ? wf.repoRef(repo).abs : wf.root;
-            const gi = gitInfo(repoPath);
-            const info = { path: repoPath, branch: gi.available ? gi.branch : '' };
-            infoCache.set(key, info);
-            return info;
-          };
-          const ACTIONABLE = new Set([
-            'question',
-            'answer',
-            'alert',
-            'approval_request',
-            'handoff',
-          ]);
-          const out = [];
-          for (const target of targets) {
-            const unread = wf.msgs.forActor(target, { unreadOnly: true, limit: 100 });
-            const blocking = wf.msgs.blockingFor(target);
-            const byId = new Map([...unread, ...blocking].map((m) => [m.id, m]));
-            const messages = [...byId.values()]
-              // Pure information events (active repo switch, commit notices)
-              // belong in inbox/audit, not in a prompt the user must relay.
-              .filter((m) => m.blocking || ACTIONABLE.has(m.kind))
-              .sort((a, b) => a.created_at.localeCompare(b.created_at));
-            if (messages.length === 0) continue;
-            const info = infoFor(target.repo);
-            out.push({
-              actor: target,
-              repoPath: info.path,
-              branch: info.branch,
-              count: messages.length,
-              blocking: messages.filter((m) => m.blocking).length,
-              messages,
-              prompt: relayPrompt({
-                role: target.role,
-                repo: target.repo,
-                repoPath: info.path,
-                branch: info.branch || undefined,
-                messages,
-              }),
-            });
-          }
-          return json(res, { targets: out });
+          // Read-only: dashboardRelay never promotes or expires messages.
+          return json(
+            res,
+            wf.withGitCache(() => dashboardRelay(wf)),
+          );
         }
         if (req.method === 'GET' && p === '/api/messages') {
           const role = (url.searchParams.get('role') || 'user') as

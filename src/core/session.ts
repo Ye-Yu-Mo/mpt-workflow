@@ -13,6 +13,18 @@ export interface RoleLease {
   /** Owner process (diagnostics only). */
   pid?: number;
   source?: 'env' | 'file' | 'legacy';
+  /** Milestone lane the session is bound to (e.g. M3). */
+  lane?: string;
+  /** Absolute lane worktree path. */
+  worktree?: string;
+  /** Orca mailbox (term_... / orca_session_id:... / dispatch:...). */
+  mailbox?: string;
+  /** Orca dispatch id when this session is a supervised worker. */
+  dispatch?: string;
+  /** Orca agent binding kind. */
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  /** Reservation token issued by agent_spawn. */
+  reservation?: string;
 }
 
 /**
@@ -92,6 +104,10 @@ export function readRoleLease(root: string, explicit?: string): RoleLease | null
       at: new Date().toISOString(),
       session: keys[0],
       source: 'env',
+      lane: process.env.WF_LANE?.trim() || undefined,
+      worktree: process.env.WF_WORKTREE?.trim() || undefined,
+      mailbox: process.env.WF_MAILBOX?.trim() || undefined,
+      dispatch: process.env.WF_DISPATCH?.trim() || undefined,
     };
   }
   for (const key of keys) {
@@ -124,8 +140,9 @@ export function sessionDisplay(key?: string): string {
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 8);
 }
 
-/** Human label for status: `plan@repo-a（abcd1234）` or `未声明`. */
+/** Human label for status: `plan@repo-a（abcd1234）`, `todo@repo-a/M3（…）` or `未声明`. */
 export function sessionLabel(lease: RoleLease | null, _width = 8): string {
   if (!lease) return '未声明（bootstrap 或 WF_ROLE）';
-  return `${lease.role}${lease.repo ? `@${lease.repo}` : ''}（${sessionDisplay(lease.session)}）`;
+  const lane = lease.lane ? `/${lease.lane}` : '';
+  return `${lease.role}${lease.repo ? `@${lease.repo}${lane}` : lane}（${sessionDisplay(lease.session)}）`;
 }

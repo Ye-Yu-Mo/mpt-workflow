@@ -10,7 +10,7 @@ import {
   section,
   splitFrontMatter,
 } from './markdown.js';
-import type { MilestoneStatus, TodoDoc } from './types.js';
+import type { MilestoneStatus, Role, TodoDoc } from './types.js';
 
 const STATUS_MAP: Record<string, MilestoneStatus> = {
   草稿: 'planned',
@@ -190,6 +190,19 @@ export function parseTodo(fileAbs: string): TodoDoc | null {
     (fm.data.phase ? String(fm.data.phase) : undefined) ||
     /程序阶段[：:]\s*`?([Pp]\d+)`?/.exec(body)?.[1];
 
+  const fmTest = fm.data.test_command ?? fm.data.testCommand;
+  const fmRegression = fm.data.regression_command ?? fm.data.regressionCommand;
+  const bodyTest = /^\s*-\s*\*\*测试命令\*\*\s*[：:]\s*`?([^`\n]+)`?/m.exec(body)?.[1]?.trim();
+  const bodyRegression = /^\s*-\s*\*\*回归命令\*\*\s*[：:]\s*`?([^`\n]+)`?/m
+    .exec(body)?.[1]
+    ?.trim();
+  const testCommand =
+    typeof fmTest === 'string' && fmTest.trim() ? fmTest.trim() : bodyTest || undefined;
+  const regressionCommand =
+    typeof fmRegression === 'string' && fmRegression.trim()
+      ? fmRegression.trim()
+      : bodyRegression || undefined;
+
   const allowed = new Set<string>();
   for (const f of collectFilesUnder(body, /\*\*影响文件\*\*/)) allowed.add(f);
   for (const f of collectFilesUnder(body, /\*\*允许的既有文件改动\*\*/)) allowed.add(f);
@@ -221,6 +234,8 @@ export function parseTodo(fileAbs: string): TodoDoc | null {
     sha,
     allowedFiles: [...allowed],
     acceptance,
+    testCommand,
+    regressionCommand,
     body,
     frontMatter: fm.data,
   };
@@ -369,6 +384,10 @@ export interface EvidenceEntry {
   tree: string;
   dirty: boolean;
   outputTail: string;
+  /** Lane id that produced this evidence; absent for canonical evidence. */
+  lane?: string;
+  /** Role that ran the evidence command. */
+  role?: Role;
 }
 
 /** Tracked evidence log: one JSON object per line. */
@@ -395,6 +414,8 @@ export function parseEvidenceFile(repoAbs: string, milestone: string): EvidenceE
         tree: String(r.tree ?? ''),
         dirty: Boolean(r.dirty),
         outputTail: String(r.output ?? r.outputTail ?? ''),
+        lane: r.lane ? String(r.lane) : undefined,
+        role: r.role ? (String(r.role) as Role) : undefined,
       });
     } catch {
       /* ignore a corrupt line */
@@ -420,6 +441,8 @@ export function appendEvidenceFile(
     tree: entry.tree,
     dirty: entry.dirty,
     output: entry.outputTail,
+    ...(entry.lane ? { lane: entry.lane } : {}),
+    ...(entry.role ? { role: entry.role } : {}),
   });
   writeAtomic(file, `${prev}${line}\n`);
   return file;

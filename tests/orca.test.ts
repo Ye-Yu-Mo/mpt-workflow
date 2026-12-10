@@ -1,0 +1,690 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { checkAcl } from '../src/core/acl.js';
+import { actorKey, actorMatches, parseActor } from '../src/core/actors.js';
+import { findRootDetailed, loadConfig, saveConfig, writeRootPointer } from '../src/core/config.js';
+import { excludeFromGit, init } from '../src/core/init.js';
+import { Workflow } from '../src/core/workflow.js';
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' });
+}
+
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  const prev: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    prev[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+async function withEnvAsync<T>(
+  vars: Record<string, string | undefined>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    prev[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+const FAKE_ORCA = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const log = process.env.FAKE_ORCA_LOG;
+if (log) fs.appendFileSync(log, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
+const has = (s) => args.includes(s);
+const after = (s) => args[args.indexOf(s) + 1];
+const out = (obj) => { process.stdout.write(JSON.stringify(obj)); process.exit(0); };
+if (has('--version')) { process.stdout.write('1.4.304\\n'); process.exit(0); }
+if (args[0] === 'agent' && args[1] === 'list') {
+  out({ ok: true, result: { agents: [{ paneKey: process.env.FAKE_PANE || 'pane-1', orcaSessionId: 'sess-1', kind: 'chat' }] } });
+}
+if (args[0] === 'worktree' && args[1] === 'ps') out({ ok: true, result: { worktrees: [] } });
+if (args[0] === 'repo' && args[1] === 'list') {
+  out({ ok: true, result: { repos: [{ id: 'orca-repo-1', path: process.env.FAKE_REPO_PATH }] } });
+}
+if (args[0] === 'orchestration' && args[1] === 'send') {
+  out({ ok: true, result: { messageId: 'orca-msg-1' } });
+}
+if (args[0] === 'orchestration' && args[1] === 'reply') out({ ok: true });
+if (args[0] === 'orchestration' && args[1] === 'worker-start') {
+  out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term-fake-1' } } } });
+}
+if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
+if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
+if (args[0] === 'worktree' && args[1] === 'create') {
+  out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
+}
+if (args[0] === 'worktree' && args[1] === 'rm') out({ ok: true, result: { removed: true } });
+out({ ok: false, error: { message: 'unknown fake command ' + args.join(' ') } });
+`;
+
+function fakeOrca(dir: string): string {
+  const p = path.join(dir, 'orca-fake');
+  fs.writeFileSync(p, FAKE_ORCA, { mode: 0o755 });
+  return p;
+}
+
+function repoFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-'));
+  const repoAbs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(repoAbs, 'docs'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoAbs, 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n| M2 | second |\n',
+  );
+  const todo = (id: string, file: string) => `# TODO-${id}: ${id}
+
+> 状态：待实现　受验 SHA：实现完成后回填
+
+## 0. 边界
+
+- **影响文件**：
+  - \`${file}\`
+
+## 3. 验收标准（可执行）
+
+- [ ] echo 通过
+
+- **回归命令**：\`true\`
+`;
+  fs.writeFileSync(path.join(repoAbs, 'TODO-M1.md'), todo('M1', 'src/m1.txt'));
+  fs.writeFileSync(path.join(repoAbs, 'TODO-M2.md'), todo('M2', 'src/m2.txt'));
+  fs.mkdirSync(path.join(repoAbs, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repoAbs, 'src/m1.txt'), 'm1\n');
+  fs.writeFileSync(path.join(repoAbs, 'src/m2.txt'), 'm2\n');
+  git(repoAbs, ['init', '-q']);
+  git(repoAbs, ['config', 'user.email', 't@example.com']);
+  git(repoAbs, ['config', 'user.name', 't']);
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'init']);
+  init({ root, program: 'orca-test', repos: ['repo-a'], adopt: true });
+  const cfg = loadConfig(root);
+  if (cfg) {
+    cfg.orca = { enabled: true, tdd: true };
+    saveConfig(root, cfg);
+  }
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'scaffold']);
+  return { root, repoAbs };
+}
+
+/** TDD is a 1.14 preview and defaults off; these lane tests opt in. */
+function enableTdd(root: string) {
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error(`enableTdd: no config at ${root}`);
+  cfg.orca = { ...(cfg.orca || {}), enabled: true, tdd: true };
+  saveConfig(root, cfg);
+}
+
+function addLane(wf: Workflow, root: string, repoAbs: string, milestone: string) {
+  const laneAbs = path.join(root, `lane-${milestone.toLowerCase()}`);
+  git(repoAbs, ['worktree', 'add', '-q', '-b', `mpt/test-${milestone}`, laneAbs, 'HEAD']);
+  writeRootPointer(laneAbs, root);
+  excludeFromGit(laneAbs, ['.mpt-root', '.mpt-lane.json', '.mcp.json', '.claude/settings.json']);
+  return wf.lanes.create({
+    lane_id: `repo-a-${milestone}-test`,
+    repo: 'repo-a',
+    milestone,
+    actor: `todo@repo-a/${milestone}`,
+    worktree_abs: laneAbs,
+    branch: `mpt/test-${milestone}`,
+    base_head: git(repoAbs, ['rev-parse', 'HEAD']).trim(),
+    state: 'active',
+  });
+}
+
+test('lane actor keys and repo-level fan-out matching', () => {
+  assert.equal(actorKey({ role: 'todo', repo: 'repo-a', lane: 'M3' }), 'todo@repo-a/M3');
+  assert.deepEqual(parseActor('todo@repo-a/M3'), { role: 'todo', repo: 'repo-a', lane: 'M3' });
+  assert.equal(
+    actorMatches({ role: 'todo', repo: 'repo-a' }, { role: 'todo', repo: 'repo-a', lane: 'M3' }),
+    true,
+  );
+  assert.equal(
+    actorMatches(
+      { role: 'todo', repo: 'repo-a', lane: 'M3' },
+      { role: 'todo', repo: 'repo-a', lane: 'M4' },
+    ),
+    false,
+  );
+});
+
+test('.mpt-root points at the umbrella and a broken pointer fails closed', () => {
+  const { root, repoAbs } = repoFixture();
+  const laneAbs = path.join(root, 'lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'point-test', laneAbs, 'HEAD']);
+  writeRootPointer(laneAbs, root);
+  assert.equal(findRootDetailed(laneAbs).root, fs.realpathSync(root));
+  fs.writeFileSync(path.join(laneAbs, '.mpt-root'), JSON.stringify({ root: '/no/such/root' }));
+  const broken = findRootDetailed(laneAbs);
+  assert.equal(broken.root, null);
+  assert.match(broken.error || '', /program\.yaml/);
+});
+
+test('lane ACL: lane files are repo scope, metadata is denied', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  const repos = wf.pathRefs();
+  const allowed = checkAcl(
+    'todo',
+    path.join(lane.worktree_abs, 'src/m1.txt'),
+    root,
+    'repo-a',
+    lane.worktree_abs,
+    repos,
+  );
+  assert.equal(allowed.allowed, true, allowed.reason);
+  const meta = checkAcl(
+    'todo',
+    path.join(lane.worktree_abs, '.mpt-root'),
+    root,
+    'repo-a',
+    lane.worktree_abs,
+    repos,
+  );
+  assert.equal(meta.allowed, false);
+  const canonical = checkAcl(
+    'todo',
+    path.join(repoAbs, 'src/m1.txt'),
+    root,
+    'repo-a',
+    lane.worktree_abs,
+    repos,
+  );
+  assert.equal(canonical.allowed, false);
+});
+
+test('lane lifecycle: claim/evidence/accept/commit happen inside the lane', async () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  const canonicalTodo = fs.readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8');
+
+  const claim = wf.claim('repo-a', 'M1', 'todo');
+  assert.equal(claim.status, 'implementing');
+  assert.equal(wf.gitInfoFor(lane.worktree_abs).dirty, true);
+  assert.equal(fs.readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8'), canonicalTodo);
+
+  await wf.runEvidence({
+    repoId: 'repo-a',
+    milestone: 'M1',
+    command: 'true',
+    role: 'todo',
+  });
+  const done = wf.complete('repo-a', 'M1', 'todo');
+  assert.equal(done.status, 'review');
+
+  const accepted = wf.accept('repo-a', 'M1', 'plan');
+  assert.equal(accepted.status, 'accepted');
+  assert.equal(accepted.lane?.lane_id, lane.lane_id);
+
+  const request = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): lane work',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  assert.equal(request.approval.lane_id, lane.lane_id);
+  assert.equal(request.approval.worktree_abs, lane.worktree_abs);
+  assert.ok(
+    request.approval.worktree_id === undefined || typeof request.approval.worktree_id === 'string',
+  );
+
+  wf.approve(request.approval.id, 'user');
+  const committed = wf.commitApproved({
+    repoId: 'repo-a',
+    approvalId: request.approval.id,
+    role: 'user',
+  });
+  assert.ok(committed.head);
+  assert.equal(wf.gitInfoFor(repoAbs).head, git(repoAbs, ['rev-parse', 'HEAD']).trim());
+  const laneHead = git(lane.worktree_abs, ['rev-parse', 'HEAD']).trim();
+  assert.equal(laneHead, committed.head);
+  assert.match(git(lane.worktree_abs, ['log', '-1', '--format=%B']), /Mpt-Lane: repo-a-M1-test/);
+  assert.equal(wf.lanes.get(lane.lane_id)?.state, 'committed');
+
+  const merged = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id });
+  assert.equal(merged.state, 'merged');
+  assert.ok(merged.merged_sha);
+});
+
+test('lane_merge requires a regression command unless forced', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  const laneTodo = path.join(lane.worktree_abs, 'TODO-M1.md');
+  fs.writeFileSync(
+    laneTodo,
+    fs.readFileSync(laneTodo, 'utf8').replace(/\n- \*\*回归命令\*\*：`true`\n/, '\n'),
+  );
+  wf.lanes.update(lane.lane_id, { state: 'committed' });
+  assert.throws(() => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }), /回归命令/);
+  const merged = wf.laneMerge({
+    caller: { role: 'user' },
+    laneId: lane.lane_id,
+    force: true,
+  });
+  assert.equal(merged.state, 'merged');
+});
+
+test('two lanes in one repo are visible as a state overlay', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  addLane(wf, root, repoAbs, 'M1');
+  addLane(wf, root, repoAbs, 'M2');
+  const st = wf.repoState('repo-a');
+  assert.equal(st.lanes?.length, 2);
+  assert.equal(st.milestones.find((m) => m.id === 'M1')?.lane?.lane_id, 'repo-a-M1-test');
+  assert.equal(st.milestones.find((m) => m.id === 'M2')?.lane?.lane_id, 'repo-a-M2-test');
+});
+
+test('Orca identity and mail use the fake CLI without shell interpolation', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      ORCA_AGENT_PANE: 'pane-1',
+      ORCA_PANE_KEY: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_PANE: 'pane-1',
+      FAKE_REPO_PATH: repoAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const identity = wf.orcaIdentity();
+      assert.equal(identity?.mailbox, 'orca_session_id:sess-1');
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: identity?.mailbox,
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a', lane: 'M1' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'need review',
+        body: 'please check $(rm -rf /)',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      const args = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      const send = args.find((a) => a[0] === 'orchestration' && a[1] === 'send');
+      assert.ok(send);
+      assert.ok(send.includes('--body-file'));
+      assert.ok(send.includes('--environment'));
+      assert.equal(send[send.indexOf('--to') + 1], 'orca_session_id:sess-1');
+    },
+  );
+});
+
+test('agent_spawn authority and dry-run brief', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+    },
+    () => {
+      const wf = new Workflow(root);
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'main' },
+            role: 'todo',
+            repoId: 'repo-a',
+            milestone: 'M1',
+            dryRun: true,
+          }),
+        /main 只能 spawn plan\/ops/,
+      );
+      const dry = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        dryRun: true,
+      });
+      assert.equal(dry.dryRun, true);
+      assert.match(dry.brief, /bootstrap\(role="todo", repo="repo-a", milestone="M1"/);
+      assert.match(dry.brief, /milestone_complete/);
+      assert.match(dry.brief, /worker_done/);
+      assert.match(dry.brief, /不要用 wait_message/);
+    },
+  );
+});
+
+test('test role writes tests but not source, and TDD hands the lane over', async () => {
+  const { root, repoAbs } = repoFixture();
+  enableTdd(root);
+  const cli = fakeOrca(root);
+  const laneAbs = path.join(root, 'tdd-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'tdd-lane', laneAbs, 'HEAD']);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      // test ACL
+      const repos = wf.pathRefs();
+      const testFile = checkAcl(
+        'test',
+        path.join(laneAbs, 'tests/m1.test.ts'),
+        root,
+        'repo-a',
+        laneAbs,
+        repos,
+      );
+      assert.equal(testFile.allowed, true, testFile.reason);
+      const source = checkAcl(
+        'test',
+        path.join(laneAbs, 'src/m1.txt'),
+        root,
+        'repo-a',
+        laneAbs,
+        repos,
+      );
+      assert.equal(source.allowed, false);
+
+      const red = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'red',
+      });
+      assert.ok(red.lane);
+      assert.equal(red.lane?.tdd_phase, 'red');
+      assert.equal(red.lane?.actor, 'test@repo-a/M1');
+      assert.match(
+        wf
+          .programStatus()
+          .next.map((n) => n.action)
+          .join('\n'),
+        /spawn todo/,
+      );
+
+      await wf.runEvidence({
+        repoId: 'repo-a',
+        milestone: 'M1',
+        command: 'false',
+        role: 'test',
+      });
+      const handoffFile = path.join(laneAbs, 'docs/milestones/M1/handoff.md');
+      assert.ok(fs.existsSync(handoffFile), 'red evidence writes the TDD handoff');
+      assert.match(fs.readFileSync(handoffFile, 'utf8'), /red evidence: E1/);
+      const green = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+      });
+      assert.equal(green.lane?.lane_id, red.lane?.lane_id);
+      assert.equal(green.lane?.tdd_phase, 'green');
+      assert.equal(green.lane?.actor, 'todo@repo-a/M1');
+
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+      assert.match(
+        wf
+          .programStatus()
+          .next.map((n) => n.action)
+          .join('\n'),
+        /spawn test（verify）/,
+      );
+
+      const verify = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'verify',
+      });
+      assert.equal(verify.lane?.tdd_phase, 'verify');
+      assert.equal(verify.lane?.actor, 'test@repo-a/M1');
+      assert.match(
+        wf
+          .programStatus()
+          .next.map((n) => n.action)
+          .join('\n'),
+        /验收\/打回/,
+      );
+
+      await wf.runEvidence({
+        repoId: 'repo-a',
+        milestone: 'M1',
+        command: 'true',
+        role: 'test',
+      });
+      const accepted = wf.accept('repo-a', 'M1', 'plan');
+      assert.equal(accepted.status, 'accepted');
+      assert.match(
+        wf
+          .programStatus()
+          .next.map((n) => n.action)
+          .join('\n'),
+        /spawn todo（commit）/,
+      );
+      const commit = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'commit',
+      });
+      assert.equal(commit.lane?.tdd_phase, 'commit');
+      assert.equal(commit.lane?.actor, 'todo@repo-a/M1');
+    },
+  );
+});
+
+test('TDD handoff pins test hashes and only a plan note accepts drift', async () => {
+  const { root, repoAbs } = repoFixture();
+  enableTdd(root);
+  // The TODO declares the test path so the handoff can pin it.
+  fs.mkdirSync(path.join(repoAbs, 'tests'), { recursive: true });
+  const todoText = fs
+    .readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8')
+    .replace('  - `src/m1.txt`', '  - `src/m1.txt`\n  - `tests/m1.test.ts`');
+  fs.writeFileSync(path.join(repoAbs, 'TODO-M1.md'), todoText);
+  fs.writeFileSync(path.join(repoAbs, 'tests/m1.test.ts'), 'test("red");\n');
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'declare test file']);
+
+  const cli = fakeOrca(root);
+  const laneAbs = path.join(root, 'handoff-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'handoff-lane', laneAbs, 'HEAD']);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const red = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'red',
+      });
+      assert.ok(red.lane);
+      // The test worker writes the red tests and records the failing evidence.
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("red");\n');
+      await wf.runEvidence({
+        repoId: 'repo-a',
+        milestone: 'M1',
+        command: 'exit 1',
+        role: 'test',
+      });
+      const handoffFile = path.join(laneAbs, 'docs/milestones/M1/handoff.md');
+      const handoff = fs.readFileSync(handoffFile, 'utf8');
+      assert.match(handoff, /tests\/m1\.test\.ts/);
+      assert.match(handoff, /red evidence: E1/);
+
+      // todo rewrites a test: handoff rejects the green handoff.
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("changed");\n');
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'plan', repo: 'repo-a' },
+            role: 'todo',
+            repoId: 'repo-a',
+            milestone: 'M1',
+          }),
+        /handoff 校验失败/,
+      );
+      const green = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        handoffNote: 'plan 同意测试调整',
+      });
+      assert.equal(green.lane?.tdd_phase, 'green');
+      assert.match(fs.readFileSync(handoffFile, 'utf8'), /plan 同意测试调整/);
+
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+
+      // A later rewrite is also caught before verify.
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("verify");\n');
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'plan', repo: 'repo-a' },
+            role: 'test',
+            repoId: 'repo-a',
+            milestone: 'M1',
+            tddPhase: 'verify',
+          }),
+        /handoff 校验失败/,
+      );
+      const verify = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'verify',
+        handoffNote: 'verify 前确认测试调整',
+      });
+      assert.equal(verify.lane?.tdd_phase, 'verify');
+    },
+  );
+});
+
+test('TDD milestone_accept(force) requires a note and records the override', async () => {
+  const { root, repoAbs } = repoFixture();
+  enableTdd(root);
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const lane = addLane(wf, root, repoAbs, 'M1');
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+      await new Promise((r) => setTimeout(r, 5));
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'test' });
+
+      assert.throws(() => wf.accept('repo-a', 'M1', 'plan', { force: true }), /必须填写 note/);
+      const accepted = wf.accept('repo-a', 'M1', 'plan', {
+        force: true,
+        note: '紧急发布，证据已人工复核',
+      });
+      assert.equal(accepted.status, 'accepted');
+      const text = fs.readFileSync(path.join(lane.worktree_abs, 'TODO-M1.md'), 'utf8');
+      assert.match(text, /force: true/);
+      assert.match(text, /紧急发布，证据已人工复核/);
+    },
+  );
+});
+
+test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const laneAbs = path.join(root, 'fake-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'fake-lane', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+    },
+    () => {
+      const wf = new Workflow(root);
+      if (wf.cfg.orca) wf.cfg.orca.tdd = false;
+      const res = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+      });
+      assert.ok(res.lane);
+      assert.equal(res.lane?.state, 'active');
+      assert.equal(res.lane?.dispatch_id, 'd-fake-1');
+      assert.equal(res.lane?.worktree_abs, laneAbs);
+      assert.match(res.brief, new RegExp(laneAbs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.ok(fs.existsSync(path.join(laneAbs, '.mpt-root')));
+      assert.ok(fs.existsSync(path.join(laneAbs, '.mpt-lane.json')));
+      assert.ok(fs.existsSync(path.join(laneAbs, '.mcp.json')));
+
+      const stopped = wf.agentStop({
+        caller: { role: 'main' },
+        laneId: res.lane?.lane_id,
+        reason: 'test stop',
+      });
+      assert.equal(stopped.stopped, true);
+      assert.equal(wf.lanes.get(res.lane!.lane_id)?.state, 'stopped');
+    },
+  );
+});

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-test('Claude Code plugin exposes the three role skills', () => {
+test('Claude Code plugin exposes the role skills', () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.resolve('.claude-plugin/plugin.json'), 'utf8'),
   ) as { name?: string; version?: string; skills?: string[] };
@@ -13,7 +13,12 @@ test('Claude Code plugin exposes the three role skills', () => {
   assert.equal(manifest.name, 'mpt-workflow');
   assert.equal(manifest.version, pkg.version, 'plugin version follows package version');
   assert.ok(manifest.skills?.includes('./skills/'));
-  for (const name of ['mpt-main-intake', 'mpt-milestone-loop', 'mpt-ops-incident']) {
+  for (const name of [
+    'mpt-main-intake',
+    'mpt-milestone-loop',
+    'mpt-ops-incident',
+    'mpt-orca-orchestration',
+  ]) {
     const text = fs.readFileSync(path.resolve(`skills/${name}/SKILL.md`), 'utf8');
     assert.match(text, /^---\nname: /);
     assert.match(text, /description: /);
@@ -28,7 +33,7 @@ test('Claude Code plugin exposes the three role skills', () => {
     evals: { id: string }[];
   };
   assert.ok(evals.evals.length >= 3, 'plugin ships at least three eval cases');
-  for (const name of ['main-intake', 'milestone-loop', 'ops-incident']) {
+  for (const name of ['main-intake', 'milestone-loop', 'ops-incident', 'orca-orchestration']) {
     assert.ok(fs.existsSync(path.resolve(`evals/${name}/prompt.md`)), `${name} prompt`);
     assert.ok(fs.existsSync(path.resolve(`evals/${name}/graders/criteria.md`)), `${name} grader`);
   }

@@ -52,14 +52,17 @@ that is already covered by a closed question and an existing TODO.
    ssh/deploy scripts directly and never force-pushes.
 7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
    coordination. Implementers write code.
-8. **Ack alerts first.** On receiving an alert, `read_message(id)` then
+8. **Delegate through the ladder.** On Orca, main spawns `plan`/`ops` only;
+   `plan` spawns `todo` and `test`. Main must not spawn `todo`/`test` directly,
+   and deployment handoffs still go main -> ops.
+9. **Ack alerts first.** On receiving an alert, `read_message(id)` then
    `ack_message(id)` before continuing. An unacked blocking alert is a stop
    condition.
-9. **Deployment is a main-to-ops decision.** An implementation agent that
-   finishes work needing deploy/restart/rollback reports directly to main with
-   repo, milestone, SHA, target, artifact, rollback and verification. Do not
-   send it back and forth through todo or plan; main decides whether to call
-   `ops_request` or hand it to the ops agent.
+10. **Deployment is a main-to-ops decision.** An implementation agent that
+    finishes work needing deploy/restart/rollback reports directly to main with
+    repo, milestone, SHA, target, artifact, rollback and verification. Do not
+    send it back and forth through todo or plan; main decides whether to call
+    `ops_request` or hand it to the ops agent.
 
 See [references/decision-ownership.md](references/decision-ownership.md) for
 the ownership matrix and escalation examples.

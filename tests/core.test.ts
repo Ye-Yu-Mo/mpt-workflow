@@ -249,6 +249,40 @@ test('acl: roles cannot cross boundaries', () => {
     checkAcl('user', '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
     true,
   );
+  // High-level documents belong to plan/main; deny wins for todo/test.
+  for (const role of ['todo', 'test'] as const) {
+    for (const p of [
+      '/r/repo-a/docs/decisions/D-001.md',
+      '/r/repo-a/docs/proposals/P-001.md',
+      '/r/repo-a/docs/architecture.md',
+      '/r/repo-a/docs/contracts/api.md',
+    ]) {
+      assert.equal(checkAcl(role, p, root, 'repo-a', repo, repos).allowed, false, `${role} ${p}`);
+    }
+  }
+  assert.equal(
+    checkAcl('plan', '/r/repo-a/docs/decisions/D-001.md', root, 'repo-a', repo, repos).allowed,
+    true,
+  );
+  assert.equal(
+    checkAcl('plan', '/r/repo-a/docs/proposals/P-001.md', root, 'repo-a', repo, repos).allowed,
+    true,
+  );
+  // The test worker may record the TDD handoff, and nothing else under docs.
+  assert.equal(
+    checkAcl('test', '/r/repo-a/docs/milestones/M1/handoff.md', root, 'repo-a', repo, repos)
+      .allowed,
+    true,
+  );
+  assert.equal(
+    checkAcl('test', '/r/repo-a/docs/milestones/M1/notes.md', root, 'repo-a', repo, repos).allowed,
+    false,
+  );
+  assert.equal(
+    checkAcl('todo', '/r/repo-a/docs/milestones/M1/handoff.md', root, 'repo-a', repo, repos)
+      .allowed,
+    true,
+  );
 });
 
 test('commit_request works in a repo with an unborn HEAD', () => {

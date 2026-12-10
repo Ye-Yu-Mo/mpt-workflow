@@ -168,6 +168,13 @@ export interface Approval {
   files: string[];
   /** Role that created the request; commit scope is judged against this role. */
   requested_by?: Role;
+  /** Lane this approval belongs to (absent for canonical commits). */
+  lane_id?: string;
+  lane_actor?: string;
+  lane_milestone?: string;
+  worktree_abs?: string;
+  worktree_id?: string;
+  branch?: string;
   created_at: string;
   approved_at?: string;
   approved_by?: string;

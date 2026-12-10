@@ -189,6 +189,19 @@ claim/complete/accept/reject。
 - 有歧义 → `ask(to="PLAN")`；blocking 时 hook 会直接拦住实现。
 - 不能改 PLAN/TODO，不能自验，不能 push。
 
+### 4.5 TEST agent（test，1.14 preview）
+
+TDD 模式（`orca.tdd: true`）下由 plan 启动的测试角色（`test@repo/Mn`）。
+1.13 默认 `orca.tdd: false`，仍走原来的 todo claim → implement → complete →
+accept；test 只在显式 spawn 时使用。
+
+- **red**：按 TODO 的验收标准先写会失败的测试，`evidence_run` 记录 red 证据，
+  通知 plan 后释放；实现由 todo 接手。
+- **verify**：todo `milestone_complete` 后重跑完整测试/验收测试，把命令、证据 id
+  和覆盖项报告给 plan；失败时只报告，不改实现。
+- 只写测试和测试数据（`tests/**`、`*_test`、`*.test`、`spec/**`），不写生产源码，
+  不改 PLAN/TODO 状态，不调用 `milestone_accept`。最终验收仍由 plan/main 决定。
+
 ### 5. 用户
 
 - 看板：`http://127.0.0.1:7788`
@@ -198,6 +211,84 @@ claim/complete/accept/reject。
   - 消息：只保留历史记录；新的 agent 告警走中转站，不再有发给 user 的通知。
 - 终端等价物：`mpt-workflow answer Q-005 --answer "..."`、`mpt-workflow approve <id> [<id>...]`、
   `mpt-workflow ack msg-...`。
+
+## Orca 编排、TDD（1.14 preview）与 worktree lane
+
+1.13 发布 Orca 编排、worktree lane 和文档 Phase 1（`docs/decisions`、
+`docs/proposals`、`docs/milestones`、ACL/owner 规则）。TDD 是 1.14 preview，
+默认关闭（`orca.tdd: false`）。
+
+在 [Orca](https://orca.stably.ai) 里运行时，Orca 负责身份、邮箱、唤醒、受管 worker
+和 worktree，mpt 继续负责 Markdown 状态机；不在 Orca 中运行时完全保持原行为。
+
+```text
+main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off──▶ todo (green)
+  │                 │                                      │
+  │                 └──spawn──▶ test (verify) ◀────────────┘
+  └──spawn──▶ ops（只做部署/重启/回滚）
+```
+
+- `bootstrap` 探测 Orca 邮箱（`term_…`、`orca_session_id:…` 或 `dispatch:…`）并绑定
+  本会话；`agent_spawn` 生成的 reservation 防止一个终端自报 `main`。同一 actor
+  只允许一个活跃写者，接管要显式 `takeover=true`。
+- `send_message` 先持久化消息，再把同一份 relay prompt 通过
+  `orca orchestration send --body-file` 投递；`ack_message` 用
+  `orca orchestration reply` 回复问题。Orca 模式下**不要用 `wait_message`**
+  长轮询，Orca 会唤醒空闲会话。
+- `agent_spawn` 的授权阶梯：`main` 只能 spawn `plan`/`ops`，`plan` 只能在本仓
+  spawn `todo`/`test`。`agent_spawn(dry_run=true)` 只返回 brief，不创建任何东西。
+- TDD 是 1.14 preview，需显式 `orca.tdd: true`（1.13 默认 false）：test red →
+  todo green → test verify → plan accept → 用户批准 commit → `lane_merge` →
+  `lane_release`。默认关闭时 todo 仍走原来的 claim → implement → complete →
+  accept 流程，test 只在显式 spawn 时使用。
+- 每个 `(repo, milestone)` 最多一个开放的 worktree lane。lane 有自己的分支、TODO
+  状态、证据、审批快照和提交（commit message 带 `Mpt-Lane` / `Mpt-Milestone`
+  trailer）。worktree 内的 `.mpt-root` 指向伞仓根，`.mpt-lane.json` 记录
+  root/repo/milestone/lane id/actor/worktree id/branch，让 hook、MCP 和 CLI 在
+  lane 内也能找到伞仓；两个文件都通过 `.git/info/exclude` 排除。`status` 把
+  lane 状态叠加到 canonical：合并前 lane 的 TODO 优先，合并后 canonical 优先。
+- `agent_stop`（main/plan/user）从注册表解析 dispatch，从不接受任意 id；跨 Run
+  停止被拒时回退为请父 plan 停止。`agent_status` 列出绑定、lane 和 Orca worker；
+  `lane_merge`（main/user）把 lane 分支合入 canonical；`lane_release` 删除
+  worktree 和分支，活动 worker、未提交改动、待处理审批或未合并 lane 都会被拒绝
+  （main/user 可 `force`）。
+
+在 `.workflow/program.yaml` 中配置：
+
+```yaml
+orca:
+  enabled: auto          # auto | true | false；auto 依赖 Orca 环境变量
+  cli: orca              # 可选 CLI 覆盖
+  environment: local     # Orca environment
+  hierarchy: strict      # strict | legacy
+  lanes: true            # todo/test 使用每里程碑 worktree lane
+  lanes_for_ops: false   # 除非显式开启，ops 仓不走 lane
+  auto_add_repos: true   # 未注册的 canonical 自动 `orca repo add`
+  tdd: false             # 1.14 preview；1.13 默认走经典流程
+  spawn:                 # agent_spawn 默认值
+    agent: claude
+    worktree: lane       # current | lane
+    keep_open: true      # plan/ops 默认保留；todo/test 总是释放
+  mail:
+    type: question
+    priority_blocking: high
+  timeout_ms: 20000      # Orca CLI 默认超时
+```
+
+`MPT_NO_ORCA=1` 会完全关闭 Orca 探测（测试/离线）：消息留在 mpt 队列，
+`agent_spawn` 直接拒绝。项目级 `orca.enabled: false` 效果相同；
+`orca.enabled: true` 跳过环境探测。
+
+`scripts/orca-smoke.mjs` 是零依赖的一次性 Orca 冒烟脚本：默认 dry-run，只打印
+计划和命令；`--live` 才会创建临时伞仓/仓库/lane/worker 并清理。`--live` 会真正
+启动一个 worker，必须获得明确同意后手动运行：
+
+```bash
+node scripts/orca-smoke.mjs          # 只打印计划，不产生副作用
+node scripts/orca-smoke.mjs --live   # 临时仓库 + lane + 一次性 worker
+```
+
+详见 [docs/orca-smoke.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/orca-smoke.md)。
 
 ## 提交是怎么被拦住的
 
@@ -301,7 +392,7 @@ ops_apply(approval="op-...", repo="ops")
 ## Claude Code skills
 
 仓库自带 Claude Code plugin，包含 `mpt-main-intake`、`mpt-milestone-loop`、
-`mpt-ops-incident` 三个 playbook。MCP 仍是强制层，skill 只负责教 agent 调哪些工具。
+`mpt-ops-incident`、`mpt-orca-orchestration` 四个 playbook。MCP 仍是强制层，skill 只负责教 agent 调哪些工具。
 从 checkout 加载：`claude --plugin-dir /path/to/mpt-workflow`；详见
 [docs/skills.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/skills.md)。
 
@@ -346,10 +437,13 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ask` / `answer` / `close` | 全部（按被问方） | 问答生命周期 |
 | `milestone_claim` | todo/ops/main | 领取 M |
 | `milestone_complete` | todo/ops/main | 实现完成 → 待验收 |
-| `evidence_run` | todo/plan/ops/main | 只跑测试/构建/只读检查；远端变更会被拒绝，请走 ops_request |
+| `evidence_run` | todo/test/plan/ops/main | 只跑测试/构建/只读检查；远端变更会被拒绝，请走 ops_request |
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
-| `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
+| `commit_request` / `commit` | main/plan/todo/ops/user（root：main/user） | 提交审批与执行 |
+| `agent_spawn` | main/plan/user | 通过 Orca 启动受管 worker：main→plan/ops，plan→todo/test |
+| `agent_stop` | main/plan/user | 停止已注册下属（main 任意，plan 自己的 todo/test） |
+| `agent_status` / `lane_merge` / `lane_release` | 全部 / main,user / main,plan,user | 查看 Orca 绑定与 lane；合并/释放 worktree lane |
 | `commit_approvals` / `approve_commit` | main/user | 列出/批准 commit 请求（main 可自批） |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
@@ -360,8 +454,8 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
 | `phase_update` | main/user | 更新阶段状态；仓库之间无锁，可并行开发 |
-| `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert |
-| `wait_message` | 全部 | 长轮询等新消息（30–120s） |
+| `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert；Orca 可用时直达邮箱 |
+| `wait_message` | 全部 | 长轮询等新消息（30–120s；Orca 模式下不要用） |
 | `broadcast` / `presence` / `escalate` | main / 全部 / 全部 | 广播、在线状态、升级 |
 
 机器可读的工具输入 schema：
@@ -429,7 +523,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 |---|---|---|
 | 三个角色三个 server，靠工具列表过滤 | 一个 server + `bootstrap` 握手 | 项目 `.mcp.json` 对所有会话生效，三个 server 会全部暴露；stdio 每会话一个进程，握手等价且更简单 |
 | 角色 ACL 由 MCP 写工具校验 | 同一 ACL 引擎同时用于 MCP 和 **PreToolUse hook** | agent 改文件用 Edit/Write，不经过 MCP；hook 才是真正的拦截层 |
-| 40+ 工具 | 37 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
+| 40+ 工具 | 42 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
 | 前端放 v0.3 | 与 MCP 同期 | 问题转发（P2/P11）是最高频痛点，只有 UI 能根治 |
 | `.workflow/repo.yaml` 放每个子仓 | 全部状态放伞仓 `.workflow/` | 少 4 份要同步的状态，且不污染子仓 diff |
 | 手写 evidence | `evidence_run` 由 server 执行并绑定 tree oid | 手写证据无法验证 |
@@ -454,13 +548,14 @@ npm run format    # Biome：写入安全修复
 npm test          # node:test 全套（含示例、MCP stdio 与看板端到端）
 npm run bench     # 合成多仓/多消息压测（见 docs/performance.md）
 npm run build
+node scripts/orca-smoke.mjs  # Orca 冒烟：默认 dry-run（见 docs/orca-smoke.md）
 ```
 
 代码结构：
 
 ```
 src/core/       解析、状态机、ACL、git、证据、审批、消息
-src/mcp/        MCP server（37 个工具）
+src/mcp/        MCP server（42 个工具）
 src/web/        HTTP API + 单页看板
 src/cli.ts      init/status/doctor/web/mcp/hook
 tests/          node:test

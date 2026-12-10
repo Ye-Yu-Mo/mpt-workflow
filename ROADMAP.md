@@ -3,6 +3,30 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## 1.13 — Orca orchestration, worktree lanes and docs Phase 1
+
+- [x] Orca identity/mailbox binding, single-writer leases and spawn reservations.
+- [x] Orca mail delivery with the existing relay format; ack replies.
+- [x] Per-milestone worktree lanes, state overlay, lane-aware approvals/hooks.
+- [x] `agent_spawn` / `agent_stop` / `agent_status` / `lane_merge` /
+      `lane_release`.
+- [x] Documentation Phase 1: `docs/decisions/`, `docs/proposals/`,
+      `docs/milestones/` and ACL/owner rules.
+- [x] Dashboard/CLI visibility; skill and contract updates.
+- [x] Disposable Orca smoke (`scripts/orca-smoke.mjs`, `docs/orca-smoke.md`):
+      dry run is safe for CI; `--live` is manual and approval-gated.
+- [ ] Release 1.13.0 and publish the npm package.
+
+## 1.14 — TDD preview
+
+- [x] `test` role and TDD flow (red → green → verify → commit) behind
+      `orca.tdd: true` (default off in 1.13).
+- [x] test-file hash freeze, structured `docs/milestones/Mn/handoff.md`,
+      force+reason audit.
+- [ ] Flip `orca.tdd` to on by default after the preview period.
+- [ ] TDD phase UI and docs promoted from preview to the main flow.
+- [ ] Phase 2: `doc_layout`, PLAN/TODO migration, per-question files.
+
 ## 0.4 — hardening and first release
 
 - [x] Trust-chain fixes: data-safe reads, evidence placement, real commit scope,
