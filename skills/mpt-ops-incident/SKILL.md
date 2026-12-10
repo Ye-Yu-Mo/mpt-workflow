@@ -1,12 +1,12 @@
 ---
 name: mpt-ops-incident
-description: Use for any mpt-workflow deployment, restart, rollback, ops approval or incident. Routes every mutation through ops_request then user approval then ops_apply, blocks ssh/deploy-script shortcuts, and enforces the incident window plus a complete docs/incidents postmortem before incident_close. Trigger whenever a user says deploy, restart, rollback, 上线, 回滚, 事故, or the service is down.
+description: Use for any mpt-workflow deployment, restart, rollback, ops approval or incident. Routes every mutation through ops_request then main/user approval then ops_apply, blocks ssh/deploy-script shortcuts, and enforces the incident window plus a complete docs/incidents postmortem before incident_close. Trigger whenever a user says deploy, restart, rollback, 上线, 回滚, 事故, or the service is down.
 ---
 
 # mpt ops and incidents
 
 Ops is not a shortcut around approval. Every mutation has an explicit target,
-command, artifact, rollback and user approval. Incidents are a time-boxed
+command, artifact, rollback and main/user approval. Incidents are a time-boxed
 break-glass privilege with a mandatory postmortem.
 
 ## Authority
@@ -52,11 +52,11 @@ itself or hands it to the ops agent.
 1. Ack any open alert; confirm target, environment and artifact digest.
 2. Check preflight: health, disk, previous artifact, rollback.
 3. `ops_request` with target, summary, command, reason, artifact, rollback.
-4. User reviews the full command and approves:
-   `mpt-workflow ops-approve <op-id>` or dashboard.
+4. main/user reviews the full command and approves (`main` may self-approve):
+   `ops_approve`, `mpt-workflow ops-approve <op-id>` or dashboard.
 5. `ops_apply(approval="op-...", repo="ops")` — exactly once.
 6. Read output/exit code; verify service; record the run summary and decisions.
-7. Keep the rollback window open; user pushes if needed.
+7. Keep the rollback window open; main/user pushes if needed.
 
 See [references/ops-request.md](references/ops-request.md) for the exact request
 and review fields.
@@ -93,7 +93,7 @@ the window. See [references/rollback.md](references/rollback.md).
 
 - no credentials/tokens/keys in commands, summaries, docs or evidence;
 - no `git push` by agents;
-- no deleting PAUSE files or production data without explicit user approval;
+- no deleting PAUSE files or production data without explicit main/user approval;
 - no `kill -9` on collectors that can corrupt files (see project runbooks);
 - incident mode does not override project-specific safety rules.
 

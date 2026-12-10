@@ -46,10 +46,10 @@ ops/
 |---|---|---|
 | `main` | `main` | coordinate, accept a run, request the commit |
 | ops agent | `ops@ops` or `ops@infra` | write PLAN/TODO/docs and source in the deployment repo, claim a run, run preflight/package/smoke through `evidence_run`, write run summary and decisions |
-| user | `user` | approve the runbook and every irreversible action, approve the commit, push |
+| user | `user` | highest authority: approve the runbook, commits, ops and push |
 
 Deploy/restart/rollback are not `evidence_run` commands: use `ops_request` →
-user approval → `ops_apply`.
+main/user approval → `ops_apply`. `main` may approve its own ops request.
 
 The dedicated `ops` role replaces the old `todo@ops` / `plan@ops` split. It can
 plan and execute inside its own ops repo, but it still cannot accept its own
@@ -69,7 +69,7 @@ ops:   evidence_run(smoke)
 ops:   write docs/runs/M1.md + append docs/decisions.md → milestone_complete(M1)
 main:  milestone_accept(M1)
 main:  commit_request(repo="ops", files=[...]) → user approves → commit
-user:  push; keep the rollback window open
+main/user: push; keep the rollback window open
 ```
 
 ## Action approvals (`ops_request` / `ops_apply`)
@@ -82,13 +82,13 @@ ops_request(repo="ops", target="staging", command="<deploy command>",
             summary="what this command does and what it affects",
             reason="why now", artifact="<path> sha256:<digest>",
             rollback="<rollback command>")
-# user: mpt-workflow ops-approve op-...   (or dashboard → 运维审批)
+# main/user: ops_approve / mpt-workflow ops-approve op-... (or dashboard)
 ops_apply(approval="op-...", repo="ops")
 ```
 
 - The approval stores target, command, summary, artifact, rollback, timeout and
-  requester. The user reviews them in the dashboard or with
-  `mpt-workflow ops-list`, which prints the complete command and reason.
+  requester. main/user review them in the dashboard or with
+  `mpt-workflow ops-list`; `main` may approve its own request.
 - It expires after 60 minutes and can be canceled
   (`mpt-workflow ops-cancel op-... --reason ...`). Expired cards can be cleared
   from the dashboard.
@@ -160,4 +160,4 @@ runbook and be referenced from each TODO.
       `milestone_complete`.
 - [ ] Artifact digest and previous artifact are recorded.
 - [ ] Secrets are excluded and never printed.
-- [ ] `main` accepts and requests the commit; push stays manual.
+- [ ] `main` accepts and requests the commit; main/user pushes, normal push only.

@@ -292,6 +292,15 @@ function guardPush(input: HookInput): boolean {
  * Best-effort detection of `git commit` / `git push`, including global options
  * such as `-C`, `-c` and `--git-dir`. Aliases are not resolved.
  */
+/** Force-like push flags/refspecs; main may only do a normal push. */
+function forcePush(cmd: string): boolean {
+  return (
+    /(?:^|\s)(?:--force(?:-with-lease|-if-includes)?|-f)(?=\s|$)/.test(cmd) ||
+    /(?:^|\s)\+\S+/.test(cmd) ||
+    /--mirror\b/.test(cmd)
+  );
+}
+
 function gitMutation(cmd: string): 'commit' | 'push' | null {
   const tokens = cmd.match(/(?:[^\s"'`;&|()]+|"[^"]*"|'[^']*')/g) ?? [];
   const takesValue = new Set([
@@ -360,13 +369,20 @@ function guardBash(
     if (alias) mutation = alias[1] as 'commit' | 'push';
   }
   if (mutation && lease.role !== 'user') {
-    return mutation === 'push'
-      ? '[workflow] push 必须由用户手动执行；agent 只做本地 commit。\n'
-      : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需要用户批准）。\n';
+    if (mutation === 'push' && lease.role === 'main') {
+      if (forcePush(cmd)) {
+        return '[workflow] main 只能普通 git push；--force / --force-with-lease / +refspec 仍被拒绝。\n';
+      }
+    } else {
+      return mutation === 'push'
+        ? '[workflow] push 只允许 main/user；其他 agent 只做本地 commit。\n'
+        : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需 main/user 批准）。\n';
+    }
   }
   if (lease.role !== 'user') {
-    const mutation = opsMutationReason(cmd);
-    if (mutation) return `${opsMutationMessage(mutation.reason)}\n`;
+    const opsMut = opsMutationReason(cmd);
+    const mainNormalPush = mutation === 'push' && lease.role === 'main' && !forcePush(cmd);
+    if (opsMut && !mainNormalPush) return `${opsMutationMessage(opsMut.reason)}\n`;
   }
   const cliOp =
     /\b(?:mpt-workflow|mpt|workflow-mcp)(?:@[^\s]+)?\s+(?:approve|commit|ops-approve|ops-run|ops-cancel|markdown-approve|markdown-cancel|incident-open|incident-close|incident-abort)\b/.test(

@@ -50,6 +50,8 @@ output is human-facing and may be reworded; agents must not parse it.
 | `milestone_reject` | `plan`, `main` | `milestone`, `reason`, `repo` |
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
 | `commit_request` | all (`root`: `main`/`user`) | `message`, `repo`, `milestone`, `files` |
+| `commit_approvals` | `main`, `user` | — |
+| `approve_commit` | `main`, `user` | `approval`, `approvals` |
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
 | `commit_whitelist` | `main`, `user` | `action`, `paths` |
 | `markdown_allow` | `main`, `user` | `action`, `repo`, `paths`, `whitelist_action`, `reason` |
@@ -58,6 +60,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `incident_close` | `main`, `user` | `id`, `summary` |
 | `incident_abort` | `main`, `user` | `id`, `reason` |
 | `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
+| `ops_approve` | `main`, `user` | `approval`, `approvals` |
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |

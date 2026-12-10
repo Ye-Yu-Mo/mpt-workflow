@@ -168,7 +168,8 @@ claim/complete/accept/reject。
 - `phase_update(phase="P2")` —— 更新阶段状态。阶段之间仍然串行，仓库之间不设锁；多个仓可以同时开发。
 - `ask(to="user", ...)` —— 需要用户拍板时提问。
 - 写伞仓 `docs/`、`CLAUDE.md`、`decisions` —— 直接用 Edit/Write，不需要经过工具。
-- 提交伞仓文档：`commit_request(repo="root")` → 用户批准 → `commit(repo="root")`。
+- 提交伞仓文档：`commit_request(repo="root")` → main/user 批准（可自批）→ `commit(repo="root")`。
+- 可批准 commit/ops（含自批）、普通 `git push`、`git merge` 和 `gh pr merge`；`--force` push 会被拒绝。
 - **不写源码**（hook 会拦）。
 
 ### 3. PLAN agent（plan）
@@ -203,11 +204,11 @@ claim/complete/accept/reject。
 ```
 agent: commit_request(message="feat: ...")
    → server 在临时 index 构建评审快照，返回一次性 approval id
-用户: 看板点“批准” 或 `mpt-workflow approve ap-xxx ap-yyy`
+main/user: 看板点“批准”、`mpt-workflow approve ...` 或 MCP `approve_commit`
       （作废用 `mpt-workflow cancel ap-xxx --reason "..."`）
 agent: commit(approval="ap-xxx")
    → 校验审批快照仍可应用；分支前进时，只有与审批文件不重叠才允许
-   → 只做本地 git commit，永不 push
+   → 本地 git commit；main 可普通 push/merge，其他 agent 仍禁止 push
 ```
 
 - `commit_request` 在**临时 index** 里构建评审快照，绑定精确 tree oid + 每文件 hash；
@@ -216,8 +217,7 @@ agent: commit(approval="ap-xxx")
 - 看板 review 的是这份快照，`commit` 通过临时 index 直接提交，不会再次 `git add`。
   pre-commit hook 只校验“提交文件 == 审批覆盖”，跳过提交者 ACL；scope 按
   `requested_by` 判定。分支前进会让审批失效；请求后的工作区改动不影响。
-- Bash 的 `git commit` / `git push` 以及 `mpt-workflow approve|commit` 都会被 hook 拒绝；
-  agent 只能走 MCP `commit`，push 由用户手工执行。
+- Bash 的 `git commit` 和 `mpt-workflow approve|commit` 仍会被 hook 拒绝；main 可以用 Bash 做普通 `git push`、`git merge`、`gh pr merge`，但 `--force` push 会被拒绝。其他 agent 仍不能 push。
 - 审批是**防误操作**，不是防恶意：同机同用户，agent 理论上能绕过。
   真正的护栏是 hook + 你 review diff 的习惯。
 
@@ -229,7 +229,7 @@ agent: commit(approval="ap-xxx")
 ```bash
 # 在伞仓根目录、main 角色下：
 commit_request(repo="root", message="docs: update umbrella contracts")
-# 用户在看板批准，或：mpt-workflow approve ap-...
+# main/user 在看板批准、approve_commit，或：mpt-workflow approve ap-...
 commit(repo="root", approval="ap-...")
 ```
 
@@ -283,14 +283,14 @@ glob）。白名单批准后立即写入配置，但配置变更仍会进入下�
 ```text
 ops_request(repo="ops", target="staging", command="...", summary="用新 artifact 重启 API",
             reason="...", artifact="my-app-1.2.3.tar.gz sha256:...", rollback="...")
-# 用户：mpt-workflow ops-approve op-... （或看板）
+# main/user：ops_approve / mpt-workflow ops-approve op-... （或看板）
 ops_apply(approval="op-...", repo="ops")
 ```
 
 审批 60 分钟过期，可取消；`ops_apply` 只会按审批里保存的 target/artifact 执行
 保存的那条命令一次，批准后无法换命令。退出码和输出追加到
 `docs/evidence/OPS.jsonl`，完整日志在 `.workflow/runtime/ops/`。agent 不能用 Bash
-执行 `mpt-workflow ops-*`；用户批准后由 agent 执行（或用户自己跑）。详见
+执行 `mpt-workflow ops-*`；main/user 批准后由 agent 执行（main 可自批）。详见
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
 
 事故是显式的 break-glass 窗口：`incident_open` 后 main 可直接执行运维；
@@ -350,11 +350,13 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
 | `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
+| `commit_approvals` / `approve_commit` | main/user | 列出/批准 commit 请求（main 可自批） |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
 | `incident_open` / `incident_close` / `incident_abort` | main/user | 事故窗口；main 开事故后可直接执行运维 |
 | `incident_status` | 全部 | 列出事故状态和文档路径 |
-| `ops_request` | todo/ops/main | 请求用户批准部署/重启/回滚 |
+| `ops_request` | todo/ops/main | 请求 main/user 批准部署/重启/回滚 |
+| `ops_approve` | main/user | 批准运维请求（main 可自批） |
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
 | `phase_update` | main/user | 更新阶段状态；仓库之间无锁，可并行开发 |
@@ -427,7 +429,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 |---|---|---|
 | 三个角色三个 server，靠工具列表过滤 | 一个 server + `bootstrap` 握手 | 项目 `.mcp.json` 对所有会话生效，三个 server 会全部暴露；stdio 每会话一个进程，握手等价且更简单 |
 | 角色 ACL 由 MCP 写工具校验 | 同一 ACL 引擎同时用于 MCP 和 **PreToolUse hook** | agent 改文件用 Edit/Write，不经过 MCP；hook 才是真正的拦截层 |
-| 40+ 工具 | 34 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
+| 40+ 工具 | 37 个 | `plan_write`/`todo_get` 之类是 Edit/Read 的薄包装，占 token、增加选错概率 |
 | 前端放 v0.3 | 与 MCP 同期 | 问题转发（P2/P11）是最高频痛点，只有 UI 能根治 |
 | `.workflow/repo.yaml` 放每个子仓 | 全部状态放伞仓 `.workflow/` | 少 4 份要同步的状态，且不污染子仓 diff |
 | 手写 evidence | `evidence_run` 由 server 执行并绑定 tree oid | 手写证据无法验证 |
@@ -458,7 +460,7 @@ npm run build
 
 ```
 src/core/       解析、状态机、ACL、git、证据、审批、消息
-src/mcp/        MCP server（34 个工具）
+src/mcp/        MCP server（37 个工具）
 src/web/        HTTP API + 单页看板
 src/cli.ts      init/status/doctor/web/mcp/hook
 tests/          node:test

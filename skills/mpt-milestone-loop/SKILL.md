@@ -113,14 +113,15 @@ evidence to pass and refuses when there is no evidence.
 
 ```text
 commit_request(repo="repo", message="feat(M8): ...", files=[...])
-# user reviews and approves
+# main/user reviews and approves (main may self-approve)
 commit(approval="ap-...", repo="repo")
 ```
 
 The approval binds an exact staged tree. If the branch advances, the snapshot
 still applies only when the newer commits touched disjoint files; otherwise
-re-request. Multiple requests may be pending and can be batch-approved. Never
-push.
+re-request. Multiple requests may be pending and can be batch-approved. `main`
+may do a normal `git push`, `git merge` or `gh pr merge`; `--force` push is
+refused. Other roles never push.
 
 See [references/acceptance-and-commit.md](references/acceptance-and-commit.md)
 for stale/partial/rename cases.

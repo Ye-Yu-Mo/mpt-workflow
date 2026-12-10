@@ -83,7 +83,7 @@ Three principles:
    `Edit`/`Write`, which never touches MCP. Real enforcement is a
    `PreToolUse` hook (blocks out-of-role writes and `git push`) plus a
    `pre-commit` hook (scope check).
-3. **The human approves, the machine remembers.** Commits use a one-shot
+3. **main/user approve, the machine remembers.** Commits use a one-shot
    approval bound to an immutable staged snapshot; alerts and status survive
    restarts and new sessions.
 
@@ -195,6 +195,10 @@ source checkout, `./scripts/demo.sh` does the same.
 | `ops` | `ops@repo` | the bound ops repo, including PLAN/TODO/docs/source | umbrella, self-accept |
 | `user` | `user` | everything (final authority) | — |
 
+`main` may approve commit and ops requests (including its own), run a normal
+`git push`, `git merge` or `gh pr merge`; `--force` push remains refused. Other
+agent roles still never push.
+
 The umbrella root is a **sentinel** (`root`), not a configured repo: no role can
 plan or implement there, and only `main`/`user` may commit its docs (see
 [Umbrella (`root`) commits](#umbrella-root-commits)).
@@ -228,8 +232,8 @@ todo   ... code ...
 todo   evidence_run("cargo test --workspace --locked")
 todo   milestone_complete(M3)     → plan sees it in status/next
 plan   milestone_accept(M3)       → main/user see it in status/next
-user   reviews the diff in the dashboard, clicks Approve
-agent  commit_request → commit    (local only, never pushes)
+main/user reviews the diff, clicks Approve or calls approve_commit
+agent  commit_request → commit    (local commit; main may push/merge)
 ```
 
 Every transition is idempotent and recorded. `next` tells each role what to do
@@ -242,11 +246,11 @@ based on derived state. Evidence is written to the tracked
 ```
 agent: commit_request(message="feat: ...")
    → builds a review snapshot in a temporary index, returns a one-shot approval id
-user:  approve in the dashboard, or `mpt-workflow approve ap-xxx ap-yyy`
+main/user: approve in the dashboard, `mpt-workflow approve ...`, or MCP `approve_commit`
        (or `mpt-workflow cancel ap-xxx --reason "..."` to retire it)
 agent: commit(approval="ap-xxx")   (MCP tool)
    → applies the snapshot; if HEAD moved, only disjoint files may proceed
-   → local git commit only; push is always manual
+   → local git commit; main may do a normal push/merge, never --force
 ```
 
 The approval is a **guardrail against mistakes**, not an authorization system:
@@ -259,9 +263,11 @@ The dashboard reviews the staged snapshot, and `commit` records it through the
 temp index **without re-running `git add`**. The pre-commit hook validates that
 the committed files are exactly the approved set and skips the committer's ACL;
 scope is judged against `requested_by`, not whoever executes the commit. A
-branch advance invalidates the approval; later worktree edits do not.
-Agent Bash calls to `git commit` / `git push` (and `mpt-workflow approve|commit`)
-are refused by the hook; commits go through the MCP tool, and the human pushes.
+branch advance invalidates the approval only when it touches overlapping files;
+disjoint changes are overlaid. Later worktree edits do not enter the commit.
+Agent Bash `git commit` and `mpt-workflow approve|commit` are refused by the hook;
+commits go through the MCP tool. `main` may do a normal `git push`, `git merge`
+or `gh pr merge`; `--force` push remains refused. Other agents do not push.
 
 ### Umbrella (`root`) commits
 
@@ -272,7 +278,7 @@ listed in `program.yaml.repos` and has no PLAN/TODO/milestone state:
 ```bash
 # from the root, with role main:
 commit_request(repo="root", message="docs: update umbrella contracts")
-# user approves in the dashboard or: mpt-workflow approve ap-...
+# main/user approves in the dashboard, approve_commit, or mpt-workflow approve ap-...
 commit(repo="root", approval="ap-...")
 ```
 
@@ -340,7 +346,7 @@ the stored command exactly once with the stored target/artifact—there is no wa
 to swap the command after approval. Exit code and output are appended to
 `docs/evidence/OPS.jsonl`; the full log stays under
 `.workflow/runtime/ops/`. Agents cannot run `mpt-workflow ops-*` from Bash; the
-user approves and the agent applies (or the user runs it). See
+main/user approves and the agent applies (main may self-approve). See
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
 
 Incidents are an explicit break-glass window: `incident_open` lets `main` run
@@ -500,11 +506,13 @@ logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
 | `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
+| `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |
 | `incident_open` / `incident_close` / `incident_abort` | main, user | incident window; main may run ops directly after explicit open |
 | `incident_status` | all | list incident state and postmortem path |
-| `ops_request` | todo, ops, main | request user approval for a deploy/restart/rollback |
+| `ops_request` | todo, ops, main | request main/user approval for a deploy/restart/rollback |
+| `ops_approve` | main, user | approve ops requests (main may self-approve) |
 | `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
 | `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
 | `phase_update` | main, user | update phase status; repos advance in parallel |
@@ -561,7 +569,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (34 tools)
+src/mcp/      MCP server (37 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

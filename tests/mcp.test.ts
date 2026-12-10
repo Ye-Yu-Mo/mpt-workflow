@@ -146,6 +146,31 @@ test('escalate requires the caller to be the recipient', async () => {
   assert.match(allowed.text, /→ main/);
 });
 
+test('main can approve commit and ops requests', async () => {
+  const { abs, wf } = fixture();
+  const main = caller(wf, 'main');
+  fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 2 }\n');
+  const commit = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: main-approved',
+    role: 'todo',
+  });
+  const approved = await main('approve_commit', { approval: commit.approval.id });
+  assert.ok(!approved.isError, approved.text);
+  assert.equal(wf.approvals().find((a) => a.id === commit.approval.id)?.approved_by, 'main');
+
+  const op = wf.requestOps({
+    repoId: 'repo-a',
+    target: 'staging',
+    command: 'echo main-ops-approve',
+    reason: 'main approval test',
+    role: 'todo',
+  });
+  const opsOk = await main('ops_approve', { approval: op.id });
+  assert.ok(!opsOk.isError, opsOk.text);
+  assert.equal(wf.opsApprovals().find((a) => a.id === op.id)?.approved_by, 'main');
+});
+
 test('a blocking message blocks the recipient through the tool layer', async () => {
   const { wf } = fixture();
   const plan = caller(wf, 'plan');

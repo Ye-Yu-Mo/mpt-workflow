@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.8] - 2026-12-10
+
+### Added
+
+- `main` may approve commit and ops requests, including its own. New MCP tools:
+  `commit_approvals` (list pending), `approve_commit`, and `ops_approve`.
+  Approvals record `approved_by: main` in the audit log.
+
+### Changed
+
+- `main` may run a normal `git push`, `git merge` and `gh pr merge`.
+  `--force` / `--force-with-lease` / `+refspec` pushes are still refused, and
+  other agent roles still cannot push.
+- Bootstrap rules, skills, READMEs, ops docs and the tool contract now reflect
+  main's approval and push authority. The user remains the highest authority and
+  can still approve from the dashboard or CLI.
+
 ## [1.12.7] - 2026-12-09
 
 ### Added
@@ -824,7 +841,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.8...HEAD
+[1.12.8]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...v1.12.8
 [1.12.7]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...v1.12.7
 [1.12.6]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...v1.12.6
 [1.12.5]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...v1.12.5

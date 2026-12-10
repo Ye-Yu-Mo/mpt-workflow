@@ -92,6 +92,7 @@ larger feature surface.
 - [x] Release `1.12.5` (stale-approval cleanup action and collapsed milestone tracks).
 - [x] Release `1.12.6` (single-request dashboard overview, count-based message GC, main may edit program.yaml).
 - [x] Release `1.12.7` (dashboard screenshots, refreshed docs and examples).
+- [x] Release `1.12.8` (main may approve commits/ops and do normal push/merge).
 
 ## 1.11 — agent playbooks and guards
 

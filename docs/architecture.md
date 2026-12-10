@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.12.7.
+> Status: current as of v1.12.8.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -186,7 +186,7 @@ are not part of the commit. `commit` re-checks the index tree and commits it
 **without re-running `git add`**, so the approval always refers to what the user
 reviewed. Scope at commit is judged against the **requesting role** stored on the
 approval, not whichever session executes the commit. The approval is
-single-use and local-only; there is no push path. Multiple pending approvals are
+single-use and local-only; the commit tool does not push (main may push via Bash). Multiple pending approvals are
 allowed. If HEAD advances before a commit, the snapshot is applied only when the
 new commits touched files disjoint from the approval; overlapping files must be
 re-requested. The dashboard can approve several snapshots in one action.
