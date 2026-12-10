@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-11
+
 ### 1.15.1 — fixes
 
 - `bootstrap` accepts the `milestone` context for a todo/test worker spawned
@@ -14,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of demanding a registered lane. A lane inferred from the worktree
   still fails closed when it is not registered; plan/ops may carry a milestone
   only as reservation context.
+
 ## [1.15.0] - 2026-12-11
 
 ### 1.15 — documentation layout (Phase 2)
@@ -985,7 +988,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.1...HEAD
+[1.15.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.0...v1.15.1
 [1.15.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.8...v1.14.0
 [1.12.8]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...v1.12.8
