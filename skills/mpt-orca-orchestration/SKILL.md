@@ -34,7 +34,10 @@ bootstrap(role="todo", repo="repo-a", milestone="M3", reservation="res-...")
   refused; do not self-declare another role.
 - A manual tab may bootstrap without a reservation, but a live binding for the
   same actor is refused unless `takeover=true`.
-- `bootstrap` returns the Orca mailbox, lane, unread mail and ACL.
+- `bootstrap` returns the Orca mailbox, lane, unread mail and ACL. It also
+  renames the terminal tab to `repo · role · progress` (disabled by
+  `orca.session_names: false`), and `agent_spawn` names new worker tabs the
+  same way.
 
 ## Messages
 

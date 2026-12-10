@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `doctor` reports `doc-layout-mixed` and invalid `doc_layout` values.
 - Added a docs-layout example and coverage for ACL, hooks, questions, lanes,
   file API and migration.
+- Orca terminal tabs are named `repo · role · progress` on `bootstrap` and
+  `agent_spawn` via `orca terminal rename`; `orca.session_names: false`
+  disables it.
 
 ## [1.14.0] - 2026-12-10
 

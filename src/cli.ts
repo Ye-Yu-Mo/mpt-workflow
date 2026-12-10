@@ -961,6 +961,11 @@ async function main() {
         console.log(
           `会话角色 = ${role}${repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}（session ${sessionDisplay(lease.session)}）`,
         );
+        try {
+          wf.nameSession({ role, repo, lane }, lease.mailbox);
+        } catch {
+          /* naming is cosmetic */
+        }
         console.log(describeAcl(role));
         return;
       }

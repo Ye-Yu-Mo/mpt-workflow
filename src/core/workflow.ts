@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { checkAcl } from './acl.js';
-import { type Actor, actorKey } from './actors.js';
+import { type Actor, actorKey, sessionTitle } from './actors.js';
 import { gitMutationReason, opsMutationMessage, opsMutationReason } from './command-guard.js';
 import {
   configPath,
@@ -137,6 +137,7 @@ import {
   orcaEnabled,
   type Reservation,
   removeWorktree,
+  renameTerminal,
   replyOrcaMail,
   sendOrcaMail,
   showWorker,
@@ -530,6 +531,43 @@ export class Workflow {
   orcaIdentity() {
     if (!this.orcaIsEnabled()) return null;
     return detectOrcaIdentity(this.cfg.orca);
+  }
+
+  /**
+   * Short progress label for a session tab: `M14 实现中`, or the active phase
+   * when no milestone is current.
+   */
+  private sessionProgress(actor: Actor): string {
+    try {
+      if (!actor.repo) {
+        const phase = this.cfg.phases.find((p) => p.status === 'active') ?? this.cfg.phases[0];
+        return phase ? `${phase.id} ${phase.status}` : '';
+      }
+      const state = this.repoState(actor.repo);
+      const milestone = actor.lane
+        ? state.milestones.find((m) => m.id === actor.lane)
+        : state.currentMilestone;
+      if (milestone) return `${milestone.id} ${statusLabel(milestone.status)}`;
+      const phase = this.cfg.phases.find(
+        (p) => p.status === 'active' && p.repos.includes(actor.repo ?? ''),
+      );
+      return phase ? `${phase.id} ${phase.status}` : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Best-effort Orca terminal tab title for this actor. Called on bootstrap so
+   * a session is identifiable without hand-renaming it.
+   */
+  nameSession(actor: Actor, mailbox?: string): boolean {
+    if (!this.orcaIsEnabled() || this.cfg.orca?.session_names === false) return false;
+    const identity = detectOrcaIdentity(this.cfg.orca);
+    const handle = identity?.terminal ?? (mailbox?.startsWith('term_') ? mailbox : undefined);
+    if (!handle) return false;
+    const title = sessionTitle(actor, this.sessionProgress(actor));
+    return renameTerminal(handle, title, this.cfg.orca).ok;
   }
 
   /** Register a session as an actor. Enforces one live writer per actor. */
@@ -1199,6 +1237,9 @@ export class Workflow {
     const specFile = path.join(specDir, 'spawn-spec.md');
     writeAtomic(specFile, brief + '\n');
 
+    const spawnProgress = milestone
+      ? [milestone, input.tddPhase].filter(Boolean).join(' ')
+      : this.sessionProgress({ role: input.role, repo: input.repoId });
     const worker = startWorker({
       root: this.root,
       specFile,
@@ -1209,6 +1250,10 @@ export class Workflow {
         (input.role === 'todo' || input.role === 'test' ? false : (cfg?.spawn?.keep_open ?? true)),
       model: input.model,
       effort: input.effort,
+      displayName:
+        cfg?.session_names === false
+          ? undefined
+          : sessionTitle({ role: input.role, repo: input.repoId, lane: milestone }, spawnProgress),
       cfg,
     });
     if (!worker.worker) {

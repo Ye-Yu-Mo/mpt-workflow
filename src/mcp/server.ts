@@ -300,6 +300,11 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         ctx.session = session;
         ctx.declared = true;
         ctx.wf.msgs.ping(me);
+        try {
+          ctx.wf.nameSession(me, binding.mailbox);
+        } catch {
+          /* naming is cosmetic; never fail bootstrap */
+        }
         ctx.wf.msgs.promoteQueued(me);
         ctx.wf.msgs.expireDue();
         const delivered = ctx.wf.deliverPending(me);

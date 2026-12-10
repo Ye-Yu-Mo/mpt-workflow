@@ -246,6 +246,9 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 - `bootstrap` 探测 Orca 邮箱（`term_…`、`orca_session_id:…` 或 `dispatch:…`）并绑定
   本会话；`agent_spawn` 生成的 reservation 防止一个终端自报 `main`。同一 actor
   只允许一个活跃写者，接管要显式 `takeover=true`。
+- `bootstrap` 和 `agent_spawn` 会用 `orca terminal rename` 把会话 tab 命名为
+  `仓库 · 角色 · 进度`（例如 `repo-a · todo · M14 实现中`），并行标签页无需手动改名；
+  `orca.session_names: false` 可关闭。
 - `send_message` 先持久化消息，再把同一份 relay prompt 通过
   `orca orchestration send --body-file` 投递；`ack_message` 用
   `orca orchestration reply` 回复问题。Orca 模式下**不要用 `wait_message`**

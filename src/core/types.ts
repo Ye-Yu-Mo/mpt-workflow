@@ -79,6 +79,8 @@ export interface OrcaConfig {
    * milestone out, and ops repos are exempt unless their TODO opts in.
    */
   tdd?: boolean;
+  /** Rename Orca terminal tabs/tabs on bootstrap and worker start (default true). */
+  session_names?: boolean;
   spawn?: OrcaSpawnConfig;
   mail?: OrcaMailConfig;
   timeout_ms?: number;

@@ -237,6 +237,10 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 
 - `bootstrap` detects the Orca mailbox (terminal/chat/dispatch) and binds the
   session; a spawn reservation prevents a tab from self-declaring `main`.
+- `bootstrap` and `agent_spawn` name the Orca terminal tab
+  `repo · role · progress` (for example `repo-a · todo · M14 实现中`) with
+  `orca terminal rename`, so parallel tabs are identifiable without manual
+  renaming. Set `orca.session_names: false` to keep hand-written titles.
 - `send_message` persists first, then delivers the same relay prompt through
   Orca mail; `ack_message` replies to the Orca question. Do not use
   `wait_message` in Orca mode — Orca wakes idle sessions.

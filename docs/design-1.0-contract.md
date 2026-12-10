@@ -132,6 +132,7 @@ orca?:                     # optional; Orca control-plane integration
   lanes_for_ops?: boolean
   auto_add_repos?: boolean
   tdd?: boolean            # default true in 1.14; false disables the TDD flow
+  session_names?: boolean   # default true; rename Orca terminal tabs on bootstrap/spawn
   spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
             todo?: worker|lane; worktree?: current|lane; keep_open?: boolean;
             timeout_ms?: number }

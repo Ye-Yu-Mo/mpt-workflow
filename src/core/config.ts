@@ -72,6 +72,7 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
     lanes_for_ops: typeof cfg.lanes_for_ops === 'boolean' ? cfg.lanes_for_ops : false,
     auto_add_repos: typeof cfg.auto_add_repos === 'boolean' ? cfg.auto_add_repos : true,
     tdd: typeof cfg.tdd === 'boolean' ? cfg.tdd : true,
+    session_names: typeof cfg.session_names === 'boolean' ? cfg.session_names : true,
     spawn: {
       agent: typeof spawn.agent === 'string' && spawn.agent.trim() ? spawn.agent.trim() : 'claude',
       plan: spawn.plan === 'agent' ? 'agent' : 'worker',
