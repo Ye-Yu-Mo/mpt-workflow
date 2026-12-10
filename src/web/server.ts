@@ -48,14 +48,14 @@ function dashboardApprovals(wf: Workflow) {
     .filter((a) => !a.used_at && !a.canceled_at)
     .map((a) => {
       try {
-        const ref = wf.repoRef(a.repo);
+        const repoAbs = wf.approvalWorktree(a);
         const problem = wf.approvalProblem(a);
         return {
           ...a,
           stale: Boolean(problem),
           stale_reason: problem,
           // Worktree-only edits are not part of a snapshot approval.
-          worktree_changed: workingTreeHash(ref.abs) !== a.tree_hash,
+          worktree_changed: workingTreeHash(repoAbs) !== a.tree_hash,
         };
       } catch {
         return { ...a, stale: true, stale_reason: '无法读取仓库', worktree_changed: true };
@@ -328,8 +328,8 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
               incidents: safe(() => dashboardIncidents(wf), null),
               agents: safe(() => wf.orcaAgents.list(), []),
               lanes: safe(() => wf.lanes.open(), []),
-              // TDD is a 1.14 preview; only show it when explicitly enabled.
-              tdd: wf.cfg.orca?.tdd === true,
+              // 1.14 enables TDD by default; only orca.tdd: false disables it.
+              tdd: wf.tddConfigured(),
               version: VERSION,
             };
           });
@@ -354,14 +354,14 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
             .filter((a) => !a.used_at && !a.canceled_at)
             .map((a) => {
               try {
-                const ref = wf.repoRef(a.repo);
+                const repoAbs = wf.approvalWorktree(a);
                 const problem = wf.approvalProblem(a);
                 return {
                   ...a,
                   stale: Boolean(problem),
                   stale_reason: problem,
                   // Worktree-only edits are not part of a snapshot approval.
-                  worktree_changed: workingTreeHash(ref.abs) !== a.tree_hash,
+                  worktree_changed: workingTreeHash(repoAbs) !== a.tree_hash,
                 };
               } catch {
                 return { ...a, stale: true, stale_reason: '无法读取仓库', worktree_changed: true };
@@ -412,6 +412,12 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
                 : wf.msgs.markRead(id);
           if (!m) return json(res, { error: `no such message ${id}` }, 404);
           if (action === 'ack') {
+            // Close the Orca question thread just like the MCP ack path.
+            try {
+              wf.replyDelivery(m);
+            } catch {
+              /* delivery reply is best-effort */
+            }
             logEvent(wf.root, {
               role: 'user',
               tool: 'web_message_ack',

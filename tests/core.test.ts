@@ -268,11 +268,12 @@ test('acl: roles cannot cross boundaries', () => {
     checkAcl('plan', '/r/repo-a/docs/proposals/P-001.md', root, 'repo-a', repo, repos).allowed,
     true,
   );
-  // The test worker may record the TDD handoff, and nothing else under docs.
+  // The test worker may write the handoff only through the tool; the ACL
+  // itself denies it so a reviewer can't silently re-baseline the hashes.
   assert.equal(
     checkAcl('test', '/r/repo-a/docs/milestones/M1/handoff.md', root, 'repo-a', repo, repos)
       .allowed,
-    true,
+    false,
   );
   assert.equal(
     checkAcl('test', '/r/repo-a/docs/milestones/M1/notes.md', root, 'repo-a', repo, repos).allowed,
@@ -281,7 +282,7 @@ test('acl: roles cannot cross boundaries', () => {
   assert.equal(
     checkAcl('todo', '/r/repo-a/docs/milestones/M1/handoff.md', root, 'repo-a', repo, repos)
       .allowed,
-    true,
+    false,
   );
 });
 

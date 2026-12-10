@@ -7,12 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 1.14 — TDD default flow
+
+1.14 promotes the `test` role and the TDD flow (red → green → verify → commit)
+from preview to the default milestone flow for non-ops repos. TDD is on by
+default: `orca.tdd: false` disables it for the program, a TODO frontmatter
+`tdd: false` opts one milestone out, and ops repos are exempt. The package
+version is bumped by the release PR.
+
+#### Added
+
+- TDD is the default 1.14 flow for non-ops milestones. `plan` spawns `test`
+  (red) → `todo` (green) → `test` (verify) → `todo` (commit), then accepts.
+- A `red_reviewed=true` gate on
+  `agent_spawn(todo, tdd_phase="green")`: the core refuses the green spawn
+  until plan has reviewed the red handoff.
+- Dashboard and CLI show the TDD flow and current phase prominently when TDD is
+  on (lane cards, milestone chips, Agents/Lanes panel, `status`, `orca status`
+  and `orca lane list`); `orca.tdd: false` keeps the neutral classic display.
+- JSDOM and CLI coverage for the 1.14 default, an `orca` block that omits
+  `tdd`, and the explicit `orca.tdd: false` opt-out.
+
+#### Changed
+
+- Reject → the same todo worker reworks in the same lane and `tdd_phase` resets
+  to `green`. A verify failure goes through the same plan-led reject/rework
+  path; mpt never reruns verify until it turns green. Flaky tests are reported
+  to plan, who decides whether to quarantine them.
+- READMEs, `docs/document-hierarchy.md`, `docs/orca-smoke.md`,
+  `docs/architecture.md`, `docs/design-1.0-contract.md`, `ROADMAP.md`, the
+  Orca/milestone-loop skills and the plugin evals describe the promoted flow
+  and the `red_reviewed` gate.
+
+#### Fixed
+
+- `evidence_run` refuses mutating `git` commands and the pre-commit hook
+  rejects commits launched from an evidence command. A scoped read-only `git`
+  shim on `PATH` is defense in depth: it guards the workspace, the repo
+  under evidence and configured component repos (throwaway repos created by
+  tests still work), but absolute `/usr/bin/git`, a custom interpreter or a
+  cleared environment can bypass it; the hook and the approval flow remain
+  authoritative. Evidence is not an unapproved commit channel.
+- `lane_merge` merges only the approved `committed_sha`, runs the regression
+  under a per-repo lock, aborts only its own merge, and the pre-commit hook
+  validates the merge's second parent and file set (so a `main` committer is
+  not blocked by its source ACL).
+- TDD handoff hashes are frozen in the lane runtime and `handoff.md` is denied
+  to `todo`/`test`; editing or deleting the document cannot re-baseline tests.
+- Failed lanes stay visible, block a duplicate lane, and can be released;
+  repo-less `send_message` targets are rejected; actor liveness refreshes on
+  tool activity; failed Orca deliveries retry a bounded number of times.
+- A lane-bound session cannot operate another milestone; dashboard approvals
+  use the lane worktree for `worktree_changed`; dashboard ack replies to Orca.
+
+### 1.13 — Orca orchestration, worktree lanes and documentation Phase 1
+
 1.13 ships Orca orchestration, worktree lanes and documentation Phase 1
 (`docs/decisions`, `docs/proposals`, `docs/milestones`, ACL/owner rules). The
-`test` role and TDD flow are a 1.14 preview, behind `orca.tdd: true`; the 1.13
-default is `false`.
+`test` role and TDD flow were a 1.14 preview, behind `orca.tdd: true`; the 1.13
+default was `false`.
 
-### Added
+#### Added
 
 - Orca-native orchestration: `bootstrap` registers the terminal/chat mailbox,
   one live writer per actor, spawn reservations, Orca mail delivery with the
@@ -37,7 +92,7 @@ default is `false`.
   `ORCA_CLI_COMMAND` overrides the CLI. Both are now documented in the READMEs
   and the 1.0 contract.
 
-### Changed
+#### Changed
 
 - `bootstrap`, `send_message`, `inbox`, `wait_message` and `evidence_run`
   gained optional lane/Orca inputs/roles. Optional inputs are appended last.
@@ -54,7 +109,7 @@ default is `false`.
   `.mpt-lane.json`, the state overlay, the `orca` config block and
   `MPT_NO_ORCA`.
 
-### Fixed
+#### Fixed
 
 - Git operations strip inherited `GIT_DIR`/`GIT_WORK_TREE` so `-C` cannot be
   retargeted; `GIT_INDEX_FILE` remains inherited for pre-commit approval checks.

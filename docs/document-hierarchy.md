@@ -1,8 +1,9 @@
 # Document hierarchy
 
-> 1.13 owns Orca/worktree lanes plus this document hierarchy (Phase 1). The TDD
-> flow is a **1.14 preview**: it stays behind `orca.tdd: true` and defaults to
-> `false`, so a 1.13 workspace keeps the ordinary claim → evidence → accept loop.
+> 1.13 owns Orca/worktree lanes plus this document hierarchy (Phase 1). 1.14
+> promotes TDD to the default flow for non-ops milestones: `orca.tdd: false`
+> disables it, a TODO frontmatter `tdd: false` opts one milestone out, and ops
+> repos are exempt.
 
 The state machine reads a small, typed set of Markdown documents. New folders
 should not be invented: if a document does not fit one of these, it is a runtime
@@ -15,7 +16,7 @@ note (a question, an evidence log or a message), not a new source of truth.
 | `docs/decisions/D-<n>-<slug>.md` | `plan`, `main` | plan/main | durable decisions with context and consequences |
 | `docs/proposals/P-<n>-<slug>.md` | `plan`, `main` | plan/main | proposals; accepted ones become a decision/TODO and commit |
 | `docs/architecture.md`, `docs/contracts/**` | `plan`, `main` | plan/main | high-level design and cross-repo contracts |
-| `docs/milestones/<M>/handoff.md` | machine | red `evidence_run` (`test`) | TDD handoff (1.14 preview) |
+| `docs/milestones/<M>/handoff.md` | machine | red `evidence_run` (`test`) | TDD handoff (1.14 default; `tdd: false` opt-out) |
 | `docs/agent-questions.md` | machine | `ask` / `answer` / `close` | question lifecycle |
 | `docs/evidence/Mn.jsonl` | machine | `evidence_run` | tracked evidence log |
 
@@ -25,8 +26,9 @@ note (a question, an evidence log or a message), not a new source of truth.
 - `todo` may write its bound repo except `PLAN.md`, `TODO-*.md`, evidence and
   `/docs/decisions/**`, `/docs/proposals/**`, `/docs/architecture.md`,
   `/docs/contracts/**` (deny wins over `**`).
-- `test` may write tests/test data and `docs/milestones/**/handoff.md`; every
-  other document path is denied.
+- `test` may write tests/test data; `docs/milestones/**/handoff.md` is written
+  by the tool and denied to direct `todo`/`test` edits. Every other document
+  path is denied.
 - `docs/agent-questions.md` and `docs/evidence/**` are machine-managed for every
   agent role.
 
@@ -57,10 +59,12 @@ only then records the merge commit. A TODO without a command is refused unless
 main/user explicitly `force` (which is logged). `record` mode is for an external
 merge that already landed.
 
-## TDD handoff (1.14 preview)
+## TDD handoff (1.14 default)
 
-With `orca.tdd: true`, the red `test` worker runs `evidence_run` and the tool
-writes `docs/milestones/<M>/handoff.md`:
+TDD is on by default for non-ops milestones. `orca.tdd: false` disables it for
+the program, a TODO frontmatter `tdd: false` opts one milestone out, and ops
+repos are exempt. When TDD is on, the red `test` worker runs `evidence_run` and
+the tool writes `docs/milestones/<M>/handoff.md`:
 
 - milestone and repo;
 - the red evidence id and verify command;
@@ -68,11 +72,20 @@ writes `docs/milestones/<M>/handoff.md`:
 - every test file declared by the TODO with its sha256;
 - open questions and any plan/main-accepted test changes.
 
-`agent_spawn(todo, tdd_phase=green)` and `agent_spawn(test, tdd_phase=verify)`
-re-hash the declared test files. A changed, added or missing test is a hard
-error unless plan/main pass `handoff_note`; the reason is appended to the
-handoff. A forced `milestone_accept(force=true)` in TDD mode also requires a
-note, which is recorded in the TODO acceptance log.
+`plan` reviews that handoff and then spawns the todo worker for green with
+`agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`; the
+core refuses the green spawn without `red_reviewed=true`.
+`agent_spawn(test, tdd_phase=verify)` re-hashes the declared test files. A
+changed, added or missing test is a hard error unless plan/main pass
+`handoff_note`; the reason is appended to the handoff. A forced
+`milestone_accept(force=true)` in TDD mode also requires a note, which is
+recorded in the TODO acceptance log.
+
+A rejected milestone returns to the same todo worker in the same lane and its
+`tdd_phase` resets to `green`. A verify failure goes through the same plan-led
+reject/rework path: mpt does not rerun verify until it turns green. Flaky tests
+are reported to plan, who decides whether to quarantine them (and records the
+reason in the TODO or handoff).
 
 ## Templates
 

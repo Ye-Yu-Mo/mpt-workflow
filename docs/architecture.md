@@ -114,15 +114,24 @@ outside Orca the queue + dashboard relay behave exactly as before.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
   falls back to asking the parent. Long-lived plan/ops use `--keep-open`;
   todo/test workers are disposable.
-- **TDD (1.14 preview, default off).** With `orca.tdd: true`, plan spawns `test`
-  (red), then `todo` (green), then `test` (verify), then accepts. The red
+- **TDD (1.14 default; non-ops milestones).** TDD is on by default for non-ops
+  milestones. `orca.tdd: false` disables it, a TODO frontmatter `tdd: false`
+  opts one milestone out, and ops repos are exempt. Plan spawns `test` (red),
+  then `todo` (green), then `test` (verify), then accepts. The red
   `evidence_run` writes `docs/milestones/<M>/handoff.md` with the acceptance→test
   map, the red evidence id and the sha256 of every test file declared by the
-  TODO. The green and verify handoffs refuse a changed test unless plan/main pass
-  `handoff_note`; an accepted change is appended to the handoff. `test` writes
-  only tests plus that handoff; `plan`/`main` still own `milestone_accept`, and a
-  forced accept in TDD mode requires a note. When `orca.tdd` is false (the 1.13
-  default) no TDD phase is inferred and the red/green/verify gates stay dormant.
+  TODO. Plan reviews that handoff and then must pass
+  `agent_spawn(todo, tdd_phase="green", red_reviewed=true)`; the core refuses a
+  green spawn without it. The green and verify handoffs refuse a changed test
+  unless plan/main pass `handoff_note`; an accepted change is appended to the
+  handoff. `test` writes only tests plus that handoff; `plan`/`main` still own
+  `milestone_accept`, and a forced accept in TDD mode requires a note. A
+  rejected milestone returns to the same todo worker in the same lane and
+  `tdd_phase` resets to `green`; a verify failure uses the same plan-led
+  reject/rework path, never an automatic rerun-until-green. Flaky tests are
+  reported to plan, who decides whether to quarantine them. With `orca.tdd:
+  false` or a TODO `tdd: false`, no TDD phase is inferred and the
+  red/green/verify gates stay dormant.
 - **Lanes.** One worktree lane per `(repo, milestone)`. The lane has its own
   branch, TODO/evidence, staged approval snapshot and commit trailer
   (`Mpt-Lane`). `.mpt-root` / `.mpt-lane.json` attach the worktree to the
@@ -141,7 +150,7 @@ Lane runtime state lives under `.workflow/runtime/orca/` and
 | `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**` (including decisions/proposals/architecture/contracts), `MS-*/**`; no source, no other repos |
 | `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`, evidence and high-level docs (`docs/decisions/**`, `docs/proposals/**`, `docs/architecture.md`, `docs/contracts/**`); no umbrella |
 | `ops` | `ops@repo` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones |
-| `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures) and `docs/milestones/**/handoff.md`; no source, no other docs, no PLAN/TODO status, no self-accept |
+| `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures); the handoff is written by the tool, not by direct edit; no source, no other docs, no PLAN/TODO status, no self-accept |
 | `user` | `user` | everything |
 
 `main` may write additional Markdown in a component repo when the repo-relative

@@ -147,6 +147,7 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: 'docs/evidence/**' },
+      { base: 'repo', glob: 'docs/milestones/**/handoff.md' },
     ],
   },
 
@@ -169,6 +170,7 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: 'docs/evidence/**' },
+      { base: 'repo', glob: 'docs/milestones/**/handoff.md' },
     ],
   },
 };

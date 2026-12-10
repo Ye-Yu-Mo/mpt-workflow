@@ -64,7 +64,11 @@ export interface OrcaConfig {
   lanes?: boolean;
   lanes_for_ops?: boolean;
   auto_add_repos?: boolean;
-  /** TDD preview (1.14): red (test) → green (todo) → verify (test) → accept. Default false. */
+  /**
+   * TDD flow (1.14 default on): red (test) → green (todo) → verify (test) →
+   * accept. `false` disables it globally; a TODO's `tdd: false` opts one
+   * milestone out, and ops repos are exempt unless their TODO opts in.
+   */
   tdd?: boolean;
   spawn?: OrcaSpawnConfig;
   mail?: OrcaMailConfig;
@@ -102,6 +106,11 @@ export interface LaneState {
   merged_sha?: string;
   /** TDD phase for the current lane handoff. */
   tdd_phase?: 'red' | 'green' | 'verify' | 'commit';
+  /** Frozen red-phase test hashes; runtime-only, not agent-writable. */
+  handoff_hashes?: Record<string, string>;
+  /** True once a red handoff was recorded (an empty pin is still a pin). */
+  handoff_recorded?: boolean;
+  handoff_red_evidence?: string;
   created_at: string;
   updated_at: string;
   error?: string;

@@ -17,14 +17,18 @@ larger feature surface.
       dry run is safe for CI; `--live` is manual and approval-gated.
 - [ ] Release 1.13.0 and publish the npm package.
 
-## 1.14 — TDD preview
+## 1.14 — TDD default flow
 
 - [x] `test` role and TDD flow (red → green → verify → commit) behind
-      `orca.tdd: true` (default off in 1.13).
+      `orca.tdd: true` in the 1.13 preview.
 - [x] test-file hash freeze, structured `docs/milestones/Mn/handoff.md`,
       force+reason audit.
-- [ ] Flip `orca.tdd` to on by default after the preview period.
-- [ ] TDD phase UI and docs promoted from preview to the main flow.
+- [x] Flip TDD on by default for non-ops milestones: `orca.tdd: false` disables,
+      TODO frontmatter `tdd: false` opts a milestone out, ops repos are exempt.
+- [x] TDD phase UI and docs promoted from preview to the main flow: dashboard
+      lane cards/milestone chips/Agents-Lanes panel, CLI status and the skills.
+- [x] `red_reviewed=true` gate on `agent_spawn(todo, tdd_phase="green")`.
+- [ ] Release 1.14.0.
 - [ ] Phase 2: `doc_layout`, PLAN/TODO migration, per-question files.
 
 ## 0.4 — hardening and first release

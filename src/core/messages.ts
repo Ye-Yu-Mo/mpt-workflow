@@ -39,6 +39,8 @@ export interface DeliveryRecord {
   type?: string;
   state: 'pending' | 'delivered' | 'failed' | 'replied';
   at: string;
+  /** Number of delivery attempts (failed deliveries may be retried). */
+  attempts?: number;
   error?: string;
   replied_at?: string;
 }
