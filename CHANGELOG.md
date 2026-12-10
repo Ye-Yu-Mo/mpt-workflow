@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-10
+
 ### 1.14 — TDD default flow
 
 1.14 promotes the `test` role and the TDD flow (red → green → verify → commit)
 from preview to the default milestone flow for non-ops repos. TDD is on by
 default: `orca.tdd: false` disables it for the program, a TODO frontmatter
-`tdd: false` opts one milestone out, and ops repos are exempt. The package
-version is bumped by the release PR.
+`tdd: false` opts one milestone out, and ops repos are exempt. 1.14.0 also
+ships the 1.13 Orca orchestration and worktree-lane work below.
 
 #### Added
 
@@ -950,7 +952,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.8...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.8...v1.14.0
 [1.12.8]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...v1.12.8
 [1.12.7]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...v1.12.7
 [1.12.6]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...v1.12.6

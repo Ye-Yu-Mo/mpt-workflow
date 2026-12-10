@@ -15,7 +15,7 @@ larger feature surface.
 - [x] Dashboard/CLI visibility; skill and contract updates.
 - [x] Disposable Orca smoke (`scripts/orca-smoke.mjs`, `docs/orca-smoke.md`):
       dry run is safe for CI; `--live` is manual and approval-gated.
-- [ ] Release 1.13.0 and publish the npm package.
+- [x] 1.13 ships in the 1.14.0 release (no separate 1.13.0 tag).
 
 ## 1.14 — TDD default flow
 
@@ -28,7 +28,7 @@ larger feature surface.
 - [x] TDD phase UI and docs promoted from preview to the main flow: dashboard
       lane cards/milestone chips/Agents-Lanes panel, CLI status and the skills.
 - [x] `red_reviewed=true` gate on `agent_spawn(todo, tdd_phase="green")`.
-- [ ] Release 1.14.0.
+- [x] Release 1.14.0 (tag `v1.14.0`; npm publish is a manual step).
 - [ ] Phase 2: `doc_layout`, PLAN/TODO migration, per-question files.
 
 ## 0.4 — hardening and first release
