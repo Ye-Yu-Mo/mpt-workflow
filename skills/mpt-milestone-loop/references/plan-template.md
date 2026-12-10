@@ -1,7 +1,8 @@
 # PLAN.md template
 
 The parser needs a title and at least one milestone. Everything else is for
-humans and agents.
+humans and agents. Write this as `<repo>/PLAN.md`, or `<repo>/docs/PLAN.md`
+when the repo uses `doc_layout: docs`.
 
 ```markdown
 # PLAN: <repo> — <phase or theme>

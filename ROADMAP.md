@@ -29,7 +29,17 @@ larger feature surface.
       lane cards/milestone chips/Agents-Lanes panel, CLI status and the skills.
 - [x] `red_reviewed=true` gate on `agent_spawn(todo, tdd_phase="green")`.
 - [x] Release 1.14.0 (tag `v1.14.0`; npm publish is a manual step).
-- [ ] Phase 2: `doc_layout`, PLAN/TODO migration, per-question files.
+
+## 1.15 — documentation layout (Phase 2)
+
+- [x] `doc_layout: flat | docs` (program-wide with a per-repo override); `flat`
+      stays the default.
+- [x] docs layout: `docs/PLAN.md`, `docs/TODO-Mn.md`, and one question per file
+      under `docs/questions/` with a generated `docs/agent-questions.md` index.
+- [x] `mpt-workflow migrate --docs` preview/apply: moves documents, splits the
+      question board, sets `doc_layout`, is idempotent and journaled.
+- [x] ACL, hooks, status/doctor, the file API and lane worktrees follow the
+      effective layout; half-migrated repos stay readable with a doctor warning.
 
 ## 0.4 — hardening and first release
 

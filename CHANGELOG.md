@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 1.15 — documentation layout (Phase 2)
+
+- Added optional `doc_layout: flat | docs` in `program.yaml`, with a per-repo
+  override. `flat` stays the default; existing workspaces are unchanged.
+- In `docs` layout, PLAN/TODO live under `docs/` and each question is a file in
+  `docs/questions/<id>.md`; `docs/agent-questions.md` becomes a generated,
+  deterministic index. Formats, status labels and ACLs are unchanged.
+- `mpt-workflow migrate --docs` previews the conversion; `--apply` moves
+  PLAN/TODO, splits the question board, regenerates the index and sets
+  `doc_layout: docs` (no auto-commit, idempotent, journaled rollback).
+- Discovery falls back read-only to the other layout for half-migrated repos;
+  `doctor` reports `doc-layout-mixed` and invalid `doc_layout` values.
+- Added a docs-layout example and coverage for ACL, hooks, questions, lanes,
+  file API and migration.
+- Orca terminal tabs are named `repo · role · progress` on `bootstrap` and
+  `agent_spawn` via `orca terminal rename`; `orca.session_names: false`
+  disables it.
+
 ## [1.14.0] - 2026-12-10
 
 ### 1.14 — TDD default flow

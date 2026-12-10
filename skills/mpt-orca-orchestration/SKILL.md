@@ -34,7 +34,10 @@ bootstrap(role="todo", repo="repo-a", milestone="M3", reservation="res-...")
   refused; do not self-declare another role.
 - A manual tab may bootstrap without a reservation, but a live binding for the
   same actor is refused unless `takeover=true`.
-- `bootstrap` returns the Orca mailbox, lane, unread mail and ACL.
+- `bootstrap` returns the Orca mailbox, lane, unread mail and ACL. It also
+  renames the terminal tab to `repo · role · progress` (disabled by
+  `orca.session_names: false`), and `agent_spawn` names new worker tabs the
+  same way.
 
 ## Messages
 
@@ -66,7 +69,8 @@ agent_spawn(role="todo", repo="repo-a", milestone="M3",
 
 ## Lane lifecycle
 
-1. Plan writes and commits `PLAN.md` / `TODO-Mn.md` on canonical.
+1. Plan writes and commits `PLAN.md` / `TODO-Mn.md` on canonical (or
+   `docs/PLAN.md` / `docs/TODO-Mn.md` when `doc_layout: docs`).
 2. In TDD mode (the 1.14 default) plan spawns `test` red first, then `todo`
    green with `red_reviewed=true`; otherwise plan spawns `todo` directly.
 3. Worker `bootstrap` → `milestone_claim` → implement → `evidence_run` →

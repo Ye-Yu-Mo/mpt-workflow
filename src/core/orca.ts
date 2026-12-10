@@ -614,6 +614,9 @@ export function startWorker(input: {
   effort?: string;
   run?: string;
   task?: string;
+  /** Terminal tab title applied after start (creation flags are rejected for
+   *  existing worktrees, so this uses `terminal rename`). */
+  displayName?: string;
   cfg?: OrcaConfig;
   timeoutMs?: number;
 }): { worker?: OrcaWorkerStart; error?: string; raw?: unknown; failedStage?: string } {
@@ -656,6 +659,21 @@ export function startWorker(input: {
     'dispatchId',
     'dispatch',
   ]);
+  const handle = pick<string>(res.json, [
+    'result.terminal',
+    'result.launch.outcome.handle',
+    'result.handle',
+    'launch.outcome.handle',
+  ]);
+  const chatSession = pick<string>(res.json, [
+    'result.launch.outcome.sessionId',
+    'result.sessionId',
+    'launch.outcome.sessionId',
+  ]);
+  if (input.displayName) {
+    if (handle) renameTerminal(handle, input.displayName, input.cfg);
+    else if (chatSession) renameChat(chatSession, input.displayName, input.cfg);
+  }
   return {
     worker: {
       dispatch: dispatch ? String(dispatch) : undefined,
@@ -666,12 +684,7 @@ export function startWorker(input: {
         'runId',
         'run',
       ]),
-      handle: pick<string>(res.json, [
-        'result.terminal',
-        'result.launch.outcome.handle',
-        'result.handle',
-        'launch.outcome.handle',
-      ]),
+      handle,
       kind: pick<string>(res.json, [
         'result.mode',
         'result.launch.outcome.kind',
@@ -684,6 +697,37 @@ export function startWorker(input: {
     },
     raw: res.json,
   };
+}
+
+/**
+ * Set a terminal tab title in Orca. Best effort: naming is cosmetic and must
+ * not fail a spawn or bootstrap.
+ */
+export function renameTerminal(
+  handle: string,
+  title: string,
+  cfg?: OrcaConfig,
+): { ok: boolean; error?: string } {
+  if (!handle.startsWith('term_') || !title.trim()) return { ok: false };
+  const res = runOrca(['terminal', 'rename', '--terminal', handle, '--title', title, '--json'], {
+    cfg,
+    timeoutMs: Math.min(orcaConfigTimeout(cfg), 8_000),
+  });
+  return { ok: res.ok, error: res.ok ? undefined : res.error };
+}
+
+/** Rename an Orca chat tab. Best effort, like `renameTerminal`. */
+export function renameChat(
+  sessionId: string,
+  name: string,
+  cfg?: OrcaConfig,
+): { ok: boolean; error?: string } {
+  if (!sessionId.trim() || !name.trim()) return { ok: false };
+  const res = runOrca(['chat', 'rename', '--session', sessionId, '--name', name, '--json'], {
+    cfg,
+    timeoutMs: Math.min(orcaConfigTimeout(cfg), 8_000),
+  });
+  return { ok: res.ok, error: res.ok ? undefined : res.error };
 }
 
 export function stopWorker(

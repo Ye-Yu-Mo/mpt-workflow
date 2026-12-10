@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { loadConfig, saveConfig } from '../src/core/config.js';
 import { Workflow } from '../src/core/workflow.js';
 
 const CLI = path.resolve(process.cwd(), 'dist/cli.js');
@@ -661,4 +662,90 @@ test('WF_ALLOW_PATHS exempts only the named paths', { skip: !fs.existsSync(CLI) 
     assert.match(String(err.stderr), /影响文件/);
     assert.match(String(err.stderr), /mpt-workflow commit/);
   }
+});
+
+test('docs layout: hooks validate docs/PLAN.md and docs/TODO-Mn.md', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-hook-docs-'));
+  const abs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(abs, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(abs, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'TODO-M1.md'),
+    '# TODO-M1: first\n\n> 状态：待实现\n\n- **影响文件**：\n  - `src/lib.rs`\n\n## 验收标准\n\n- [ ] 测试通过\n',
+  );
+  fs.writeFileSync(path.join(abs, 'src', 'lib.rs'), 'fn f() {}\n');
+  for (const args of [
+    ['init', '-q'],
+    ['config', 'user.email', 't@example.com'],
+    ['config', 'user.name', 't'],
+    ['add', '-A'],
+    ['commit', '-qm', 'init'],
+  ]) {
+    git(abs, args);
+  }
+  execFileSync(
+    process.execPath,
+    [CLI, 'init', '--root', root, '--repo', 'repo-a', '--install-hooks'],
+    {
+      encoding: 'utf8',
+    },
+  );
+  const cfg = loadConfig(root);
+  assert.ok(cfg);
+  cfg.doc_layout = 'docs';
+  saveConfig(root, cfg);
+
+  const validTodo = fs.readFileSync(path.join(abs, 'docs', 'TODO-M1.md'), 'utf8');
+  assert.equal(
+    hookStatus('plan', 'repo-a', abs, 'Write', {
+      file_path: path.join(abs, 'docs', 'TODO-M1.md'),
+      content: validTodo,
+    }).status,
+    0,
+  );
+  assert.equal(
+    hookStatus('todo', 'repo-a', abs, 'Write', {
+      file_path: path.join(abs, 'docs', 'PLAN.md'),
+      content: '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+    }).status,
+    2,
+  );
+  assert.equal(
+    hookStatus('plan', 'repo-a', abs, 'Write', {
+      file_path: path.join(abs, 'docs', 'questions', 'Q-repo-a-1.md'),
+      content: '## Q-repo-a-1 [open] to: PLAN\n',
+    }).status,
+    2,
+  );
+  const redirect = hookStatus('plan', 'repo-a', abs, 'Bash', {
+    command: 'echo x > docs/TODO-M1.md',
+  });
+  assert.equal(redirect.status, 2);
+  assert.match(redirect.stderr, /Write\/Edit/);
+});
+
+test('agent Bash cannot run init or migrate', { skip: !fs.existsSync(CLI) }, () => {
+  const { abs } = fixture();
+  for (const command of [
+    'mpt-workflow migrate --docs --apply',
+    'mpt-workflow --root . migrate --docs --apply',
+    'mpt-workflow --root . approve ap-x',
+    'mpt-workflow init --root . --install-hooks',
+    'mpt-workflow \\\n migrate --docs --apply',
+    'mpt-workflow --root . \\\n migrate --docs --apply',
+  ]) {
+    const r = hookStatus('todo', 'repo-a', abs, 'Bash', { command });
+    assert.equal(r.status, 2, command);
+    assert.match(r.stderr, /用户操作/);
+  }
+  const gitContinuation = hookStatus('todo', 'repo-a', abs, 'Bash', {
+    command: 'git \\\n commit -m x',
+  });
+  assert.equal(gitContinuation.status, 2);
 });

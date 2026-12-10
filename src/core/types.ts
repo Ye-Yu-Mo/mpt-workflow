@@ -26,6 +26,13 @@ export type QuestionStatus = 'open' | 'answered' | 'applied' | 'closed' | 'cance
 
 export type PhaseStatus = 'planned' | 'active' | 'accepted' | 'done';
 
+/**
+ * Document layout. `flat` is PLAN.md/TODO-Mn.md at the repo root (the 1.0
+ * contract); `docs` moves them under `docs/` and stores questions one file at
+ * a time. Selected by `program.yaml` `doc_layout`; absent means `flat`.
+ */
+export type DocLayout = 'flat' | 'docs';
+
 export interface RepoConfig {
   id: string;
   path: string;
@@ -34,6 +41,8 @@ export interface RepoConfig {
   notes?: string;
   /** Optional Orca repo id; otherwise resolved by matching the canonical path. */
   orca_repo_id?: string;
+  /** Per-repo layout override; defaults to the program-level value. */
+  doc_layout?: DocLayout;
 }
 
 export interface OrcaSpawnConfig {
@@ -70,6 +79,8 @@ export interface OrcaConfig {
    * milestone out, and ops repos are exempt unless their TODO opts in.
    */
   tdd?: boolean;
+  /** Rename Orca terminal tabs/tabs on bootstrap and worker start (default true). */
+  session_names?: boolean;
   spawn?: OrcaSpawnConfig;
   mail?: OrcaMailConfig;
   timeout_ms?: number;
@@ -181,6 +192,8 @@ export interface ProgramConfig {
   governance?: { require_intake?: boolean };
   /** Optional Orca orchestration settings. */
   orca?: OrcaConfig;
+  /** Program-wide document layout; absent means `flat`. */
+  doc_layout?: DocLayout;
 }
 
 export interface OptionItem {

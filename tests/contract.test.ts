@@ -167,6 +167,9 @@ phases:
   assert.equal(cfg.phases[0].title, 'P1');
   assert.equal(cfg.phases[0].status, 'planned');
   assert.deepEqual(cfg.phases[0].exit_criteria, []);
+  // doc_layout is additive; absent means flat.
+  assert.equal(cfg.doc_layout, undefined);
+  assert.equal(cfg.repos[0].doc_layout, undefined);
 });
 
 test('generated schemas match the tool inventory', () => {

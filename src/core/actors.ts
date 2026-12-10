@@ -18,6 +18,14 @@ export function actorKey(a: Actor): string {
   return a.lane ? `${a.role}@${a.repo}/${a.lane}` : `${a.role}@${a.repo}`;
 }
 
+/** Human/Orca-facing title for a session tab: `repo · role · progress`. */
+export function sessionTitle(a: Actor, progress?: string): string {
+  if (a.role === 'user') return 'user';
+  if (a.role === 'system') return 'system';
+  const repo = a.repo ?? 'root';
+  return [repo, a.role, progress?.trim()].filter(Boolean).join(' · ');
+}
+
 /** Parse `role`, `role@repo`, or `role@repo/M3`. */
 export function parseActor(s: string): Actor {
   const text = String(s || '').trim();

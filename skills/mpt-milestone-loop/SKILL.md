@@ -24,7 +24,10 @@ If you are not sure which role you are: `bootstrap(...)`, then `status`.
 ## Before writing anything
 
 1. Read `status`, `next`, `doctor`, `questions`, `inbox`.
-2. Check `PLAN.md` and the TODO list. Do not create a duplicate milestone.
+2. Check the PLAN and TODO list. In the default layout they are `PLAN.md` and
+   `TODO-Mn.md`; with `doc_layout: docs` they are `docs/PLAN.md` and
+   `docs/TODO-Mn.md`. Trust `status`/`next` for the effective paths. Do not
+   create a duplicate milestone.
 3. Confirm the contract version/SHA and the current phase.
 4. If a user-owned decision is open, stop; see `mpt-main-intake`.
 5. If `governance.require_intake: true`, a new milestone/TODO needs an
@@ -50,8 +53,8 @@ hint; the TODO/state tools are authoritative.
 
 ## TODO
 
-Use [references/todo-template.md](references/todo-template.md). The pretool hook
-requires:
+Use [references/todo-template.md](references/todo-template.md). In the `docs`
+layout the file is `docs/TODO-Mn.md`. The pretool hook requires:
 
 - `# TODO-Mn: title` matching the filename;
 - a valid `> 状态：...` or frontmatter `status:`;

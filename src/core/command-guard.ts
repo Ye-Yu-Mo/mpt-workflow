@@ -30,9 +30,15 @@ const MUTATION_RULES: [RegExp, string][] = [
   [/\bgit\s+push\b/i, 'git push'],
 ];
 
+/** Join shell line continuations before scanning; the shell runs them as one
+ *  command, so `git \` + newline + `commit` must be seen as `git commit`. */
+export function normalizeGuardText(command: string): string {
+  return command.replace(/\\\r?\n/g, ' ');
+}
+
 /** A remote shell command that also contains a mutation verb is refused. */
 export function opsMutationReason(command: string): OpsMutationMatch | null {
-  const cmd = command.trim();
+  const cmd = normalizeGuardText(command).trim();
   if (!cmd) return null;
   for (const [re, reason] of MUTATION_RULES) {
     if (re.test(cmd)) return { reason };
@@ -219,6 +225,7 @@ function gitSubReadOnly(sub: string, rest: string[]): boolean {
  * for shell wrappers.
  */
 export function gitMutationReason(command: string): string | null {
+  command = normalizeGuardText(command);
   if (/\b--no-verify\b/i.test(command) || /\bcore\.hooksPath\b/i.test(command)) {
     return 'git --no-verify/core.hooksPath';
   }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { alternateDocPaths, type DocLayout, docPaths } from './doc-layout.js';
 import { ensureDir, exists, readText, writeAtomic } from './fsutil.js';
 import {
   appendToSection,
@@ -89,12 +90,12 @@ export function statusLabel(s: MilestoneStatus): string {
   return STATUS_LABEL[s];
 }
 
-export function listTodoFiles(repoAbs: string): string[] {
+function todoRelsIn(dir: string, prefix: string): string[] | null {
   let names: string[] = [];
   try {
-    names = fs.readdirSync(repoAbs);
+    names = fs.readdirSync(dir);
   } catch {
-    return [];
+    return null;
   }
   return names
     .filter((n) => /^TODO-M\d+\.md$/.test(n))
@@ -102,7 +103,34 @@ export function listTodoFiles(repoAbs: string): string[] {
       const na = Number(/M(\d+)/.exec(a)?.[1] || 0);
       const nb = Number(/M(\d+)/.exec(b)?.[1] || 0);
       return na - nb;
-    });
+    })
+    .map((n) => `${prefix}${n}`);
+}
+
+/**
+ * TODO files for a repo, as repo-relative POSIX paths. `flat` scans the repo
+ * root; `docs` scans `docs/`. A missing/empty configured directory falls back
+ * to the other layout so a half-finished migration stays visible; writes never
+ * use the fallback.
+ */
+export function listTodoFilesDetailed(
+  repoAbs: string,
+  layout: DocLayout = 'flat',
+): { files: string[]; fallback: boolean } {
+  const primary = docPaths(layout);
+  const primaryDir = primary.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
+  const primaryPrefix = primary.layout === 'docs' ? 'docs/' : '';
+  const found = todoRelsIn(primaryDir, primaryPrefix);
+  if (found?.length) return { files: found, fallback: false };
+  const alt = alternateDocPaths(layout);
+  const altDir = alt.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
+  const altPrefix = alt.layout === 'docs' ? 'docs/' : '';
+  const altFiles = todoRelsIn(altDir, altPrefix) ?? found ?? [];
+  return { files: altFiles, fallback: altFiles.length > 0 };
+}
+
+export function listTodoFiles(repoAbs: string, layout: DocLayout = 'flat'): string[] {
+  return listTodoFilesDetailed(repoAbs, layout).files;
 }
 
 function parseFileList(raw: string): string[] {
@@ -249,10 +277,18 @@ export interface PlanDoc {
   phase?: string;
   milestoneIds: string[];
   milestoneTitles: Record<string, string>;
+  /** True when the configured layout file was missing and discovery used the
+   *  other layout (a half-finished migration). Never used for writes. */
+  fallback?: boolean;
 }
 
-export function parsePlan(repoAbs: string): PlanDoc | null {
-  const file = path.join(repoAbs, 'PLAN.md');
+export function parsePlan(repoAbs: string, layout: DocLayout = 'flat'): PlanDoc | null {
+  const paths = docPaths(layout);
+  const alt = alternateDocPaths(layout);
+  const primaryFile = path.join(repoAbs, ...paths.planRel.split('/'));
+  const altFile = path.join(repoAbs, ...alt.planRel.split('/'));
+  const fallback = !exists(primaryFile) && alt.planRel !== paths.planRel && exists(altFile);
+  const file = fallback ? altFile : primaryFile;
   if (!exists(file)) return null;
   const raw = readText(file);
   const fm = splitFrontMatter(raw);
@@ -289,6 +325,7 @@ export function parsePlan(repoAbs: string): PlanDoc | null {
     phase,
     milestoneIds: ids,
     milestoneTitles: titles,
+    ...(fallback ? { fallback: true } : {}),
   };
 }
 

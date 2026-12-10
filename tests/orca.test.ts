@@ -81,10 +81,12 @@ if (args[0] === 'orchestration' && args[1] === 'send') {
 }
 if (args[0] === 'orchestration' && args[1] === 'reply') out({ ok: true });
 if (args[0] === 'orchestration' && args[1] === 'worker-start') {
-  out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term-fake-1' } } } });
+  out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term_fake_1' } } } });
 }
 if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
 if (args[0] === 'orchestration' && args[1] === 'worker-show') out({ ok: true, result: { worker: { state: process.env.FAKE_WORKER_STATE || 'stopped' } } });
+if (args[0] === 'terminal' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
+if (args[0] === 'chat' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
 if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
 if (args[0] === 'worktree' && args[1] === 'create') {
   out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
@@ -886,6 +888,7 @@ test('TDD accept re-verifies test hashes and refuses drift unless forced', async
 test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it', () => {
   const { root, repoAbs } = repoFixture();
   const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-calls.jsonl');
   const laneAbs = path.join(root, 'fake-lane');
   git(repoAbs, ['worktree', 'add', '-q', '-b', 'fake-lane', laneAbs, 'HEAD']);
   withEnv(
@@ -894,6 +897,7 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       ORCA_CLI_COMMAND: cli,
       FAKE_REPO_PATH: repoAbs,
       FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
     },
     () => {
       const wf = new Workflow(root);
@@ -912,6 +916,15 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       assert.ok(fs.existsSync(path.join(laneAbs, '.mpt-root')));
       assert.ok(fs.existsSync(path.join(laneAbs, '.mpt-lane.json')));
       assert.ok(fs.existsSync(path.join(laneAbs, '.mcp.json')));
+
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const rename = calls.find((c) => c.args[0] === 'terminal' && c.args[1] === 'rename');
+      assert.ok(rename, 'spawn names the worker tab');
+      assert.equal(rename?.args[rename.args.indexOf('--title') + 1], 'repo-a · todo · M1');
 
       const stopped = wf.agentStop({
         caller: { role: 'main' },
@@ -1351,4 +1364,98 @@ test('a stale dispatch binding is freed when Orca reports the worker dead', () =
     else process.env.FAKE_WORKER_STATE = prevState;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('nameSession renames the Orca terminal to the actor title', () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-name-'));
+  const bin = fakeOrca(dir);
+  const log = path.join(dir, 'calls.jsonl');
+  const out = withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: bin,
+      ORCA_TERMINAL_HANDLE: 'term_name_test',
+      FAKE_ORCA_LOG: log,
+    },
+    () => wf.nameSession({ role: 'plan', repo: 'repo-a' }, 'term_name_test'),
+  );
+  assert.equal(out, true);
+  const calls = fs
+    .readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { args: string[] });
+  const rename = calls.find((c) => c.args[0] === 'terminal' && c.args[1] === 'rename');
+  assert.ok(rename, 'terminal rename was invoked');
+  assert.equal(rename?.args[rename.args.indexOf('--title') + 1], 'repo-a · plan · M1 待实现');
+  assert.equal(rename?.args[rename.args.indexOf('--terminal') + 1], 'term_name_test');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('session titles are stable per actor', async () => {
+  const { sessionTitle } = await import('../src/core/actors.js');
+  assert.equal(sessionTitle({ role: 'main' }, 'P2 active'), 'root · main · P2 active');
+  assert.equal(sessionTitle({ role: 'plan', repo: 'repo-a' }), 'repo-a · plan');
+  assert.equal(
+    sessionTitle({ role: 'todo', repo: 'repo-a', lane: 'M3' }, 'M3 实现中'),
+    'repo-a · todo · M3 实现中',
+  );
+});
+
+test('nameSession renames a chat session when there is no terminal', () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-chat-'));
+  const bin = fakeOrca(dir);
+  const log = path.join(dir, 'calls.jsonl');
+  const out = withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: bin,
+      ORCA_TERMINAL_HANDLE: undefined,
+      ORCA_AGENT_PANE: undefined,
+      ORCA_WORKSPACE_ID: undefined,
+      ORCA_PANE_KEY: 'pane-chat',
+      FAKE_PANE: 'pane-chat',
+      FAKE_ORCA_LOG: log,
+    },
+    () => wf.nameSession({ role: 'plan', repo: 'repo-a' }),
+  );
+  assert.equal(out, true);
+  const calls = fs
+    .readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { args: string[] });
+  const rename = calls.find((c) => c.args[0] === 'chat' && c.args[1] === 'rename');
+  assert.ok(rename, 'chat rename was invoked');
+  assert.equal(rename?.args[rename.args.indexOf('--session') + 1], 'sess-1');
+  assert.equal(rename?.args[rename.args.indexOf('--name') + 1], 'repo-a · plan · M1 待实现');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('orca.session_names=false disables session renaming', () => {
+  const { root } = repoFixture();
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error('missing config');
+  cfg.orca = { ...(cfg.orca || {}), enabled: true, session_names: false };
+  saveConfig(root, cfg);
+  const wf = new Workflow(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-noname-'));
+  const bin = fakeOrca(dir);
+  const log = path.join(dir, 'calls.jsonl');
+  const out = withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: bin,
+      ORCA_TERMINAL_HANDLE: 'term_noname',
+      FAKE_ORCA_LOG: log,
+    },
+    () => wf.nameSession({ role: 'plan', repo: 'repo-a' }, 'term_noname'),
+  );
+  assert.equal(out, false);
+  assert.ok(!fs.existsSync(log));
+  fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -1,6 +1,8 @@
 # TODO-Mn.md template
 
 The pretool hook validates this file before it lands. Use the exact markers.
+With `doc_layout: docs` the file lives at `<repo>/docs/TODO-Mn.md`; the heading
+and markers are unchanged.
 
 ```markdown
 # TODO-M1: <title>

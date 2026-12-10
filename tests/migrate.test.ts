@@ -102,3 +102,56 @@ test('CLI migrate is a preview unless --apply is passed', { skip: !fs.existsSync
   });
   assert.match(again, /已是最新/);
 });
+
+test('CLI migrate --docs previews without writing', { skip: !fs.existsSync(CLI) }, () => {
+  const root = legacyRoot(LEGACY);
+  const file = path.join(root, '.workflow/program.yaml');
+  const before = fs.readFileSync(file, 'utf8');
+  const out = execFileSync(process.execPath, [CLI, 'migrate', '--root', root, '--docs'], {
+    encoding: 'utf8',
+  });
+  assert.match(out, /docs 布局迁移预览/);
+  assert.match(out, /doc_layout: docs/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  const help = execFileSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' });
+  assert.match(help, /--docs/);
+});
+
+test('CLI migrate --docs does not touch config when docs migration conflicts', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-migrate-docs-'));
+  const abs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(abs, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(abs, 'PLAN.md'), '# PLAN: a\n\n| M | n |\n|---|---|\n| M1 | x |\n');
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'PLAN.md'),
+    '# PLAN: b\n\n| M | n |\n|---|---|\n| M1 | y |\n',
+  );
+  for (const args of [
+    ['init', '-q'],
+    ['config', 'user.email', 't@example.com'],
+    ['config', 'user.name', 't'],
+    ['add', '-A'],
+    ['commit', '-qm', 'init'],
+  ]) {
+    execFileSync('git', args, { cwd: abs, encoding: 'utf8' });
+  }
+  execFileSync(process.execPath, [CLI, 'init', '--root', root, '--repo', 'repo-a'], {
+    encoding: 'utf8',
+  });
+  const file = path.join(root, '.workflow/program.yaml');
+  const before = fs.readFileSync(file, 'utf8');
+  let status = 0;
+  try {
+    execFileSync(process.execPath, [CLI, 'migrate', '--root', root, '--docs', '--apply'], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+  } catch (e) {
+    status = (e as { status?: number }).status ?? -1;
+  }
+  assert.equal(status, 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /doc_layout/);
+});

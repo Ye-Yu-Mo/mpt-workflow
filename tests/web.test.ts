@@ -835,3 +835,53 @@ test('dashboard defaults TDD on when the orca block omits tdd', async () => {
     await server.close();
   }
 });
+
+test('file API serves docs-layout documents', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-web-docs-'));
+  const abs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(abs, 'docs', 'questions'), { recursive: true });
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'TODO-M1.md'),
+    '# TODO-M1: first\n\n> 状态：待实现\n\n- **影响文件**：\n  - `src/lib.rs`\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'questions', 'Q-repo-a-001.md'),
+    '## Q-repo-a-001 [open] to: PLAN\n',
+  );
+  git(abs, ['init', '-q']);
+  git(abs, ['config', 'user.email', 't@example.com']);
+  git(abs, ['config', 'user.name', 't']);
+  git(abs, ['add', '-A']);
+  git(abs, ['commit', '-qm', 'init']);
+  init({ root, program: 'web-docs', repos: ['repo-a'], adopt: true });
+  const { loadConfig, saveConfig } = await import('../src/core/config.js');
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error('missing config');
+  cfg.doc_layout = 'docs';
+  saveConfig(root, cfg);
+  const wf = new Workflow(root);
+  const server = await startWebServer(wf, 0);
+  try {
+    for (const rel of [
+      'docs/PLAN.md',
+      'docs/TODO-M1.md',
+      'docs/questions/Q-repo-a-001.md',
+      'docs/agent-questions.md',
+    ]) {
+      const res = await fetch(
+        `${server.url}/api/files?repo=repo-a&path=${encodeURIComponent(rel)}`,
+      );
+      assert.equal(res.status, 200, rel);
+    }
+    const leak = await fetch(
+      `${server.url}/api/files?repo=repo-a&path=${encodeURIComponent('../PLAN.md')}`,
+    );
+    assert.notEqual(leak.status, 200);
+  } finally {
+    await server.close();
+  }
+});

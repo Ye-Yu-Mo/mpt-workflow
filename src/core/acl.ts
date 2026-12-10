@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { type DocLayout, docPaths } from './doc-layout.js';
 import { realPath, relTo, within } from './fsutil.js';
 import { matchGlob } from './glob.js';
 import { isMarkdownPath } from './markdown-allow.js';
@@ -221,6 +222,11 @@ export function resolveScope(
   return { scope: 'outside', normalized: toPosix(real) };
 }
 
+export interface AclOptions {
+  /** Map docs-layout PLAN/TODO/questions paths onto the frozen flat rules. */
+  docLayout?: DocLayout;
+}
+
 export function checkAcl(
   role: Role,
   absPath: string,
@@ -229,6 +235,7 @@ export function checkAcl(
   repoAbs: string,
   allRepos: { id: string; abs: string }[] = [],
   mainMarkdownAllow: string[] = [],
+  opts: AclOptions = {},
 ): AclDecision {
   const acl = ACL[role];
   const { scope, normalized, ownerRepo } = resolveScope(absPath, root, repoId, repoAbs, allRepos);
@@ -249,7 +256,15 @@ export function checkAcl(
 
   // Filesystems on macOS/Windows are case-insensitive. Fold both sides so
   // `.Claude/settings.json` cannot slip past the `.claude/**` deny rule.
-  const matchPath = normalized.toLowerCase();
+  // In the docs layout, PLAN/TODO/questions map onto their frozen flat names
+  // so the rule table does not need a second copy.
+  const canonical = docPaths(opts.docLayout ?? 'flat').canonicalRel(normalized);
+  // `docs/questions/**` is mpt-reserved in every layout; a half-migrated repo
+  // must not let an agent hand-edit the per-question files.
+  const guarded = canonical.toLowerCase().startsWith('docs/questions/')
+    ? 'docs/agent-questions.md'
+    : canonical;
+  const matchPath = guarded.toLowerCase();
   const matches = (r: AclRule) => r.base === scope && matchGlob(matchPath, r.glob.toLowerCase());
 
   // main may write extra Markdown from a global whitelist, but never in the
@@ -260,6 +275,7 @@ export function checkAcl(
     '.mcp.json',
     '.workflow/**',
     'docs/agent-questions.md',
+    'docs/questions/**',
     'docs/evidence/**',
   ].some((g) => matchGlob(matchPath, g));
   if (

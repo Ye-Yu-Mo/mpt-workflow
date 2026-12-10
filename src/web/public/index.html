@@ -949,7 +949,7 @@ function renderRepos(st, lanes = []) {
     if (total === 0) {
       const hint = el('div', 'repo-meta');
       hint.style.marginTop = '6px';
-      hint.innerHTML = '先写 PLAN.md 的里程碑表或 TODO-M1.md，然后点刷新。';
+      hint.innerHTML = '先写 PLAN/TODO（flat: PLAN.md 与 TODO-M1.md；docs 布局: docs/PLAN.md 与 docs/TODO-M1.md），然后点刷新。';
       wrap.appendChild(hint);
     }
     if (openDetail && openDetail.repo === r.id) {
@@ -1068,7 +1068,7 @@ function renderQuestions(st) {
         <button class="btn ghost" data-act="relay" aria-label="复制 ${esc(q.id)} 转发文本">复制转发文本</button>
       </div>
       <div class="q-form${openForms.has(key) ? ' open' : ''}" id="q-form-${esc(key)}">
-        <textarea aria-label="回答内容" placeholder="写下决定（会写入 docs/agent-questions.md 的 answer 字段）">${esc(draft.answer)}</textarea>
+        <textarea aria-label="回答内容" placeholder="写下决定（会写入该问题的 answer 字段）">${esc(draft.answer)}</textarea>
         <input aria-label="resolution 位置" placeholder="resolution（回写 PLAN/TODO/decisions 的位置，可选）" value="${esc(draft.resolution)}" />
         <div class="row"><button class="btn primary" data-act="submit">提交回答</button><span class="repo-meta" data-msg></span></div>
       </div>`;
