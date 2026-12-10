@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+1.13 ships Orca orchestration, worktree lanes and documentation Phase 1
+(`docs/decisions`, `docs/proposals`, `docs/milestones`, ACL/owner rules). The
+`test` role and TDD flow are a 1.14 preview, behind `orca.tdd: true`; the 1.13
+default is `false`.
+
 ### Added
 
 - Orca-native orchestration: `bootstrap` registers the terminal/chat mailbox,
@@ -14,14 +19,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing relay format, and `ack_message` replies.
 - New MCP tools: `agent_spawn`, `agent_stop`, `agent_status`, `lane_merge`,
   `lane_release`.
-- **1.14 preview:** a `test` role and TDD flow (red → green → verify → commit)
-  behind `orca.tdd: true` (default **false** in 1.13). The role, tools and
-  evidence gates are present; the default path remains plan → todo → accept.
+- `test` role and the TDD flow as a 1.14 preview (`orca.tdd: true`): plan spawns
+  `test` (red) → `todo` (green) → `test` (verify) → `todo` (commit), then plan
+  accepts. `test` writes tests only. With the 1.13 default (`false`), the classic
+  todo flow remains primary; the red/green/verify gates are dormant.
 - Per-milestone worktree lanes: one lane per `(repo, milestone)`, `.mpt-root` /
   `.mpt-lane.json` discovery, lane-aware ACL/hooks/evidence/approvals, state
   overlay, and `Mpt-Lane` commit trailers.
 - Optional `orca` block in `program.yaml` (`enabled`, `hierarchy`, `lanes`,
-  `tdd`, spawn/mail settings). Outside Orca behavior is unchanged.
+  `tdd`, spawn/mail settings). Outside Orca behavior is unchanged; `tdd`
+  defaults to `false` in 1.13 (1.14 preview).
+- `scripts/orca-smoke.mjs`: dependency-free Orca smoke. It dry-runs by default
+  and `--live` exercises a disposable temp umbrella/repo, `orca repo add`, a
+  lane worktree, pointer preparation, a trivial supervised worker,
+  stop/release and worktree cleanup. See `docs/orca-smoke.md`.
+- `MPT_NO_ORCA=1` disables Orca detection for tests and offline sessions;
+  `ORCA_CLI_COMMAND` overrides the CLI. Both are now documented in the READMEs
+  and the 1.0 contract.
 
 ### Changed
 
@@ -30,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approvals record `lane_id`/`worktree_abs`/`branch`; commit scope and the
   pre-commit hook validate the lane worktree. Lane commits use a per-lane lock.
 - `status`/`next`/CLI/dashboard show lanes, agents and Orca delivery state.
+- The READMEs, `docs/design-1.0-contract.md` and `ROADMAP.md` document the
+  `test` role and TDD flow, `agent_spawn`/`agent_stop`/`agent_status`/
+  `lane_merge`/`lane_release`, worktree lanes with `.mpt-root` /
+  `.mpt-lane.json`, the state overlay, the `orca` config block and
+  `MPT_NO_ORCA`.
 
 ### Fixed
 
