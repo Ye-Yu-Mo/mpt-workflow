@@ -226,6 +226,9 @@ export interface TodoDoc {
   sha?: string;
   allowedFiles: string[];
   acceptance: string[];
+  /** TDD commands declared by the TODO (optional). */
+  testCommand?: string;
+  regressionCommand?: string;
   body: string;
   frontMatter: Record<string, unknown>;
 }

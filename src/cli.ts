@@ -72,7 +72,7 @@ function usage(): string {
   mpt-workflow orca status [--refresh] [--json]
   mpt-workflow orca stop <todo|test> [--lane LANE] [--repo NAME] [--milestone M] [--reason TEXT]
   mpt-workflow orca lane list [--json]
-  mpt-workflow orca lane merge <lane-id|repo> [--milestone M] [--mode local|record] [--merged-sha SHA]
+  mpt-workflow orca lane merge <lane-id|repo> [--milestone M] [--mode local|record] [--merged-sha SHA] [--force]
   mpt-workflow orca lane release <lane-id|repo> [--milestone M] [--force]
   mpt-workflow hook pretool|session-start|pre-commit
   mpt-workflow acl <role>
@@ -1115,6 +1115,7 @@ async function main() {
                 mode,
                 mergedSha:
                   typeof flags['merged-sha'] === 'string' ? flags['merged-sha'] : undefined,
+                force: boolFlag(flags, 'force'),
               });
             } catch (e) {
               throw new Error(

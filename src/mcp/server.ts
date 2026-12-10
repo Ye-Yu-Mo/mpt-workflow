@@ -1580,7 +1580,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'lane_merge',
       description:
-        '把已提交的 lane 分支合并回 canonical（main/user）。local 直接合并；record 记录外部已合并的 SHA。',
+        '把已提交的 lane 分支合并回 canonical（main/user）。local 先 merge --no-commit，跑 TODO 的「回归命令」/「测试命令」，通过才 commit；record 记录外部已合并的 SHA。',
       roles: ['main', 'user'],
       schema: {
         lane: z.string().optional(),
@@ -1588,6 +1588,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         milestone: z.string().optional(),
         mode: z.enum(['local', 'record']).optional(),
         merged_sha: z.string().optional(),
+        force: z.boolean().optional().describe('跳过回归（仅 main/user，需审计）'),
       },
       handler: (args, ctx) => {
         const lane = ctx.wf.laneMerge({
@@ -1597,6 +1598,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           milestone: args.milestone as string | undefined,
           mode: args.mode as 'local' | 'record' | undefined,
           mergedSha: args.merged_sha as string | undefined,
+          force: Boolean(args.force),
         });
         return `lane ${lane.lane_id} 已合并（${lane.merged_sha?.slice(0, 8) ?? '?'}）`;
       },

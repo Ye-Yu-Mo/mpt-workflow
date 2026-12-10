@@ -43,6 +43,20 @@ proposal tool.
 4. If rejected, keep the proposal as runtime history and say what would change
    the answer. Do not start implementation from a rejected proposal.
 
+## Lane merge (1.13)
+
+A TODO should declare the command that proves the milestone still works:
+
+```markdown
+- **回归命令**：`npm test`
+```
+
+`lane_merge` in `local` mode runs `git merge --no-commit` in canonical, executes
+that command, refuses to commit if it fails or leaves the worktree dirty, and
+only then records the merge commit. A TODO without a command is refused unless
+main/user explicitly `force` (which is logged). `record` mode is for an external
+merge that already landed.
+
 ## TDD handoff (1.14 preview)
 
 With `orca.tdd: true`, the red `test` worker runs `evidence_run` and the tool

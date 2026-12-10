@@ -73,8 +73,11 @@ agent_spawn(role="todo", repo="repo-a", milestone="M3",
 4. Plan `milestone_accept` (or `milestone_reject`).
 5. On accept, the worker calls `commit_request` (the approval binds the lane
    tree). User approves; the worker (or plan/main) calls `commit`.
-6. Main calls `lane_merge` to merge the lane branch into canonical, then
-   `lane_release` to remove the worktree.
+6. Main calls `lane_merge` to merge the lane branch into canonical. In `local`
+   mode it runs `git merge --no-commit`, executes the TODO's
+   `- **回归命令**：` (or `测试命令`), and only commits when the command exits 0.
+   A TODO without a command is refused unless main explicitly forces it.
+   Then `lane_release` removes the worktree.
 7. If rejected, rework in the same lane; do not start a second lane for the
    same milestone.
 

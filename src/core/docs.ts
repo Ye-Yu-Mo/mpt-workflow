@@ -190,6 +190,19 @@ export function parseTodo(fileAbs: string): TodoDoc | null {
     (fm.data.phase ? String(fm.data.phase) : undefined) ||
     /程序阶段[：:]\s*`?([Pp]\d+)`?/.exec(body)?.[1];
 
+  const fmTest = fm.data.test_command ?? fm.data.testCommand;
+  const fmRegression = fm.data.regression_command ?? fm.data.regressionCommand;
+  const bodyTest = /^\s*-\s*\*\*测试命令\*\*\s*[：:]\s*`?([^`\n]+)`?/m.exec(body)?.[1]?.trim();
+  const bodyRegression = /^\s*-\s*\*\*回归命令\*\*\s*[：:]\s*`?([^`\n]+)`?/m
+    .exec(body)?.[1]
+    ?.trim();
+  const testCommand =
+    typeof fmTest === 'string' && fmTest.trim() ? fmTest.trim() : bodyTest || undefined;
+  const regressionCommand =
+    typeof fmRegression === 'string' && fmRegression.trim()
+      ? fmRegression.trim()
+      : bodyRegression || undefined;
+
   const allowed = new Set<string>();
   for (const f of collectFilesUnder(body, /\*\*影响文件\*\*/)) allowed.add(f);
   for (const f of collectFilesUnder(body, /\*\*允许的既有文件改动\*\*/)) allowed.add(f);
@@ -221,6 +234,8 @@ export function parseTodo(fileAbs: string): TodoDoc | null {
     sha,
     allowedFiles: [...allowed],
     acceptance,
+    testCommand,
+    regressionCommand,
     body,
     frontMatter: fm.data,
   };

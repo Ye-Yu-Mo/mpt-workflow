@@ -67,7 +67,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `handoff_note` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
 | `agent_status` | all | `refresh` |
-| `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha` |
+| `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force` |
 | `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
 
 **Orca and TDD.** `test` is a first-class role, but the TDD flow is a 1.14

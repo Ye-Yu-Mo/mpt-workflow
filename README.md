@@ -240,7 +240,9 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 - `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
   a cross-Run refusal falls back to asking the parent plan. `agent_status`
   lists bindings, lanes and Orca workers; `lane_merge` (main/user) merges the
-  lane branch into canonical; `lane_release` removes the worktree and branch.
+  lane branch into canonical after running the TODO's `回归命令`/`测试命令`
+  (`git merge --no-commit` → regression → commit; no command requires main
+  `force`); `lane_release` removes the worktree and branch.
 
 Enable/disable in `.workflow/program.yaml`:
 

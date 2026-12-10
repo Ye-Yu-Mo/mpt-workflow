@@ -29,6 +29,9 @@ The pretool hook validates this file before it lands. Use the exact markers.
 
 ## 2. 测试计划
 
+- **测试命令**：`npm test`
+- **回归命令**：`npm test`（`lane_merge` 在合并后、提交前运行；失败会 abort）
+
 ## 3. 验收标准
 
 - [ ] `npm test` 通过

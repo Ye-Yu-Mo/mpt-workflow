@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1227,6 +1227,7 @@ export class Workflow {
     milestone?: string;
     mode?: 'local' | 'record';
     mergedSha?: string;
+    force?: boolean;
   }): LaneState {
     if (input.caller.role !== 'main' && input.caller.role !== 'user') {
       throw new Error('只有 main/user 能合并 lane');
@@ -1259,11 +1260,66 @@ export class Workflow {
       });
       return merged;
     }
+
+    const todo = this.requireTodo(lane.repo, lane.milestone);
+    const regression = todo.doc.regressionCommand || todo.doc.testCommand;
+    if (!regression && !input.force) {
+      throw new Error(
+        `TODO-${lane.milestone}.md 没有「回归命令」/「测试命令」；` +
+          'lane_merge 需要它先跑回归（main/user 可显式 force 跳过）',
+      );
+    }
     const message = `Merge lane ${lane.lane_id}\n\nMpt-Lane: ${lane.lane_id}\nMpt-Milestone: ${lane.milestone}`;
-    const merged = gitCmd(canonical, ['merge', '--no-ff', lane.branch, '-m', message]);
+    // Merge without committing, run the declared regression in the merged
+    // tree, and only then record the merge commit.
+    const merged = gitCmd(canonical, ['merge', '--no-ff', '--no-commit', lane.branch]);
     if (!merged.ok) {
       gitCmd(canonical, ['merge', '--abort']);
       throw new Error(`合并 lane 失败：${merged.err || merged.out}`);
+    }
+    if (/Already up to date/i.test(`${merged.out}\n${merged.err}`)) {
+      const rec = this.lanes.markMerged(lane.lane_id, this.gitInfo(canonical).head)!;
+      logEvent(this.root, {
+        role: input.caller.role as Role,
+        tool: 'lane_merge',
+        repo: lane.repo,
+        ok: true,
+        detail: { lane: lane.lane_id, sha: rec.merged_sha, already: true },
+      });
+      return rec;
+    }
+    if (regression && !input.force) {
+      try {
+        execFileSync('bash', ['-lc', regression], {
+          cwd: canonical,
+          encoding: 'utf8',
+          timeout: 600_000,
+          maxBuffer: 32 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (e) {
+        const err = e as { stdout?: string; stderr?: string; status?: number; message?: string };
+        gitCmd(canonical, ['merge', '--abort']);
+        const tail = [String(err.stdout ?? ''), String(err.stderr ?? '')]
+          .filter(Boolean)
+          .join('\n')
+          .slice(-2000);
+        throw new Error(
+          `合并回归失败（${regression} exit ${err.status ?? '?'}），已 abort；` +
+            `候选树未提交。${tail ? `\n${tail}` : (err.message ?? '')}`,
+        );
+      }
+      const unstaged = gitCmd(canonical, ['diff', '--name-only']);
+      const untracked = gitCmd(canonical, ['ls-files', '--others', '--exclude-standard']);
+      if ((unstaged.ok && unstaged.out.trim()) || (untracked.ok && untracked.out.trim())) {
+        gitCmd(canonical, ['merge', '--abort']);
+        throw new Error('回归命令修改了工作区（未暂存或未跟踪文件）；已 abort，请清理后重试');
+      }
+    }
+    const commit = gitCmd(canonical, ['commit', '-m', message]);
+    if (!commit.ok) {
+      gitCmd(canonical, ['merge', '--abort']);
+      throw new Error(`合并提交失败：${commit.err || commit.out}`);
     }
     const head = this.gitInfo(canonical).head;
     const rec = this.lanes.markMerged(lane.lane_id, head)!;
@@ -1272,7 +1328,12 @@ export class Workflow {
       tool: 'lane_merge',
       repo: lane.repo,
       ok: true,
-      detail: { lane: lane.lane_id, sha: head },
+      detail: {
+        lane: lane.lane_id,
+        sha: head,
+        regression: regression ?? null,
+        forced: Boolean(input.force),
+      },
     });
     return rec;
   }

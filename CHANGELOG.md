@@ -44,6 +44,10 @@ default is `false`.
 - Approvals record `lane_id`/`worktree_abs`/`branch`; commit scope and the
   pre-commit hook validate the lane worktree. Lane commits use a per-lane lock.
 - `status`/`next`/CLI/dashboard show lanes, agents and Orca delivery state.
+- `lane_merge` now runs the TODO's `回归命令`/`测试命令` on a `merge --no-commit`
+  candidate tree and only records the merge when it exits 0 and leaves no
+  unstaged/untracked changes. A TODO without a command is refused unless
+  main/user explicitly `force`; the force is audited.
 - The READMEs, `docs/design-1.0-contract.md` and `ROADMAP.md` document the
   `test` role and TDD flow, `agent_spawn`/`agent_stop`/`agent_status`/
   `lane_merge`/`lane_release`, worktree lanes with `.mpt-root` /

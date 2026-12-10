@@ -123,7 +123,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   agent_status: { roles: 'main,plan,todo,ops,test,user', inputs: ['refresh'] },
   lane_merge: {
     roles: 'main,user',
-    inputs: ['lane', 'repo', 'milestone', 'mode', 'merged_sha'],
+    inputs: ['lane', 'repo', 'milestone', 'mode', 'merged_sha', 'force'],
   },
   lane_release: {
     roles: 'main,plan,user',

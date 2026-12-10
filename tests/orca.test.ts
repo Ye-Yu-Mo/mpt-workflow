@@ -109,6 +109,8 @@ function repoFixture() {
 ## 3. 验收标准（可执行）
 
 - [ ] echo 通过
+
+- **回归命令**：\`true\`
 `;
   fs.writeFileSync(path.join(repoAbs, 'TODO-M1.md'), todo('M1', 'src/m1.txt'));
   fs.writeFileSync(path.join(repoAbs, 'TODO-M2.md'), todo('M2', 'src/m2.txt'));
@@ -270,6 +272,25 @@ test('lane lifecycle: claim/evidence/accept/commit happen inside the lane', asyn
   const merged = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id });
   assert.equal(merged.state, 'merged');
   assert.ok(merged.merged_sha);
+});
+
+test('lane_merge requires a regression command unless forced', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  const laneTodo = path.join(lane.worktree_abs, 'TODO-M1.md');
+  fs.writeFileSync(
+    laneTodo,
+    fs.readFileSync(laneTodo, 'utf8').replace(/\n- \*\*回归命令\*\*：`true`\n/, '\n'),
+  );
+  wf.lanes.update(lane.lane_id, { state: 'committed' });
+  assert.throws(() => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }), /回归命令/);
+  const merged = wf.laneMerge({
+    caller: { role: 'user' },
+    laneId: lane.lane_id,
+    force: true,
+  });
+  assert.equal(merged.state, 'merged');
 });
 
 test('two lanes in one repo are visible as a state overlay', () => {

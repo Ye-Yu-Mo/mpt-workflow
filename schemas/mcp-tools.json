@@ -715,6 +715,10 @@
           },
           "merged_sha": {
             "type": "string"
+          },
+          "force": {
+            "description": "跳过回归（仅 main/user，需审计）",
+            "type": "boolean"
           }
         }
       }
