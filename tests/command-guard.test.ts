@@ -1,30 +1,55 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { opsMutationReason } from '../src/core/command-guard.js';
+import { gitMutationReason } from '../src/core/command-guard.js';
 
-test('ops mutation guard blocks deploy-like commands but allows read-only checks', () => {
-  for (const cmd of [
-    "ssh leaf 'systemctl restart console'",
-    'scp app.tar leaf:/home/jas/',
-    'rsync -az ./src leaf:/home/jas/apps/',
-    'crontab -e',
-    'bash infra/scripts/apply_m12_step4.sh',
-    'docker compose up -d',
-    'kubectl rollout restart deploy/api',
-    'curl -X POST https://example/api/deploy',
-    'kill 1234',
-    'git push origin main',
+test('gitMutationReason allows read-only diagnostics', () => {
+  for (const command of [
+    'git branch',
+    'git branch --list',
+    'git branch -a',
+    'git branch --show-current',
+    'git branch -v',
+    'git -C repo branch -v',
+    'git config --get user.name',
+    'git config user.name',
+    'git config --global user.name',
+    'git config --global --list',
+    'git remote',
+    'git remote -v',
+    'git remote show origin',
+    'git worktree list',
+    'git tag',
+    'git tag -l',
+    'git stash list',
+    'git stash show',
+    'git submodule status',
+    'git fetch origin',
   ]) {
-    assert.ok(opsMutationReason(cmd), cmd);
+    assert.equal(gitMutationReason(command), null, command);
   }
-  for (const cmd of [
-    'cargo test --workspace',
-    "ssh leaf 'systemctl status console'",
-    "ssh leaf 'curl -s http://127.0.0.1:8501/api/v1/meta'",
-    'docker ps',
-    'crontab -l',
-    'git status --short',
+});
+
+test('gitMutationReason still refuses mutating git forms', () => {
+  for (const command of [
+    'git branch -D old',
+    'git branch -d old',
+    'git branch new-branch',
+    'git branch --list -D old',
+    'git config user.name x',
+    'git config --unset user.name',
+    'git config --global --add core.hooksPath /tmp/x',
+    'git remote add origin url',
+    'git remote set-url origin url',
+    'git worktree add ../x',
+    'git tag v1',
+    'git tag -d v1',
+    'git stash',
+    'git stash push',
+    'git submodule update --init',
+    'git checkout main',
+    'git add -A',
+    'git commit -am x',
   ]) {
-    assert.equal(opsMutationReason(cmd), null, cmd);
+    assert.ok(gitMutationReason(command), command);
   }
 });

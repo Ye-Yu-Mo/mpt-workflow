@@ -86,9 +86,137 @@ const GIT_OPTS_WITH_VALUE = new Set([
 ]);
 
 /**
+ * Subcommands that are read-only in some forms and mutating in others. The
+ * evidence shim applies the same classification; this string guard must not
+ * reject diagnostics such as `git branch --list` or `git config --get`.
+ */
+const GIT_READ_ONLY_FLAGS: Record<string, string[]> = {
+  branch: [
+    '--list',
+    '--show-current',
+    '-a',
+    '-r',
+    '-v',
+    '-vv',
+    '--format',
+    '--contains',
+    '--merged',
+    '--no-merged',
+    '--points-at',
+    '--column',
+  ],
+  worktree: ['list'],
+  config: ['--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin', '--show-scope'],
+  remote: ['-v', '--verbose', 'show', 'get-url'],
+  submodule: ['status', 'summary'],
+  tag: [
+    '--list',
+    '-l',
+    '--contains',
+    '--points-at',
+    '--merged',
+    '--no-merged',
+    '--format',
+    '--sort',
+  ],
+  stash: ['list', 'show'],
+  fetch: [],
+};
+
+const GIT_MUTATING_FLAGS: Record<string, string[]> = {
+  branch: [
+    '-d',
+    '-D',
+    '-m',
+    '-M',
+    '-c',
+    '-C',
+    '-f',
+    '--delete',
+    '--move',
+    '--copy',
+    '--force',
+    '--create',
+    '-u',
+    '--set-upstream-to',
+    '--unset-upstream',
+    '--edit-description',
+    '--track',
+    '--no-track',
+  ],
+  worktree: ['add', 'remove', 'move', 'prune', 'repair', 'lock', 'unlock'],
+  config: [
+    '--unset',
+    '--unset-all',
+    '--add',
+    '--replace-all',
+    '--rename-section',
+    '--remove-section',
+    '--edit',
+  ],
+  remote: [
+    'add',
+    'rename',
+    'remove',
+    'rm',
+    'set-url',
+    'prune',
+    'update',
+    'set-head',
+    'set-branches',
+  ],
+  submodule: ['add', 'update', 'init', 'deinit', 'set-url', 'sync', 'absorbgitdirs', 'foreach'],
+  tag: [
+    '-d',
+    '--delete',
+    '-a',
+    '--annotate',
+    '-f',
+    '--force',
+    '-s',
+    '--sign',
+    '-u',
+    '--local-user',
+    '-m',
+    '--message',
+    '-F',
+    '--file',
+    '-e',
+    '--edit',
+  ],
+  stash: ['push', 'save', 'pop', 'apply', 'drop', 'clear', 'create', 'store', 'branch'],
+  fetch: [],
+};
+
+function gitFlagMatches(token: string, flag: string): boolean {
+  return token === flag || (flag.startsWith('--') && token.startsWith(`${flag}=`));
+}
+
+/**
+ * True when `git <sub> <rest>` is a read-only form. Bare `status`-like
+ * subcommands are allowed; `git stash` alone is a push, so it is not.
+ */
+function gitSubReadOnly(sub: string, rest: string[]): boolean {
+  const readOnly = GIT_READ_ONLY_FLAGS[sub];
+  if (!readOnly) return false;
+  if (sub === 'fetch') return true;
+  const mutating = GIT_MUTATING_FLAGS[sub] ?? [];
+  if (rest.some((t) => mutating.some((f) => gitFlagMatches(t, f)))) return false;
+  if (rest.length === 0) return sub !== 'stash';
+  if (rest.some((t) => readOnly.some((f) => gitFlagMatches(t, f)))) return true;
+  if (sub === 'config') {
+    // `git config key` is a read; `git config key value` writes.
+    return rest.filter((t) => !t.startsWith('-')).length <= 1;
+  }
+  return false;
+}
+
+/**
  * Detect a mutating `git` subcommand in an evidence command. Read-only
- * subcommands (status/diff/log/show/rev-parse/ls-files/grep) stay allowed.
- * The pre-commit `WF_EVIDENCE_RUN` marker is the backstop for shell wrappers.
+ * subcommands (status/diff/log/show/rev-parse/ls-files/grep) stay allowed,
+ * as do the read-only forms of branch/config/remote/worktree/tag/stash/
+ * submodule/fetch. The pre-commit `WF_EVIDENCE_RUN` marker is the backstop
+ * for shell wrappers.
  */
 export function gitMutationReason(command: string): string | null {
   if (/\b--no-verify\b/i.test(command) || /\bcore\.hooksPath\b/i.test(command)) {
@@ -119,7 +247,10 @@ export function gitMutationReason(command: string): string | null {
         j += GIT_OPTS_WITH_VALUE.has(tok) ? 2 : 1;
         continue;
       }
-      if (GIT_MUTATING.has(tok)) return `git ${tok}`;
+      if (GIT_MUTATING.has(tok)) {
+        if (gitSubReadOnly(tok, tokens.slice(j + 1))) break;
+        return `git ${tok}`;
+      }
       break;
     }
   }
