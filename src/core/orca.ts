@@ -66,6 +66,8 @@ const REGISTRY_LOCK = 'orca-agents';
 const DEFAULT_TIMEOUT = 20_000;
 const SPAWN_TIMEOUT = 180_000;
 const CONFLICT_TTL_MS = 15 * 60 * 1000;
+/** A supervised dispatch has no tool chatter; keep it longer, but not forever. */
+const DISPATCH_CONFLICT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export function resolveOrcaCli(cfg?: OrcaConfig): string {
   return (
@@ -336,11 +338,12 @@ export class OrcaAgentRegistry {
     ) {
       return null;
     }
-    // A supervised worker owns its actor until it is explicitly settled;
-    // an idle-but-live worker must not be taken over just because no tool ran.
-    if (existing.dispatch) return existing;
+    // A supervised worker owns its actor while it is alive; the binding is
+    // refreshed by tool activity, and a dead dispatch expires after a day so
+    // an orphaned binding does not block the actor forever.
     const seen = new Date(existing.last_seen || existing.last_seen).getTime();
-    if (Number.isFinite(seen) && Date.now() - seen > CONFLICT_TTL_MS) return null;
+    const ttl = existing.dispatch ? DISPATCH_CONFLICT_TTL_MS : CONFLICT_TTL_MS;
+    if (Number.isFinite(seen) && Date.now() - seen > ttl) return null;
     return existing;
   }
 

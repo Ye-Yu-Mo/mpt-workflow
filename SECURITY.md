@@ -64,3 +64,8 @@ sandbox and it is not multi-tenant.
   `mpt-workflow approve|commit` are refused; use the MCP commit tool.
 - Git aliases are not resolved by the Bash guard. A shell-capable agent can
   still do arbitrary things; the hooks are guardrails, not a sandbox.
+- `evidence_run` blocks mutating git commands and prepends a read-only git shim
+  to `PATH` for non-user roles. The shim is defense in depth, not a sandbox:
+  absolute `/usr/bin/git`, a custom interpreter, or a cleared environment can
+  still bypass it. The pre-commit hook and the approval flow remain the
+  authoritative controls.

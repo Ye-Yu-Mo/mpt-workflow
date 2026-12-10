@@ -948,6 +948,7 @@ test('H1: evidence_run refuses mutating git commands and shell wrappers', async 
     role: 'todo',
   });
   assert.notEqual(shimmed.exitCode, 0);
+  assert.match(shimmed.output, /blocks git commit|evidence_run blocks/);
   assert.equal(git(repoAbs, ['rev-parse', 'HEAD']).trim(), before);
 });
 
@@ -1125,4 +1126,39 @@ test('M5: a lane-bound session cannot drive another milestone', async () => {
     typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n'),
     /绑定 lane M1/,
   );
+});
+
+test('lane_merge aborts a conflicting merge and leaves canonical clean', async () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  fs.writeFileSync(path.join(lane.worktree_abs, 'src/m1.txt'), 'lane\n');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): lane side',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.approve(req.approval.id, 'user');
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+  // A conflicting canonical commit after the lane was approved.
+  fs.writeFileSync(path.join(repoAbs, 'src/m1.txt'), 'canonical\n');
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'canonical side']);
+  assert.throws(
+    () => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }),
+    /合并 lane 失败/,
+  );
+  let mergeHead = '';
+  try {
+    mergeHead = git(repoAbs, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).trim();
+  } catch {
+    mergeHead = '';
+  }
+  assert.equal(mergeHead, '');
+  assert.equal(git(repoAbs, ['status', '--porcelain']).trim(), '');
 });

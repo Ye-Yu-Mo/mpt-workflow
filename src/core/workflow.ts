@@ -964,10 +964,12 @@ export class Workflow {
         }
         for (const other of this.lanes.open(input.repoId)) {
           if (other.milestone === milestone) continue;
-          const otherTodo = parseTodo(path.join(other.worktree_abs, `TODO-${other.milestone}.md`));
+          const otherAbs = this.validLaneWorktree(other);
+          if (!otherAbs) continue;
+          const otherTodo = parseTodo(path.join(otherAbs, `TODO-${other.milestone}.md`));
           const overlap = impactOverlap(todo.doc.allowedFiles, [
             ...(otherTodo?.allowedFiles || []),
-            ...allChangedFiles(other.worktree_abs),
+            ...allChangedFiles(otherAbs),
           ]);
           if (overlap.length && !input.allowOverlap) {
             throw new Error(
@@ -1043,6 +1045,24 @@ export class Workflow {
           input.role === 'test'
             ? `test@${input.repoId}/${milestone}`
             : laneActorKey(input.repoId, milestone);
+        if (existingLane.state === 'failed' || existingLane.state === 'preparing') {
+          try {
+            const repaired = prepareWorktree({
+              root: this.root,
+              worktreeAbs: existingLane.worktree_abs,
+              repo: input.repoId,
+              milestone,
+              laneId,
+              actor,
+              worktreeId: existingLane.worktree_id,
+              branch: existingLane.branch,
+            });
+            warnings.push(...repaired.warnings);
+          } catch (e) {
+            this.lanes.markFailed(laneId, (e as Error).message);
+            throw new Error(`修复 lane worktree 失败：${(e as Error).message}`);
+          }
+        }
         const previous = this.orcaAgents.get(existingLane.actor);
         if (previous) {
           this.orcaAgents.bind({
@@ -1383,13 +1403,14 @@ export class Workflow {
         }
         const message = `Merge lane ${lane.lane_id}\n\nMpt-Lane: ${lane.lane_id}\nMpt-Milestone: ${lane.milestone}`;
         // Merge without committing, run the declared regression in the merged
-        // tree, and only then record the merge commit.
+        // tree, and only then record the merge commit. Mark ownership before
+        // the call: a conflict still leaves a MERGE_HEAD that this call owns.
+        ownMerge = true;
         const merged = gitCmd(canonical, ['merge', '--no-ff', '--no-commit', approvedSha]);
         if (!merged.ok) {
           abortMerge();
           throw new Error(`合并 lane 失败：${merged.err || merged.out}`);
         }
-        ownMerge = true;
         if (/Already up to date/i.test(`${merged.out}\n${merged.err}`)) {
           const rec = this.lanes.markMerged(lane.lane_id, this.gitInfo(canonical).head)!;
           logEvent(this.root, {
@@ -1457,6 +1478,37 @@ export class Workflow {
           ) {
             abortMerge();
             throw new Error('回归命令改动了暂存区；已 abort，请清理后重试');
+          }
+        }
+        // The merge index must carry exactly the approved blobs, not just the
+        // same path names (a regression could stage tampered content).
+        const laneStatus = gitCmd(canonical, [
+          'diff-tree',
+          '--no-commit-id',
+          '--name-status',
+          '-r',
+          approvedSha,
+        ]);
+        if (!laneStatus.ok) {
+          abortMerge();
+          throw new Error('无法读取已批准 lane 的文件内容');
+        }
+        for (const line of laneStatus.out.split('\n').filter(Boolean)) {
+          const [status, ...paths] = line.split('\t');
+          const file = paths[paths.length - 1];
+          if (!file) continue;
+          if (status.startsWith('D')) {
+            if (gitCmd(canonical, ['rev-parse', `:${file}`]).ok) {
+              abortMerge();
+              throw new Error(`暂存区仍包含已删除文件 ${file}；已 abort`);
+            }
+            continue;
+          }
+          const expected = gitCmd(canonical, ['rev-parse', `${approvedSha}:${file}`]);
+          const actual = gitCmd(canonical, ['rev-parse', `:${file}`]);
+          if (!expected.ok || !actual.ok || expected.out.trim() !== actual.out.trim()) {
+            abortMerge();
+            throw new Error(`暂存区 ${file} 的内容与已批准 lane 提交不一致；已 abort`);
           }
         }
         const commit = gitCmd(canonical, ['commit', '-m', message], {
@@ -3140,11 +3192,17 @@ export class Workflow {
 
     const started = Date.now();
     const evidenceEnv: NodeJS.ProcessEnv = { WF_EVIDENCE_RUN: '1' };
+    let evidenceCommand = command;
     if (role !== 'user') {
       const shim = ensureEvidenceGitShim(this.root);
-      evidenceEnv.PATH = `${shim}:${process.env.PATH ?? ''}`;
+      if (shim) {
+        evidenceEnv.PATH = `${shim}:${process.env.PATH ?? ''}`;
+        // `bash -lc` re-runs the login profile, which can reset PATH. Export
+        // the shim after the profile has run, right before the command.
+        evidenceCommand = `export PATH=${JSON.stringify(shim)}:"$PATH"; ${command}`;
+      }
     }
-    const result = await runCommand(command, cwd, input.timeoutMs ?? 900_000, evidenceEnv);
+    const result = await runCommand(evidenceCommand, cwd, input.timeoutMs ?? 900_000, evidenceEnv);
     const gi = this.gitInfo(repoAbs);
     const tree = workingTreeOid(repoAbs);
 
@@ -4766,16 +4824,16 @@ const EVIDENCE_SHIM_CACHE = new Set<string>();
  * history mutations are refused even through a shell wrapper that evades the
  * string guard. This is a guardrail, not a sandbox (absolute git paths remain).
  */
-function ensureEvidenceGitShim(root: string): string {
+function ensureEvidenceGitShim(root: string): string | null {
   const dir = path.join(runtimeDir(root), 'evidence', 'git-shim');
   const file = path.join(dir, 'git');
   if (EVIDENCE_SHIM_CACHE.has(dir) && exists(file)) return dir;
   ensureDir(dir);
-  const realGit = exists('/usr/bin/git')
-    ? '/usr/bin/git'
-    : exists('/usr/local/bin/git')
-      ? '/usr/local/bin/git'
-      : 'git';
+  const realGit = ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find((p) =>
+    exists(p),
+  );
+  // Without an absolute real git, the shim would recurse into itself.
+  if (!realGit) return null;
   const script = [
     '#!/usr/bin/env node',
     "const { spawnSync } = require('node:child_process');",
