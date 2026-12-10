@@ -100,6 +100,10 @@
           "handoff_note": {
             "description": "plan/main 明确接受 red handoff 之后测试文件被修改的原因；不填则 hash 不一致会拒绝交接",
             "type": "string"
+          },
+          "red_reviewed": {
+            "description": "plan/main 已审阅 red handoff；TDD 模式下 agent_spawn(todo, tdd_phase=\"green\") 必须为 true",
+            "type": "boolean"
           }
         },
         "required": [

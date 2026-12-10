@@ -114,6 +114,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
       'allow_overlap',
       'tdd_phase',
       'handoff_note',
+      'red_reviewed',
     ],
   },
   agent_stop: {

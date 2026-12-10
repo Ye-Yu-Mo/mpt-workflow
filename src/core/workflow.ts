@@ -798,6 +798,8 @@ export class Workflow {
     tddPhase?: 'red' | 'green' | 'verify' | 'commit';
     /** plan/main reason for accepting test files changed after the red handoff. */
     handoffNote?: string;
+    /** plan/main confirms the red handoff was reviewed before the green spawn. */
+    redReviewed?: boolean;
     agent?: string;
     model?: string;
     effort?: string;
@@ -863,9 +865,9 @@ export class Workflow {
         }
       }
     }
-    // TDD phases are a 1.14 preview: without `orca.tdd: true` a spawn has no
-    // implicit phase and the red/green/verify gates stay dormant.
-    const tddOn = this.tddEnabled();
+    // TDD is the 1.14 default: with it on, todo starts at green and test at
+    // red/verify unless the milestone opts out via its TODO.
+    const tddOn = this.tddEnabled(input.repoId, milestone);
     const tddPhase =
       input.role === 'test'
         ? (input.tddPhase ?? (tddOn ? (existingLane ? 'verify' : 'red') : undefined))
@@ -900,6 +902,12 @@ export class Workflow {
         throw new Error(`${milestone} 当前状态 ${todo.doc.statusRaw}，不能 spawn todo`);
       }
       if (tddPhase === 'green') {
+        if (tddOn && input.redReviewed !== true) {
+          throw new Error(
+            `TDD：${milestone} 进入 green 前，plan/main 必须先审阅 red handoff，` +
+              '并在 agent_spawn 传 red_reviewed=true。',
+          );
+        }
         this.assertTddEvidence(input.repoId, milestone, 'green-start');
         this.assertTddHandoff(input.repoId, milestone, input.caller, input.handoffNote, warnings);
       }
@@ -2150,7 +2158,7 @@ export class Workflow {
           });
           continue;
         }
-        const tdd = this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false);
+        const tdd = this.tddEnabled(repoId, m.id);
         if (tdd && lane.tdd_phase === 'red') {
           out.push({
             ...base,
@@ -2300,10 +2308,10 @@ export class Workflow {
           });
           break;
         case 'todo_ready':
-          if (this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false)) {
+          if (this.tddEnabled(repoId, m.id)) {
             out.push({
               ...base,
-              actor: planner,
+              actor: this.repoIsOps(repoId) ? 'user' : planner,
               action: `spawn test（red）${m.id}`,
               detail: `${repoId} / ${m.id}「${m.title}」TDD：先由 test 写 red tests，再 agent_spawn(todo, milestone="${m.id}")`,
             });
@@ -2325,10 +2333,10 @@ export class Workflow {
           });
           break;
         case 'review':
-          if (this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false)) {
+          if (this.tddEnabled(repoId, m.id)) {
             out.push({
               ...base,
-              actor: planner,
+              actor: this.repoIsOps(repoId) ? 'user' : planner,
               action: `spawn test（verify）${m.id}`,
               detail: `${repoId} / ${m.id}「${m.title}」TDD：todo 已 complete；先由 test 跑验收测试，再由 plan accept/reject`,
             });
@@ -2488,7 +2496,7 @@ export class Workflow {
     if (evidence.length === 0) {
       throw new Error(`${milestone} 没有任何证据；先调用 evidence_run 运行测试/构建`);
     }
-    if (this.tddEnabled()) this.assertTddEvidence(repoId, milestone, 'complete');
+    if (this.tddEnabled(repoId, milestone)) this.assertTddEvidence(repoId, milestone, 'complete');
     const latest = evidence[evidence.length - 1];
     let text = readTextRequired(abs);
     text = setTodoStatus(text, 'review');
@@ -2546,7 +2554,7 @@ export class Workflow {
       throw new Error(`只有 PLAN/主 agent 能验收；当前角色 ${role}`);
     }
     // A forced acceptance skips the normal gates, so it must say why.
-    if (opts.force && this.tddEnabled() && !String(opts.note || '').trim()) {
+    if (opts.force && this.tddEnabled(repoId, milestone) && !String(opts.note || '').trim()) {
       throw new Error(
         'TDD：milestone_accept(force=true) 必须填写 note 说明原因；force 会写入验收记录',
       );
@@ -2566,7 +2574,19 @@ export class Workflow {
         throw new Error(`${milestone} 最新证据 exit=${latest.exitCode}；拒绝验收`);
       }
     }
-    if (this.tddEnabled()) this.assertTddEvidence(repoId, milestone, 'accept');
+    if (this.tddEnabled(repoId, milestone)) {
+      this.assertTddEvidence(repoId, milestone, 'accept');
+      // Re-verify the red test snapshot on accept: a test file changed after
+      // verify is drift unless plan/main force-accepts with a reason.
+      this.assertTddHandoff(
+        repoId,
+        milestone,
+        { role, repo: repoId },
+        opts.force ? opts.note : undefined,
+        [],
+        'accept',
+      );
+    }
 
     const gitAbs = this.repoAbsForMilestone(repoId, milestone).abs;
     const gi = this.gitInfo(gitAbs);
@@ -2650,7 +2670,16 @@ export class Workflow {
     });
     writeAtomic(abs, text);
     const lane = this.laneFor(repoId, milestone);
-    if (lane) this.lanes.update(lane.lane_id, { state: 'active' });
+    if (lane) {
+      // A rejected TDD lane goes back to the same todo worker, whose phase is
+      // green (implement against the already-pinned red tests).
+      this.lanes.update(
+        lane.lane_id,
+        this.tddEnabled(repoId, milestone)
+          ? { state: 'active', tdd_phase: 'green' }
+          : { state: 'active' },
+      );
+    }
     logEvent(this.root, {
       role,
       tool: 'milestone_reject',
@@ -2685,8 +2714,38 @@ export class Workflow {
     );
   }
 
-  private tddEnabled(): boolean {
-    return this.orcaIsEnabled() && (this.cfg.orca?.tdd ?? false);
+  /**
+   * Per-TODO TDD opt-out/opt-in. `tdd: false` disables the flow for one
+   * milestone; `tdd: true` is how an ops repo explicitly requests it.
+   */
+  private todoTddFlag(repoId: string, milestone: string): boolean | undefined {
+    try {
+      const { doc } = this.requireTodo(repoId, milestone);
+      const raw = doc.frontMatter.tdd;
+      if (typeof raw === 'boolean') return raw;
+      if (typeof raw === 'string') {
+        const v = raw.trim().toLowerCase();
+        if (v === 'false') return false;
+        if (v === 'true') return true;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * TDD is on when Orca is enabled and the global flag is not `false`. A TODO
+   * may opt a milestone out; ops repos are exempt by default and only opt in
+   * with `tdd: true` in their TODO.
+   */
+  private tddEnabled(repoId?: string, milestone?: string): boolean {
+    if (!this.orcaIsEnabled()) return false;
+    if (this.cfg.orca?.tdd === false) return false;
+    const flag = repoId && milestone ? this.todoTddFlag(repoId, milestone) : undefined;
+    if (flag === false) return false;
+    if (repoId && this.repoIsOps(repoId)) return flag === true;
+    return true;
   }
 
   /** TDD gate: red (test) → green (todo) → verify (test). */
@@ -2695,7 +2754,7 @@ export class Workflow {
     milestone: string,
     stage: 'green-start' | 'complete' | 'verify-start' | 'accept',
   ): void {
-    if (!this.tddEnabled() || !this.laneFor(repoId, milestone)) return;
+    if (!this.tddEnabled(repoId, milestone) || !this.laneFor(repoId, milestone)) return;
     const todo = this.requireTodo(repoId, milestone);
     const evidence = this.evidenceFor(repoId, milestone, todo.doc);
     const latestTodo = [...evidence].reverse().find((e) => e.role === 'todo');
@@ -2766,8 +2825,9 @@ export class Workflow {
     caller: Actor,
     note: string | undefined,
     warnings: string[],
+    mode: 'spawn' | 'accept' = 'spawn',
   ): void {
-    if (!this.tddEnabled() || !this.laneFor(repoId, milestone)) return;
+    if (!this.tddEnabled(repoId, milestone) || !this.laneFor(repoId, milestone)) return;
     const { abs } = this.repoAbsForMilestone(repoId, milestone);
     const todo = this.requireTodo(repoId, milestone);
     const evidence = this.evidenceFor(repoId, milestone, todo.doc);
@@ -2809,7 +2869,9 @@ export class Workflow {
       .join('；');
     throw new Error(
       `TDD handoff 校验失败：${milestone} 的测试文件与 red 阶段记录不一致（${detail}）。` +
-        '如为 plan/main 明确同意的变更，重试 agent_spawn 并传 handoff_note="原因"。',
+        (mode === 'accept'
+          ? '如确需接受，使用 milestone_accept(force=true, note="原因")。'
+          : '如为 plan/main 明确同意的变更，重试 agent_spawn 并传 handoff_note="原因"。'),
     );
   }
 
@@ -2891,7 +2953,7 @@ export class Workflow {
       // The red test evidence pins the test files for the rest of the TDD loop.
       let handoffFile: string | undefined;
       const handoffWarnings: string[] = [];
-      if (role === 'test' && this.tddEnabled() && lane?.tdd_phase === 'red') {
+      if (role === 'test' && this.tddEnabled(repoId, milestone) && lane?.tdd_phase === 'red') {
         handoffFile = this.writeHandoffFor(
           repoId,
           milestone,
