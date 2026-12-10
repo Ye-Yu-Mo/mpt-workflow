@@ -2,13 +2,14 @@
 
 The MCP server is the enforcement plane; skills are the playbooks. Use both.
 
-The repository ships a small Claude Code plugin with three skills:
+The repository ships a small Claude Code plugin with four skills:
 
 | Skill | Use when |
 |---|---|
 | `mpt-main-intake` | main receives a large/ambiguous requirement; user intake and no-decision-without-asking |
-| `mpt-milestone-loop` | plan/todo PLAN, TODO, evidence, accept and commit flow |
+| `mpt-milestone-loop` | plan/todo/test PLAN, TODO, evidence, accept and commit flow |
 | `mpt-ops-incident` | deploy/restart/rollback approvals and incident break-glass |
+| `mpt-orca-orchestration` | Orca identity, mail, spawn/stop, TDD handoffs and worktree lanes |
 
 Skills do not replace MCP. They cannot enforce ACL, approvals or evidence; they
 teach the agent which MCP tools to call and which hard rules apply. The MCP
@@ -16,7 +17,7 @@ server and pretool hooks remain authoritative.
 
 Each skill uses progressive disclosure: a focused `SKILL.md` plus one level of
 `references/` for templates, examples and edge cases. `evals/evals.json` holds
-three smoke scenarios for plugin evaluation. Keep `SKILL.md` under 500 lines and
+four smoke scenarios for plugin evaluation. Keep `SKILL.md` under 500 lines and
 put detailed policy in references.
 
 ## Try it from a checkout
@@ -35,7 +36,7 @@ mpt-workflow init --root /path/to/workspace --repo <repo> --install-hooks
 
 ## Message and deployment rules
 
-All three playbooks share two hard rules:
+All playbooks share two hard rules:
 
 1. **Ack first.** On receiving an alert, call `read_message(id)` then
    `ack_message(id)` before acting. An unacked blocking alert gates

@@ -88,7 +88,7 @@ test('ops tools are exposed to the ops role, accept stays plan/main', () => {
   const roles = (name: string) => tools.find((t) => t.name === name)?.roles.join(',');
   assert.equal(roles('milestone_claim'), 'todo,ops,main');
   assert.equal(roles('milestone_complete'), 'todo,ops,main');
-  assert.equal(roles('evidence_run'), 'todo,plan,ops,main');
+  assert.equal(roles('evidence_run'), 'todo,plan,ops,main,test');
   assert.equal(roles('ops_request'), 'todo,ops,main');
   assert.equal(roles('ops_apply'), 'todo,ops,main,user');
   assert.equal(roles('milestone_accept'), 'plan,main');

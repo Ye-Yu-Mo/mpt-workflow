@@ -10,7 +10,7 @@ import {
   section,
   splitFrontMatter,
 } from './markdown.js';
-import type { MilestoneStatus, TodoDoc } from './types.js';
+import type { MilestoneStatus, Role, TodoDoc } from './types.js';
 
 const STATUS_MAP: Record<string, MilestoneStatus> = {
   草稿: 'planned',
@@ -369,6 +369,10 @@ export interface EvidenceEntry {
   tree: string;
   dirty: boolean;
   outputTail: string;
+  /** Lane id that produced this evidence; absent for canonical evidence. */
+  lane?: string;
+  /** Role that ran the evidence command. */
+  role?: Role;
 }
 
 /** Tracked evidence log: one JSON object per line. */
@@ -395,6 +399,8 @@ export function parseEvidenceFile(repoAbs: string, milestone: string): EvidenceE
         tree: String(r.tree ?? ''),
         dirty: Boolean(r.dirty),
         outputTail: String(r.output ?? r.outputTail ?? ''),
+        lane: r.lane ? String(r.lane) : undefined,
+        role: r.role ? (String(r.role) as Role) : undefined,
       });
     } catch {
       /* ignore a corrupt line */
@@ -420,6 +426,8 @@ export function appendEvidenceFile(
     tree: entry.tree,
     dirty: entry.dirty,
     output: entry.outputTail,
+    ...(entry.lane ? { lane: entry.lane } : {}),
+    ...(entry.role ? { role: entry.role } : {}),
   });
   writeAtomic(file, `${prev}${line}\n`);
   return file;

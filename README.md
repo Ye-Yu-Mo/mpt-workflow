@@ -191,9 +191,53 @@ source checkout, `./scripts/demo.sh` does the same.
 |---|---|---|---|
 | `main` | `main` | umbrella docs, decisions, `PLAN.md`/`TODO-*.md` | source code, tests, manifests |
 | `plan` | `plan@repo` | repo `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**` | source, manifests, other repos |
-| `todo` | `todo@repo` | anything in the bound repo | `PLAN.md`, `TODO-*.md`, umbrella |
+| `test` | `test@repo/Mn` | tests and test data (`tests/**`, `*_test`, `*.test`, `spec/**`) | production source, PLAN/TODO status, self-accept |
+| `todo` | `todo@repo/Mn` | anything in the bound repo | `PLAN.md`, `TODO-*.md`, umbrella |
 | `ops` | `ops@repo` | the bound ops repo, including PLAN/TODO/docs/source | umbrella, self-accept |
 | `user` | `user` | everything (final authority) | — |
+
+On Orca, the delegation ladder is enforced: `main` spawns only `plan`/`ops`;
+`plan` spawns `todo`/`test` in its own repo. A `test` worker writes red tests,
+`todo` implements to green, and `test` reruns acceptance tests; `plan` still
+signs off `milestone_accept`. Each milestone can run in its own worktree lane.
+
+## Orca orchestration and TDD lanes
+
+When a session runs under [Orca](https://orca.stably.ai), mpt uses Orca as the
+control plane and keeps Markdown as the state plane:
+
+```text
+main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off──▶ todo (green)
+  │                 │                                      │
+  │                 └──spawn──▶ test (verify) ◀────────────┘
+  └──spawn──▶ ops (deploy/restart/rollback only)
+```
+
+- `bootstrap` detects the Orca mailbox (terminal/chat/dispatch) and binds the
+  session; a spawn reservation prevents a tab from self-declaring `main`.
+- `send_message` persists first, then delivers the same relay prompt through
+  Orca mail; `ack_message` replies to the Orca question. Do not use
+  `wait_message` in Orca mode — Orca wakes idle sessions.
+- `agent_spawn(role="todo"|"test", repo, milestone)` creates/reuses one git
+  worktree lane per milestone. The lane carries its own branch, evidence,
+  approval snapshot and commit; `status` overlays lane state on canonical.
+- TDD is the default when `orca.tdd: true`: test red → todo green → test verify
+  → plan accept → user-approved commit → `lane_merge` → `lane_release`.
+- `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
+  a cross-Run refusal falls back to asking the parent plan.
+
+Enable/disable in `.workflow/program.yaml`:
+
+```yaml
+orca:
+  enabled: auto        # auto | true | false
+  hierarchy: strict    # strict | legacy
+  lanes: true
+  tdd: true
+```
+
+Outside Orca, nothing changes: the queue + dashboard relay remain the
+fallback.
 
 `main` may approve commit and ops requests (including its own), run a normal
 `git push`, `git merge` or `gh pr merge`; `--force` push remains refused. Other
@@ -358,7 +402,8 @@ rollback and follow-up. See
 ## Claude Code skills
 
 The repository ships a Claude Code plugin with role playbooks:
-`mpt-main-intake`, `mpt-milestone-loop` and `mpt-ops-incident`. The MCP server
+`mpt-main-intake`, `mpt-milestone-loop`, `mpt-ops-incident` and
+`mpt-orca-orchestration`. The MCP server
 stays the enforcement plane; skills teach the agent which tools to call. From a
 checkout, load them with `claude --plugin-dir /path/to/mpt-workflow`; see
 [docs/skills.md](docs/skills.md).
@@ -502,10 +547,13 @@ logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 | `questions` | all | list questions |
 | `ask` / `answer` / `close` | by addressee | question lifecycle |
 | `milestone_claim` / `milestone_complete` | todo, ops, main | start / finish implementation |
-| `evidence_run` | todo, plan, ops, main | tests/build/read-only checks only; remote mutations are refused (use ops_request) |
+| `evidence_run` | todo, test, plan, ops, main | tests/build/read-only checks only; remote mutations are refused (use ops_request) |
 | `milestone_accept` / `milestone_reject` | plan, main | accept with evidence / reject with reason |
 | `scope_check` | all | diff vs declared files and role ACL |
-| `commit_request` / `commit` | all (root: main/user) | request approval, commit with it |
+| `commit_request` / `commit` | main, plan, todo, ops, user (root: main/user) | request approval, commit with it |
+| `agent_spawn` | main, plan, user | start a supervised Orca worker; main→plan/ops, plan→todo/test |
+| `agent_stop` | main, plan, user | stop a registered subordinate (main any, plan its todo/test) |
+| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; merge and release worktree lanes |
 | `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |
@@ -516,8 +564,8 @@ logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 | `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
 | `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
 | `phase_update` | main, user | update phase status; repos advance in parallel |
-| `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages |
-| `wait_message` | all | long-poll for the next message |
+| `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages; delivered through Orca when available |
+| `wait_message` | all | long-poll for the next message (not used in Orca mode) |
 | `broadcast` / `presence` / `escalate` | main / all / all | broadcast, presence, escalation |
 
 Machine-readable input schemas:
@@ -569,7 +617,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (37 tools)
+src/mcp/      MCP server (42 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

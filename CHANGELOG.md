@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Orca-native orchestration: `bootstrap` registers the terminal/chat mailbox,
+  one live writer per actor, spawn reservations, Orca mail delivery with the
+  existing relay format, and `ack_message` replies.
+- New MCP tools: `agent_spawn`, `agent_stop`, `agent_status`, `lane_merge`,
+  `lane_release`.
+- `test` role for TDD: plan spawns `test` (red) → `todo` (green) → `test`
+  (verify), then accepts. `test` writes tests only.
+- Per-milestone worktree lanes: one lane per `(repo, milestone)`, `.mpt-root` /
+  `.mpt-lane.json` discovery, lane-aware ACL/hooks/evidence/approvals, state
+  overlay, and `Mpt-Lane` commit trailers.
+- Optional `orca` block in `program.yaml` (`enabled`, `hierarchy`, `lanes`,
+  `tdd`, spawn/mail settings). Outside Orca behavior is unchanged.
+
+### Changed
+
+- `bootstrap`, `send_message`, `inbox`, `wait_message` and `evidence_run`
+  gained optional lane/Orca inputs/roles. Optional inputs are appended last.
+- Approvals record `lane_id`/`worktree_abs`/`branch`; commit scope and the
+  pre-commit hook validate the lane worktree. Lane commits use a per-lane lock.
+- `status`/`next`/CLI/dashboard show lanes, agents and Orca delivery state.
+
+### Fixed
+
+- Git operations strip inherited `GIT_DIR`/`GIT_WORK_TREE` so `-C` cannot be
+  retargeted; `GIT_INDEX_FILE` remains inherited for pre-commit approval checks.
+- Stale approvals are superseded per `(repo, lane, milestone)` only; canonical
+  approvals keep the multiple-pending behavior.
+
 ## [1.12.8] - 2026-12-10
 
 ### Added

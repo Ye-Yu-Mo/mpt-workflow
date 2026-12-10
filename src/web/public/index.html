@@ -218,6 +218,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .tag { display: inline-block; border-radius: 5px; padding: 0 6px; font-size: 11px; border: 1px solid var(--ring); color: var(--ink-2); }
 .tag.ok { color: var(--good-text); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
 .tag.bad { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 45%, transparent); }
+.tag.lane { margin-left: 4px; font-size: 10px; color: var(--ink-2); }
 
 /* questions */
 .q { padding: 14px 16px; border-top: 1px solid var(--grid); }
@@ -465,6 +466,14 @@ details.ms-detail[open] summary::before { content: "▾"; }
       ops（`ops` / `infra` 部署仓）在顶部全局行的右侧。同一仓库横向对齐，复制提示词后粘贴到对应会话即可。
     </div>
     <div class="relay-board" id="relay" tabindex="0" role="region" aria-label="中转站"></div>
+  </section>
+
+  <section class="card" id="agents-card" style="margin-bottom:20px">
+    <div class="card-head"><h2>Agents · Lanes</h2><span class="count" id="agents-count"></span></div>
+    <div class="msg-help">
+      Orca 绑定的 agent 与每个里程碑的 worktree lane。lane 的状态由 mpt 状态叠加推导；未绑定的会话会在 bootstrap 后出现。
+    </div>
+    <div class="relay-board" id="agents" tabindex="0" role="region" aria-label="Agents 与 Lanes"></div>
   </section>
 
   <section class="card" id="ops-card" style="margin-bottom:20px" hidden>
@@ -856,8 +865,9 @@ function renderRepos(st) {
     for (const m of shown) {
       const s = STATE[m.status] || STATE.planned;
       const b = el('button', 'ms ' + m.status);
-      b.innerHTML = `<span class="sy">${s.sym}</span><span class="id">${esc(m.id)}</span><span>${s.label}</span>`;
-      b.title = m.title + (m.sha ? ' · ' + m.sha : '');
+      const laneTag = m.lane ? `<span class="tag lane" title="${esc(m.lane.branch)}">${esc(m.lane.lane_id)}</span>` : '';
+      b.innerHTML = `<span class="sy">${s.sym}</span><span class="id">${esc(m.id)}</span><span>${s.label}</span>${laneTag}`;
+      b.title = m.title + (m.sha ? ' · ' + m.sha : '') + (m.lane ? ` · lane ${m.lane.lane_id} (${m.lane.state})` : '');
       b.dataset.ms = `${r.id}:${m.id}`;
       b.setAttribute('aria-label', `${m.id} ${m.title} · ${s.label}`);
       b.onclick = () => toggleDetail(wrap, r, m, b);
@@ -1083,12 +1093,42 @@ function relayText(q) {
   return lines.join('\n');
 }
 
+function renderAgents(agents, lanes) {
+  const host = $('#agents');
+  if (!host) return;
+  const count = $('#agents-count');
+  agents = agents || [];
+  lanes = lanes || [];
+  if (count) count.textContent = `${agents.length} agents · ${lanes.length} lanes`;
+  host.innerHTML = '';
+  if (!agents.length && !lanes.length) {
+    host.innerHTML = '<div class="relay-empty">没有 Orca 绑定或 lane。</div>';
+    return;
+  }
+  for (const a of agents) {
+    const row = el('div', 'relay-card');
+    row.innerHTML = `<div class="relay-card-head"><b>${esc(a.actor)}</b> <span class="tag">${esc(a.state || 'bound')}</span>${a.mailbox ? ` <span class="tag ok">${esc(a.mailbox)}</span>` : ' <span class="tag">未绑定邮箱</span>'}${a.dispatch ? ` <span class="tag">dispatch ${esc(a.dispatch)}</span>` : ''}${a.parent ? ` <span class="tag">parent ${esc(a.parent)}</span>` : ''}</div><div class="repo-meta">${esc(a.last_seen || '')}</div>`;
+    host.appendChild(row);
+  }
+  for (const l of lanes) {
+    const row = el('div', 'relay-card');
+    row.innerHTML = `<div class="relay-card-head"><b>${esc(l.lane_id)}</b> <span class="tag">${esc(l.state)}</span> <span class="tag lane">${esc(l.repo + '/' + l.milestone)}</span>${l.dispatch_id ? ` <span class="tag">dispatch ${esc(l.dispatch_id)}</span>` : ''}</div><div class="repo-meta">${esc(l.branch)} · ${esc(l.worktree_abs)}</div>`;
+    host.appendChild(row);
+  }
+}
+
 function relayTargetCard(t, i) {
-  const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '');
+  const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '') + (t.actor.lane ? '/' + t.actor.lane : '');
   const r = el('div', 'relay-card');
   const messages = (t.messages || []).map(m => {
-    const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}`;
+    const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}${m.from.lane ? '/' + m.from.lane : ''}`;
     const shortId = m.id.split('-').slice(-2).join('-');
+    const orca = m.deliveries && m.deliveries.orca;
+    const delivery = orca
+      ? (orca.state === 'delivered' || orca.state === 'replied'
+          ? `<span class="tag ok">Orca ${orca.state === 'replied' ? '已回复' : '已送达'}</span>`
+          : `<span class="tag bad">Orca 发送失败</span>`)
+      : '';
     const canCancel = !['question', 'approval_request', 'acked', 'canceled', 'expired', 'failed'].includes(m.kind) &&
       !['acked', 'canceled', 'expired', 'failed'].includes(m.status);
     return `<div class="relay-msg">
@@ -1096,12 +1136,13 @@ function relayTargetCard(t, i) {
       <div class="repo-meta relay-msg-meta">
         <span>来自 ${esc(from)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''}</span>
         <code title="${esc(m.id)}">${esc(shortId)}</code>
+        ${delivery}
         ${canCancel ? `<button class="btn ghost relay-cancel" data-cancel-msg="${esc(m.id)}" aria-label="取消消息 ${esc(m.id)}：${esc(m.subject)}" title="取消这条消息">取消</button>` : ''}
       </div>
     </div>`;
   }).join('');
   r.innerHTML = `
-    <div class="relay-card-head"><b>${esc(name)}</b> <span class="tag">${t.count} 条</span>${t.blocking ? ` <span class="tag bad">${t.blocking} blocking</span>` : ''}</div>
+    <div class="relay-card-head"><b>${esc(name)}</b> <span class="tag">${t.count} 条</span>${t.blocking ? ` <span class="tag bad">${t.blocking} blocking</span>` : ''}${t.mailbox ? ` <span class="tag ok" title="Orca 邮箱">${esc(t.mailbox)}</span>` : ' <span class="tag">未绑定 Orca</span>'}${t.delivered ? ` <span class="tag ok">${t.delivered} 已送达</span>` : ''}</div>
     ${messages}
     <div class="relay-actions">
       <button class="btn" data-relay-copy="${i}" aria-label="复制给 ${esc(name)} 的提示词" title="复制给 ${esc(name)} 的提示词">复制提示词</button>
@@ -1836,6 +1877,7 @@ async function load(opts = {}) {
     renderRepos(st);
     renderQuestions(st);
     renderRelay(ov.relay ?? null);
+    renderAgents(ov.agents ?? st.agents ?? [], ov.lanes ?? st.lanes ?? []);
     renderMessages();
     renderNext(st);
     renderApprovals();

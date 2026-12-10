@@ -87,6 +87,7 @@ export function parseQuestionsFile(fileAbs: string, repo?: string): Question[] {
       lineStart: start + 1,
       lineEnd: end,
       repo,
+      lane: get('lane') || undefined,
     });
   }
   return out;
@@ -96,6 +97,8 @@ export interface NewQuestion {
   id?: string;
   to: string;
   from: Role | string;
+  /** Milestone lane that asked the question. */
+  lane?: string;
   blocking: boolean;
   blockingNote?: string;
   context: string;
@@ -139,6 +142,7 @@ export function renderQuestion(q: NewQuestion & { id: string }): string {
   const out: string[] = [];
   out.push(`## ${q.id} [open] to: ${q.to}`);
   out.push(`- from: ${q.from}`);
+  if (q.lane) out.push(`- lane: ${q.lane}`);
   out.push(`- date: ${today()}`);
   out.push(
     `- blocking: ${q.blocking ? 'yes' : 'no'}${q.blockingNote ? `（${q.blockingNote}）` : ''}`,

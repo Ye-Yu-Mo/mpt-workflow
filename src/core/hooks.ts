@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
 import { opsMutationMessage, opsMutationReason } from './command-guard.js';
-import { findRoot, ROOT_REPO_ID } from './config.js';
+import { findRootDetailed, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
-import { realPath, within } from './fsutil.js';
+import { exists, realPath, within } from './fsutil.js';
 import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
 import { isMarkdownPath } from './markdown-allow.js';
@@ -44,45 +44,77 @@ function warnLegacyLease(lease: RoleLease | null): void {
   );
 }
 
+/** Resolve a path to a canonical repo or a registered lane worktree. */
+function refForPath(wf: Workflow, abs: string): { id: string; abs: string } | null {
+  return wf.repoForPathLane(abs)?.ref ?? wf.repoForPath(abs);
+}
+
 /** Infer which repo owns `abs`, falling back to the lease's repo. */
-function repoFor(wf: Workflow, abs: string, lease: RoleLease | null): string | null {
-  const owned = wf.repoForPath(abs);
-  if (owned) return owned.id;
-  return lease?.repo || wf.cfg.repos[0]?.id || null;
+function repoFor(
+  wf: Workflow,
+  abs: string,
+  lease: RoleLease | null,
+): { id: string; abs: string } | null {
+  const owned = refForPath(wf, abs);
+  if (owned) return owned;
+  if (lease?.repo) {
+    const bound = leaseBoundRepo(wf, lease);
+    if (bound) return bound;
+    const canonical = wf.repoRefs().find((r) => r.id === lease.repo);
+    if (canonical) return canonical;
+  }
+  const first = wf.cfg.repos[0];
+  return first ? (wf.repoRefs().find((r) => r.id === first.id) ?? null) : null;
 }
 
 function leaseBoundRepo(wf: Workflow, lease: RoleLease): { id: string; abs: string } | null {
-  if (lease.role !== 'plan' && lease.role !== 'todo' && lease.role !== 'ops') return null;
+  if (
+    lease.role !== 'plan' &&
+    lease.role !== 'todo' &&
+    lease.role !== 'ops' &&
+    lease.role !== 'test'
+  ) {
+    return null;
+  }
   if (!lease.repo) return null;
-  return wf.repoRefs().find((r) => r.id === lease.repo) ?? null;
+  const canonical = wf.repoRefs().find((r) => r.id === lease.repo) ?? null;
+  if (!canonical) return null;
+  if (lease.lane) {
+    const lane = wf.laneFor(lease.repo, lease.lane);
+    if (lane) return { id: lease.repo, abs: lane.worktree_abs };
+    if (lease.worktree) return { id: lease.repo, abs: lease.worktree };
+  }
+  return canonical;
 }
 
 function leaseError(wf: Workflow, lease: RoleLease): string | null {
   if (!isRole(lease.role)) return `无效角色 ${String(lease.role)}；允许 main/plan/todo/ops/user`;
-  if (lease.role === 'plan' || lease.role === 'todo' || lease.role === 'ops') {
+  if (
+    lease.role === 'plan' ||
+    lease.role === 'todo' ||
+    lease.role === 'ops' ||
+    lease.role === 'test'
+  ) {
     if (!lease.repo) return `角色 ${lease.role} 没有绑定仓库（WF_REPO）`;
     if (!wf.repoRefs().some((r) => r.id === lease.repo)) {
       return `角色 ${lease.role} 绑定的仓库 ${lease.repo} 不存在`;
+    }
+    if (lease.lane) {
+      const lane = wf.laneFor(lease.repo, lease.lane);
+      if (!lane && !lease.worktree) {
+        return `角色 ${lease.role} 绑定的 lane ${lease.lane} 不存在`;
+      }
+      const worktree = lane?.worktree_abs ?? lease.worktree;
+      if (worktree && !exists(worktree)) {
+        return `角色 ${lease.role} 的 lane worktree 不存在: ${worktree}`;
+      }
     }
   }
   return null;
 }
 
-/* ------------------------------- pretool -------------------------------- */
-
-export function runPretool(): number {
-  try {
-    return runPretoolInner();
-  } catch (e) {
-    process.stderr.write(
-      `[workflow] hook 出错，按 fail-closed 拒绝本次调用：${(e as Error).message}\n`,
-    );
-    return 2;
-  }
-}
-
 function planOrTodoPath(wf: Workflow, abs: string): 'plan' | 'todo' | null {
-  const owned = wf.repoForPath(abs);
+  const owned = refForPath(wf, abs);
   if (!owned) return null;
   const rel = path.relative(owned.abs, abs).split(path.sep).join('/');
   if (rel === 'PLAN.md') return 'plan';
@@ -127,14 +159,30 @@ function proposedContent(abs: string, tool: string, ti: Record<string, unknown>)
   return next;
 }
 
+export function runPretool(): number {
+  try {
+    return runPretoolInner();
+  } catch (e) {
+    process.stderr.write(
+      `[workflow] hook 出错，按 fail-closed 拒绝本次调用：${(e as Error).message}\n`,
+    );
+    return 2;
+  }
+}
+
 function runPretoolInner(): number {
   const input = readHookInput();
   const cwd = input.cwd || process.cwd();
+  const discovery = findRootDetailed(cwd);
+  if (discovery.error) {
+    process.stderr.write(`[workflow] ${discovery.error}；按 fail-closed 拒绝本次调用\n`);
+    return 2;
+  }
   const wf = Workflow.discover(cwd);
   if (!wf) {
     // A config file exists but cannot be parsed: fail closed instead of
     // silently disabling the ACL.
-    if (findRoot(cwd)) {
+    if (discovery.root) {
       process.stderr.write('[workflow] program.yaml 无法解析；按 fail-closed 拒绝本次调用\n');
       return 2;
     }
@@ -153,7 +201,7 @@ function runPretoolInner(): number {
     return 2;
   }
 
-  const repos = wf.repoRefs().map((r) => ({ id: r.id, abs: r.abs }));
+  const repos = wf.pathRefs();
   const bound = leaseBoundRepo(wf, lease);
   const tool = input.tool_name || '';
   const ti = input.tool_input || {};
@@ -170,23 +218,12 @@ function runPretoolInner(): number {
     const file = String(ti.file_path || ti.notebook_path || '');
     if (!file) return 0;
     const abs = path.isAbsolute(file) ? file : path.resolve(cwd, file);
-    const repoId = bound ? bound.id : repoFor(wf, abs, lease);
-    const repoAbs = bound
-      ? bound.abs
-      : repoId
-        ? wf.repoRef(repoId).abs
-        : path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(
-      lease.role,
-      abs,
-      wf.root,
-      repoId ?? '',
-      repoAbs,
-      repos,
-      wf.mainMarkdownAllow(),
-    );
+    const ownedRef = bound ?? repoFor(wf, abs, lease);
+    const repoId = ownedRef?.id ?? '';
+    const repoAbs = ownedRef?.abs ?? path.join(wf.root, '.no-such-repo');
+    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow());
     const grantAbs = realPath(abs);
-    const owned = wf.repoForPath(abs);
+    const owned = refForPath(wf, abs);
     const ownedReal = owned ? realPath(owned.abs) : '';
     const rel =
       owned && within(ownedReal, grantAbs)
@@ -330,8 +367,20 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
 
 /** Open blocking questions stop the implementer, for every mutating tool. */
 function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
-  if (lease.role !== 'todo' && lease.role !== 'ops' && lease.role !== 'main') return null;
-  const target = lease.role === 'todo' ? 'plan' : lease.role === 'ops' ? 'main' : 'user';
+  if (
+    lease.role !== 'todo' &&
+    lease.role !== 'test' &&
+    lease.role !== 'ops' &&
+    lease.role !== 'main'
+  ) {
+    return null;
+  }
+  const target =
+    lease.role === 'todo' || lease.role === 'test'
+      ? 'plan'
+      : lease.role === 'ops'
+        ? 'main'
+        : 'user';
   const blocking = wf
     .allQuestions()
     .filter(
@@ -339,7 +388,8 @@ function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
         q.blocking &&
         q.status === 'open' &&
         String(q.to).toLowerCase() === target &&
-        (!q.repo || !lease.repo || q.repo === lease.repo),
+        (!q.repo || !lease.repo || q.repo === lease.repo) &&
+        (!lease.lane || !q.lane || q.lane === lease.lane),
     );
   if (!blocking.length) return null;
   return (
@@ -401,23 +451,12 @@ function guardBash(
   for (const target of redirects) {
     if (!target || target.startsWith('/dev/') || target.startsWith('&')) continue;
     const abs = path.isAbsolute(target) ? target : path.resolve(cwd, target);
-    const repoId = bound ? bound.id : repoFor(wf, abs, lease);
-    const repoAbs = bound
-      ? bound.abs
-      : repoId
-        ? wf.repoRef(repoId).abs
-        : path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(
-      lease.role,
-      abs,
-      wf.root,
-      repoId ?? '',
-      repoAbs,
-      repos,
-      wf.mainMarkdownAllow(),
-    );
+    const ownedRef = bound ?? repoFor(wf, abs, lease);
+    const repoId = ownedRef?.id ?? '';
+    const repoAbs = ownedRef?.abs ?? path.join(wf.root, '.no-such-repo');
+    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow());
     const grantTargetAbs = realPath(abs);
-    const ownedTarget = wf.repoForPath(abs);
+    const ownedTarget = refForPath(wf, abs);
     const ownedTargetReal = ownedTarget ? realPath(ownedTarget.abs) : '';
     const relTarget =
       ownedTarget && within(ownedTargetReal, grantTargetAbs)
@@ -549,15 +588,20 @@ export function runSessionStart(): number {
 
 export function runPreCommit(): number {
   const cwd = process.cwd();
+  const discovery = findRootDetailed(cwd);
+  if (discovery.error) {
+    process.stderr.write(`[workflow] ${discovery.error}；拒绝提交\n`);
+    return 1;
+  }
   const wf = Workflow.discover(cwd);
   if (!wf) {
-    if (findRoot(cwd)) {
+    if (discovery.root) {
       process.stderr.write('[workflow] program.yaml 无法解析；拒绝提交\n');
       return 1;
     }
     return 0;
   }
-  const owned = wf.repoForPath(cwd);
+  const owned = refForPath(wf, cwd);
 
   // An approved MCP commit runs with WF_APPROVAL_ID and a temporary index.
   // Validate coverage (exact approved files) instead of the committer's ACL:
@@ -566,13 +610,32 @@ export function runPreCommit(): number {
   if (approvalId) {
     const approval = readApproval(wf.root, approvalId);
     if (approval?.staged_tree) {
-      const repoId = owned?.id ?? ROOT_REPO_ID;
-      const repoAbs = owned?.abs ?? wf.root;
+      const repoId = approval.worktree_abs ? approval.repo : (owned?.id ?? ROOT_REPO_ID);
+      const repoAbs = approval.worktree_abs
+        ? approval.worktree_abs
+        : approval.repo === ROOT_REPO_ID
+          ? wf.root
+          : owned?.id === approval.repo
+            ? owned.abs
+            : wf.repoRef(approval.repo).abs;
       if (approval.repo !== repoId) {
         process.stderr.write(
           `[workflow] 审批 ${approval.id} 属于 ${approval.repo}，不能在 ${repoId} 提交\n`,
         );
         return 1;
+      }
+      if (approval.worktree_abs) {
+        const wt = realPath(approval.worktree_abs);
+        if (!within(wt, realPath(cwd))) {
+          process.stderr.write(
+            `[workflow] 审批 ${approval.id} 属于 lane ${approval.lane_id ?? approval.worktree_abs}，不能在当前 worktree 提交\n`,
+          );
+          return 1;
+        }
+        if (!exists(approval.worktree_abs)) {
+          process.stderr.write(`[workflow] 审批 ${approval.id} 的 lane worktree 不存在\n`);
+          return 1;
+        }
       }
       if (!approval.approved_at || approval.used_at) {
         process.stderr.write(`[workflow] 审批 ${approval.id} 未批准或已使用\n`);
@@ -648,7 +711,7 @@ export function runPreCommit(): number {
   }
   const role: Role = roleRaw;
   const bound = lease ? leaseBoundRepo(wf, lease) : null;
-  if ((role === 'plan' || role === 'todo' || role === 'ops') && !bound) {
+  if ((role === 'plan' || role === 'todo' || role === 'ops' || role === 'test') && !bound) {
     process.stderr.write(`[workflow] 角色 ${role} 没有有效的绑定仓库；拒绝提交\n`);
     return 1;
   }
@@ -656,11 +719,17 @@ export function runPreCommit(): number {
     process.stderr.write(`[workflow] 角色 ${role} 绑定在 ${bound.id}，不能在 ${owned.id} 提交\n`);
     return 1;
   }
+  if (bound && realPath(bound.abs) !== realPath(owned.abs)) {
+    process.stderr.write(
+      `[workflow] 角色 ${role} 绑定在 lane ${bound.abs}，不能在 ${owned.abs} 提交\n`,
+    );
+    return 1;
+  }
 
   const files = stagedFiles(owned.abs);
   if (files.length === 0) return 0;
 
-  const repos = wf.repoRefs().map((r) => ({ id: r.id, abs: r.abs }));
+  const repos = wf.pathRefs();
   const aclRepoId = bound ? bound.id : owned.id;
   const aclRepoAbs = bound ? bound.abs : owned.abs;
   const violations: string[] = [];
@@ -686,8 +755,8 @@ export function runPreCommit(): number {
   // scope check (plan/main may add planning docs).
   const st = wf.repoState(owned.id);
   const m = st.currentMilestone;
-  if ((role === 'todo' || role === 'ops') && m?.todoFile) {
-    const todo = path.join(wf.root, m.todoFile);
+  if ((role === 'todo' || role === 'ops' || role === 'test') && m?.todoFile) {
+    const todo = path.join(owned.abs, `TODO-${m.id}.md`);
     const todoDoc = parseTodoSafe(todo);
     if (todoDoc?.allowedFiles.length) {
       for (const f of files) {
@@ -717,7 +786,7 @@ export function runPreCommit(): number {
   }
 
   process.stderr.write(
-    `[workflow] scope 检查通过：${files.length} 个文件 (${st.git.branch}@${st.git.shortHead})\n`,
+    `[workflow] scope 检查通过：${files.length} 个文件 (${gitInfo(owned.abs).branch}@${gitInfo(owned.abs).shortHead})\n`,
   );
   return 0;
 }

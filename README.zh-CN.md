@@ -301,7 +301,7 @@ ops_apply(approval="op-...", repo="ops")
 ## Claude Code skills
 
 仓库自带 Claude Code plugin，包含 `mpt-main-intake`、`mpt-milestone-loop`、
-`mpt-ops-incident` 三个 playbook。MCP 仍是强制层，skill 只负责教 agent 调哪些工具。
+`mpt-ops-incident`、`mpt-orca-orchestration` 四个 playbook。MCP 仍是强制层，skill 只负责教 agent 调哪些工具。
 从 checkout 加载：`claude --plugin-dir /path/to/mpt-workflow`；详见
 [docs/skills.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/skills.md)。
 
@@ -346,10 +346,13 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ask` / `answer` / `close` | 全部（按被问方） | 问答生命周期 |
 | `milestone_claim` | todo/ops/main | 领取 M |
 | `milestone_complete` | todo/ops/main | 实现完成 → 待验收 |
-| `evidence_run` | todo/plan/ops/main | 只跑测试/构建/只读检查；远端变更会被拒绝，请走 ops_request |
+| `evidence_run` | todo/test/plan/ops/main | 只跑测试/构建/只读检查；远端变更会被拒绝，请走 ops_request |
 | `milestone_accept` / `milestone_reject` | plan/main | 验收 / 打回 |
 | `scope_check` | 全部 | 改动 vs ACL + TODO 文件清单 |
-| `commit_request` / `commit` | 全部（root：main/user） | 提交审批与执行 |
+| `commit_request` / `commit` | main/plan/todo/ops/user（root：main/user） | 提交审批与执行 |
+| `agent_spawn` | main/plan/user | 通过 Orca 启动受管 worker：main→plan/ops，plan→todo/test |
+| `agent_stop` | main/plan/user | 停止已注册下属（main 任意，plan 自己的 todo/test） |
+| `agent_status` / `lane_merge` / `lane_release` | 全部 / main,user / main,plan,user | 查看 Orca 绑定与 lane；合并/释放 worktree lane |
 | `commit_approvals` / `approve_commit` | main/user | 列出/批准 commit 请求（main 可自批） |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
@@ -360,8 +363,8 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
 | `phase_update` | main/user | 更新阶段状态；仓库之间无锁，可并行开发 |
-| `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert |
-| `wait_message` | 全部 | 长轮询等新消息（30–120s） |
+| `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert；Orca 可用时直达邮箱 |
+| `wait_message` | 全部 | 长轮询等新消息（30–120s；Orca 模式下不要用） |
 | `broadcast` / `presence` / `escalate` | main / 全部 / 全部 | 广播、在线状态、升级 |
 
 机器可读的工具输入 schema：

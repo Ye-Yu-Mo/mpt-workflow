@@ -14,6 +14,7 @@ machine; documents are the contract. Do not drive the loop from memory.
 |---|---|---|
 | `main` | umbrella docs, PLAN/TODO, acceptance, root commit request | component source, deploy |
 | `plan` | repo PLAN/TODO/docs/MS | source, other repos |
+| `test` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`) | production source, PLAN/TODO status, self-accept |
 | `todo` | bound repo except PLAN/TODO/evidence | self-accept, deploy |
 | `ops` | bound ops repo, PLAN/TODO/docs/source | self-accept, bypass ops approval |
 | `user` | everything; final approval | — |
@@ -61,6 +62,27 @@ Common failure: `## 影响文件` as a heading. The parser looks for the bold ma
 so `scope_check` reports no files and the commit is refused.
 
 ## The loop
+
+### TDD on Orca (default when `orca.tdd: true`)
+
+One milestone, one worktree lane, sequential workers:
+
+```text
+plan:  agent_spawn(test, repo, M8, tdd_phase="red", worktree="lane")
+test:  write red tests → evidence_run (expected fail) → alert plan
+plan:  agent_spawn(todo, repo, M8)          # reuses the same lane
+todo:  claim → implement to green → evidence_run → complete → alert plan
+plan:  agent_spawn(test, repo, M8, tdd_phase="verify")
+test:  run acceptance tests → evidence_run → report green/failures
+plan:  milestone_accept (or reject) → drive commit_request
+```
+
+- TODO's `影响文件` must include both source and test paths.
+- Test writes tests only; it must not edit production source or accept its own work.
+- Todo must not rewrite the red tests; if a test is wrong, ask plan.
+- The lane is reused; do not create a second lane for the same milestone.
+- Plan still owns `milestone_accept`; the test agent provides the verification
+  evidence, not the approval.
 
 ### 1. Plan writes the TODO
 

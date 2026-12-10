@@ -5,9 +5,9 @@
  * docs/agent-questions.md). Everything here is a derived, in-memory view.
  */
 
-export type Role = 'main' | 'plan' | 'todo' | 'ops' | 'user';
+export type Role = 'main' | 'plan' | 'todo' | 'ops' | 'test' | 'user';
 
-export const ROLES: readonly Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
+export const ROLES: readonly Role[] = ['main', 'plan', 'todo', 'ops', 'test', 'user'];
 
 export function isRole(value: unknown): value is Role {
   return typeof value === 'string' && (ROLES as readonly string[]).includes(value);
@@ -32,6 +32,110 @@ export interface RepoConfig {
   branch?: string;
   role?: string;
   notes?: string;
+  /** Optional Orca repo id; otherwise resolved by matching the canonical path. */
+  orca_repo_id?: string;
+}
+
+export interface OrcaSpawnConfig {
+  /** Orca agent id used for spawned workers (default: claude). */
+  agent?: string;
+  /** plan/ops are long-lived; todo is a disposable per-milestone worker. */
+  plan?: 'worker' | 'agent';
+  ops?: 'worker' | 'agent';
+  todo?: 'worker' | 'lane';
+  worktree?: 'current' | 'lane';
+  keep_open?: boolean;
+  timeout_ms?: number;
+}
+
+export interface OrcaMailConfig {
+  /** Default Orca mail type for mpt alerts. */
+  type?: 'question' | 'handoff' | 'status';
+  priority_blocking?: 'high' | 'urgent';
+  timeout_ms?: number;
+}
+
+export interface OrcaConfig {
+  /** `auto` enables when Orca env vars are present and the CLI works. */
+  enabled?: boolean | 'auto';
+  cli?: string;
+  environment?: string;
+  hierarchy?: 'strict' | 'legacy';
+  lanes?: boolean;
+  lanes_for_ops?: boolean;
+  auto_add_repos?: boolean;
+  /** TDD: red (test) → green (todo) → verify (test) → accept (plan). */
+  tdd?: boolean;
+  spawn?: OrcaSpawnConfig;
+  mail?: OrcaMailConfig;
+  timeout_ms?: number;
+}
+
+export type LanePhase =
+  | 'preparing'
+  | 'active'
+  | 'review'
+  | 'accepted'
+  | 'committed'
+  | 'merged'
+  | 'stopping'
+  | 'stopped'
+  | 'released'
+  | 'failed';
+
+/** Runtime record for one milestone worktree lane. Never written to program.yaml. */
+export interface LaneState {
+  lane_id: string;
+  repo: string;
+  milestone: string;
+  actor: string;
+  worktree_abs: string;
+  worktree_id?: string;
+  branch: string;
+  base_head: string;
+  state: LanePhase;
+  dispatch_id?: string;
+  run_id?: string;
+  parent?: string;
+  owner?: string;
+  committed_sha?: string;
+  merged_sha?: string;
+  /** TDD phase for the current lane handoff. */
+  tdd_phase?: 'red' | 'green' | 'verify' | 'commit';
+  created_at: string;
+  updated_at: string;
+  error?: string;
+}
+
+export interface MilestoneLaneInfo {
+  lane_id: string;
+  actor: string;
+  worktree: string;
+  branch: string;
+  state: LanePhase;
+  dispatch_id?: string;
+}
+
+/** Registry entry for an Orca agent binding, keyed by actor. */
+export interface AgentBinding {
+  actor: string;
+  role: Role;
+  repo?: string;
+  milestone?: string;
+  mailbox?: string;
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  dispatch?: string;
+  run?: string;
+  parent?: string;
+  reserved_role?: Role;
+  reserved_repo?: string;
+  reserved_milestone?: string;
+  state?: string;
+  session?: string;
+  last_seen: string;
+  takeover?: boolean;
+  /** Reservation token this binding claimed. */
+  reservation?: string;
 }
 
 export interface PhaseConfig {
@@ -66,6 +170,8 @@ export interface ProgramConfig {
   main_markdown_allow?: string[];
   /** Optional governance gates. */
   governance?: { require_intake?: boolean };
+  /** Optional Orca orchestration settings. */
+  orca?: OrcaConfig;
 }
 
 export interface OptionItem {
@@ -90,6 +196,8 @@ export interface Question {
   lineStart: number;
   lineEnd: number;
   repo?: string;
+  /** Milestone lane that asked the question (e.g. M3). */
+  lane?: string;
 }
 
 export interface EvidenceItem {
@@ -101,6 +209,10 @@ export interface EvidenceItem {
   tree: string;
   dirty: boolean;
   outputTail: string;
+  /** Lane that produced this evidence; absent for canonical evidence. */
+  lane?: string;
+  /** Role that ran the evidence command. */
+  role?: Role;
 }
 
 export interface TodoDoc {
@@ -129,6 +241,8 @@ export interface MilestoneState {
   acceptance: string[];
   evidence: EvidenceItem[];
   planRef?: string;
+  /** When this milestone is running in a worktree lane. */
+  lane?: MilestoneLaneInfo;
 }
 
 export interface GitInfo {
@@ -161,6 +275,8 @@ export interface RepoState {
   questions: Question[];
   git: GitInfo;
   problems: string[];
+  /** Active and historical lanes for this repo. */
+  lanes?: LaneState[];
 }
 
 export interface NextAction {
@@ -171,6 +287,8 @@ export interface NextAction {
   milestone?: string;
   question?: string;
   blocking: boolean;
+  /** Lane id when the action targets a lane actor (e.g. todo@repo/M3). */
+  lane?: string;
 }
 
 export interface SessionIdentity {
@@ -178,6 +296,8 @@ export interface SessionIdentity {
   repo?: string;
   /** Short session id for display (full id stays in the lease file). */
   id?: string;
+  lane?: string;
+  mailbox?: string;
 }
 
 export interface ConfigStatus {
@@ -204,6 +324,8 @@ export interface ProgramStatus {
   questions: Question[];
   blockingQuestions: Question[];
   next: NextAction[];
+  lanes?: LaneState[];
+  agents?: AgentBinding[];
   generatedAt: string;
 }
 

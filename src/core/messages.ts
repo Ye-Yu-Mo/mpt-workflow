@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { type Actor, actorKey, actorMatches, type MsgRole, sameActor } from './actors.js';
 import { runtimeDir } from './config.js';
 import {
   appendLine,
@@ -10,14 +11,9 @@ import {
   truncate,
   writeAtomic,
 } from './fsutil.js';
-import type { Role } from './types.js';
 
-export type MsgRole = Role | 'system';
-
-export interface Actor {
-  role: MsgRole;
-  repo?: string;
-}
+export type { Actor, MsgRole } from './actors.js';
+export { actorFromRole, actorKey, actorMatches, parseActor, sameActor } from './actors.js';
 
 export type MessageKind =
   | 'question'
@@ -35,6 +31,17 @@ export type MessageStatus =
   | 'expired'
   | 'failed'
   | 'canceled';
+
+export interface DeliveryRecord {
+  transport: 'orca';
+  mailbox: string;
+  message_id?: string;
+  type?: string;
+  state: 'pending' | 'delivered' | 'failed' | 'replied';
+  at: string;
+  error?: string;
+  replied_at?: string;
+}
 
 export interface Message {
   id: string;
@@ -59,6 +66,8 @@ export interface Message {
   escalated_at?: string;
   correlation_id?: string;
   idempotency_key?: string;
+  /** Out-of-band transports attempted for this message (Orca mail). */
+  deliveries?: Record<string, DeliveryRecord>;
   /** system-generated workflow events bypass the human-facing send ACL */
   auto?: boolean;
 }
@@ -84,35 +93,29 @@ const PRESENCE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_BLOCKING_TTL_MIN = 45;
 const MESSAGE_ID_RE = /^msg-[A-Za-z0-9-]+$/;
 
-export function actorKey(a: Actor): string {
-  if (a.role === 'main' || a.role === 'user' || a.role === 'system') return a.role;
-  return a.repo ? `${a.role}@${a.repo}` : a.role;
-}
-
-export function parseActor(s: string): Actor {
-  const [role, repo] = s.split('@');
-  return { role: role as MsgRole, repo: repo || undefined };
-}
-
-/** Map a question's `from`/`to` label onto an addressable actor. */
-export function actorFromRole(label: string, repo?: string): Actor {
-  const r = String(label).toLowerCase();
-  if (r === 'plan' || r === 'todo' || r === 'ops') return { role: r, repo };
-  if (r === 'user') return { role: 'user' };
-  if (r === 'system') return { role: 'system' };
-  return { role: 'main' };
-}
-
-export function sameActor(a: Actor, b: Actor): boolean {
-  return actorKey(a) === actorKey(b);
-}
-
 /* --------------------------------- ACL --------------------------------- */
+
+export interface AclOptions {
+  /** Orca strict hierarchy: todo may reach main only for escalations. */
+  strict?: boolean;
+  blocking?: boolean;
+  refs?: Record<string, string | string[]>;
+}
+
+function isEscalation(opts: AclOptions): boolean {
+  if (opts.blocking) return true;
+  const refs = opts.refs || {};
+  return Object.entries(refs).some(([k, v]) => {
+    const text = `${k} ${Array.isArray(v) ? v.join(' ') : v}`;
+    return /incident|事故|escalat|升级|urgent|紧急/i.test(text);
+  });
+}
 
 export function canSend(
   from: Actor,
   to: Actor,
   kind: MessageKind,
+  opts: AclOptions = {},
 ): { ok: boolean; reason?: string } {
   if (kind !== 'alert') {
     return {
@@ -128,15 +131,37 @@ export function canSend(
   }
   if (from.role === 'plan') {
     if (to.role === 'main') return { ok: true };
-    if (to.role === 'todo' && to.repo === from.repo) return { ok: true };
+    if ((to.role === 'todo' || to.role === 'test') && to.repo === from.repo) return { ok: true };
     return {
       ok: false,
-      reason: `plan@${from.repo ?? '?'} 只能发给 main 或 todo@同仓`,
+      reason: `plan@${from.repo ?? '?'} 只能发给 main 或 todo/test@同仓`,
+    };
+  }
+  if (from.role === 'test') {
+    if (to.role === 'plan' && to.repo === from.repo) return { ok: true };
+    if (to.role === 'main') {
+      if (!opts.strict || isEscalation(opts)) return { ok: true };
+      return {
+        ok: false,
+        reason:
+          'strict 层级：test 只向 plan 汇报；要升级到 main 请 blocking=true 或带 incident/事故 refs',
+      };
+    }
+    return {
+      ok: false,
+      reason: `test@${from.repo ?? '?'} 只能发给 plan@同仓 或 main`,
     };
   }
   if (from.role === 'todo') {
     if (to.role === 'plan' && to.repo === from.repo) return { ok: true };
-    if (to.role === 'main') return { ok: true };
+    if (to.role === 'main') {
+      if (!opts.strict || isEscalation(opts)) return { ok: true };
+      return {
+        ok: false,
+        reason:
+          'strict 层级：todo 只向 plan 汇报；要升级到 main 请 blocking=true 或带 incident/事故 refs',
+      };
+    }
     return {
       ok: false,
       reason: `todo@${from.repo ?? '?'} 只能发给 plan@同仓 或 main`,
@@ -153,18 +178,41 @@ export function canSend(
 }
 
 /** Asking a question is independent of the alert-only send ACL. */
-export function canAsk(from: Actor, to: Actor): { ok: boolean; reason?: string } {
+export function canAsk(
+  from: Actor,
+  to: Actor,
+  opts: AclOptions = {},
+): { ok: boolean; reason?: string } {
   if (from.role === 'system' || from.role === 'user' || from.role === 'main') {
     return { ok: true };
   }
   if (from.role === 'plan') {
     if (to.role === 'main') return { ok: true };
-    if (to.role === 'todo' && to.repo === from.repo) return { ok: true };
-    return { ok: false, reason: `plan@${from.repo ?? '?'} 只能问 main 或 todo@同仓` };
+    if ((to.role === 'todo' || to.role === 'test') && to.repo === from.repo) return { ok: true };
+    return { ok: false, reason: `plan@${from.repo ?? '?'} 只能问 main 或 todo/test@同仓` };
+  }
+  if (from.role === 'test') {
+    if (to.role === 'plan' && to.repo === from.repo) return { ok: true };
+    if (to.role === 'main') {
+      if (!opts.strict || isEscalation(opts)) return { ok: true };
+      return {
+        ok: false,
+        reason:
+          'strict 层级：test 只向 plan 提问；要升级到 main 请 blocking=true 或带 incident/事故 refs',
+      };
+    }
+    return { ok: false, reason: `test@${from.repo ?? '?'} 只能问 plan@同仓 或 main` };
   }
   if (from.role === 'todo') {
     if (to.role === 'plan' && to.repo === from.repo) return { ok: true };
-    if (to.role === 'main') return { ok: true };
+    if (to.role === 'main') {
+      if (!opts.strict || isEscalation(opts)) return { ok: true };
+      return {
+        ok: false,
+        reason:
+          'strict 层级：todo 只向 plan 提问；要升级到 main 请 blocking=true 或带 incident/事故 refs',
+      };
+    }
     return { ok: false, reason: `todo@${from.repo ?? '?'} 只能问 plan@同仓 或 main` };
   }
   if (from.role === 'ops') {
@@ -180,12 +228,15 @@ export interface MessageStoreOptions {
   root: string;
   project: string;
   repos: string[];
+  /** Orca strict hierarchy (todo→main only for escalations). */
+  strict?: boolean;
 }
 
 export class MessageStore {
   root: string;
   project: string;
   repos: string[];
+  strict: boolean;
   dir: string;
   auditFile: string;
   /** Parsed messages, invalidated whenever this store writes or the dir changes. */
@@ -195,6 +246,7 @@ export class MessageStore {
     this.root = opts.root;
     this.project = opts.project;
     this.repos = opts.repos;
+    this.strict = Boolean(opts.strict);
     this.dir = path.join(runtimeDir(this.root), 'messages');
     this.auditFile = path.join(this.dir, 'audit.jsonl');
     ensureDir(this.dir);
@@ -299,7 +351,7 @@ export class MessageStore {
   }
 
   isOnline(a: Actor): boolean {
-    return this.presence().some((p) => sameActor(p.actor, a) && p.online);
+    return this.presence().some((p) => p.online && actorMatches(a, p.actor));
   }
 
   /* ------------------------------ sending ------------------------------ */
@@ -328,7 +380,11 @@ export class MessageStore {
     }
 
     if (!input.auto) {
-      const acl = canSend(input.from, input.to, input.kind);
+      const acl = canSend(input.from, input.to, input.kind, {
+        strict: this.strict,
+        blocking: input.blocking,
+        refs: input.refs,
+      });
       if (!acl.ok) throw new Error(`消息 ACL 拒绝：${acl.reason}`);
     }
 
@@ -405,7 +461,7 @@ export class MessageStore {
 
   promoteQueued(a: Actor): void {
     for (const m of this.list()) {
-      if (m.status === 'queued' && sameActor(m.to, a)) {
+      if (m.status === 'queued' && actorMatches(m.to, a)) {
         this.transition(m.id, { status: 'unread' }, { action: 'deliver' });
       }
     }
@@ -455,6 +511,34 @@ export class MessageStore {
     );
   }
 
+  /** Record an out-of-band transport attempt on a message. */
+  recordDelivery(id: string, channel: string, record: DeliveryRecord): Message | null {
+    const m = this.get(id);
+    if (!m) return null;
+    return this.transition(
+      id,
+      { deliveries: { ...(m.deliveries || {}), [channel]: record } },
+      { action: 'deliver', channel, mailbox: record.mailbox, state: record.state },
+    );
+  }
+
+  /** Mark a previously delivered message as replied on its transport. */
+  markDeliveryReplied(id: string, channel: string): Message | null {
+    const m = this.get(id);
+    const prev = m?.deliveries?.[channel];
+    if (!m || !prev) return null;
+    return this.transition(
+      id,
+      {
+        deliveries: {
+          ...(m.deliveries || {}),
+          [channel]: { ...prev, state: 'replied', replied_at: isoNow() },
+        },
+      },
+      { action: 'delivery_reply', channel, mailbox: prev.mailbox },
+    );
+  }
+
   ackByRef(actor: Actor, refName: string, refValue: string): number {
     let n = 0;
     for (const m of this.list()) {
@@ -480,9 +564,11 @@ export class MessageStore {
       limit?: number;
       includeAcked?: boolean;
       includeCanceled?: boolean;
+      /** Only messages addressed exactly to this actor (relay grouping). */
+      exact?: boolean;
     } = {},
   ): Message[] {
-    let list = this.list().filter((m) => sameActor(m.to, a));
+    let list = this.list().filter((m) => (opts.exact ? sameActor(m.to, a) : actorMatches(m.to, a)));
     if (!opts.includeAcked) list = list.filter((m) => m.status !== 'acked');
     if (!opts.includeCanceled) list = list.filter((m) => m.status !== 'canceled');
     if (opts.unreadOnly) list = list.filter((m) => m.status === 'queued' || m.status === 'unread');
@@ -493,14 +579,15 @@ export class MessageStore {
 
   unreadCount(a: Actor): number {
     return this.list().filter(
-      (m) => sameActor(m.to, a) && (m.status === 'queued' || m.status === 'unread'),
+      (m) => actorMatches(m.to, a) && (m.status === 'queued' || m.status === 'unread'),
     ).length;
   }
 
   blockingFor(a: Actor): Message[] {
     return this.list()
       .filter(
-        (m) => sameActor(m.to, a) && m.blocking && ['queued', 'unread', 'read'].includes(m.status),
+        (m) =>
+          actorMatches(m.to, a) && m.blocking && ['queued', 'unread', 'read'].includes(m.status),
       )
       .sort((x, y) => x.created_at.localeCompare(y.created_at));
   }
@@ -593,14 +680,25 @@ export function formatMessage(m: Message, opts: { full?: boolean } = {}): string
 export function relayPrompt(input: {
   role: MsgRole;
   repo?: string;
+  lane?: string;
   repoPath: string;
   branch?: string;
   messages: Message[];
+  /** Orca delivery shares the same body with a short transport header. */
+  channel?: 'relay' | 'orca';
 }): string {
-  const who = input.repo ? `${input.role}@${input.repo}` : input.role;
+  const who = input.repo
+    ? `${input.role}@${input.repo}${input.lane ? `/${input.lane}` : ''}`
+    : input.role;
   const lines = [
+    ...(input.channel === 'orca'
+      ? [
+          '【mpt-workflow Orca 直达】消息已由 mpt 持久化；下面正文是从中转站原样转发的格式，不要直接改文件或跳过 ack。',
+          '',
+        ]
+      : []),
     `你在 ${input.repoPath} 扮演 ${who} agent${input.repo ? '' : '（主 agent）'}。`,
-    `先调用 bootstrap(role="${input.role}"${input.repo ? `, repo="${input.repo}"` : ''})，再用 status / next 了解上下文；读完材料前不要改文件。`,
+    `先调用 bootstrap(role="${input.role}"${input.repo ? `, repo="${input.repo}"` : ''}${input.lane ? `, milestone="${input.lane}"` : ''})，再用 status / next 了解上下文；读完材料前不要改文件。`,
   ];
   if (input.branch) lines.push(`当前分支：${input.branch}`);
   lines.push('', `待处理消息（${input.messages.length} 条）：`);

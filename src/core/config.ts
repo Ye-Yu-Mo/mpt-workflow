@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
-import { ensureDir, exists, isDir, readText, writeAtomic } from './fsutil.js';
-import type { ProgramConfig, RepoConfig } from './types.js';
+import { ensureDir, exists, isDir, readText, realPath, writeAtomic } from './fsutil.js';
+import type { OrcaConfig, ProgramConfig, RepoConfig } from './types.js';
 
 export const WORKFLOW_DIR = '.workflow';
 export const CONFIG_FILE = 'program.yaml';
 export const RUNTIME_DIR = 'runtime';
+export const ROOT_POINTER_FILE = '.mpt-root';
+export const LANE_POINTER_FILE = '.mpt-lane.json';
 /**
  * Sentinel target for umbrella/root commits. It is never added to
  * `program.yaml.repos`, never appears in `repoRefs()`, and does not participate
@@ -51,6 +53,45 @@ export function loadConfig(root: string): ProgramConfig | null {
   }
 }
 
+export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefined {
+  if (!cfg || typeof cfg !== 'object') return undefined;
+  const spawn = cfg.spawn && typeof cfg.spawn === 'object' ? cfg.spawn : {};
+  const mail = cfg.mail && typeof cfg.mail === 'object' ? cfg.mail : {};
+  const enabled = cfg.enabled === false ? false : cfg.enabled === true ? true : 'auto';
+  const hierarchy = cfg.hierarchy === 'legacy' ? 'legacy' : 'strict';
+  return {
+    enabled,
+    cli: typeof cfg.cli === 'string' && cfg.cli.trim() ? cfg.cli.trim() : undefined,
+    environment:
+      typeof cfg.environment === 'string' && cfg.environment.trim()
+        ? cfg.environment.trim()
+        : 'local',
+    hierarchy,
+    lanes: typeof cfg.lanes === 'boolean' ? cfg.lanes : true,
+    lanes_for_ops: typeof cfg.lanes_for_ops === 'boolean' ? cfg.lanes_for_ops : false,
+    auto_add_repos: typeof cfg.auto_add_repos === 'boolean' ? cfg.auto_add_repos : true,
+    tdd: typeof cfg.tdd === 'boolean' ? cfg.tdd : true,
+    spawn: {
+      agent: typeof spawn.agent === 'string' && spawn.agent.trim() ? spawn.agent.trim() : 'claude',
+      plan: spawn.plan === 'agent' ? 'agent' : 'worker',
+      ops: spawn.ops === 'agent' ? 'agent' : 'worker',
+      todo: spawn.todo === 'worker' ? 'worker' : 'lane',
+      worktree: spawn.worktree === 'current' ? 'current' : 'lane',
+      keep_open: typeof spawn.keep_open === 'boolean' ? spawn.keep_open : undefined,
+      timeout_ms:
+        typeof spawn.timeout_ms === 'number' && spawn.timeout_ms > 0 ? spawn.timeout_ms : undefined,
+    },
+    mail: {
+      type: mail.type === 'handoff' || mail.type === 'status' ? mail.type : 'question',
+      priority_blocking: mail.priority_blocking === 'urgent' ? 'urgent' : 'high',
+      timeout_ms:
+        typeof mail.timeout_ms === 'number' && mail.timeout_ms > 0 ? mail.timeout_ms : undefined,
+    },
+    timeout_ms:
+      typeof cfg.timeout_ms === 'number' && cfg.timeout_ms > 0 ? cfg.timeout_ms : undefined,
+  };
+}
+
 export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig {
   const version = Number(cfg.schema_version);
   return {
@@ -75,6 +116,7 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
       : undefined,
     governance:
       cfg.governance && typeof cfg.governance === 'object' ? { ...cfg.governance } : undefined,
+    orca: normalizeOrca(cfg.orca),
   };
 }
 
@@ -98,6 +140,7 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
       ? { main_markdown_allow: cfg.main_markdown_allow }
       : {}),
     ...(cfg.governance !== undefined ? { governance: cfg.governance } : {}),
+    ...(cfg.orca !== undefined ? { orca: cfg.orca } : {}),
   };
 
   // Update only the keys that changed, so hand-written comments and unknown
@@ -138,15 +181,137 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
   writeAtomic(p, YAML.stringify(data, { lineWidth: 0 }));
 }
 
-/** Find the umbrella root by walking up from `start` looking for .workflow/program.yaml. */
-export function findRoot(start: string): string | null {
+export function rootPointerPath(dir: string): string {
+  return path.join(dir, ROOT_POINTER_FILE);
+}
+
+export function lanePointerPath(dir: string): string {
+  return path.join(dir, LANE_POINTER_FILE);
+}
+
+export interface RootPointerRead {
+  /** Absolute path of the pointer file when one exists. */
+  pointer?: string;
+  /** Resolved umbrella root when the pointer is valid. */
+  root?: string;
+  error?: string;
+}
+
+export interface LanePointer {
+  root: string;
+  repo: string;
+  milestone: string;
+  lane_id: string;
+  actor: string;
+  worktree_id?: string;
+  branch?: string;
+}
+
+/**
+ * Read a worktree's `.mpt-root` pointer. A lane worktree must not be mistaken
+ * for a separate workspace, so a broken pointer is an error, not a fallback.
+ * Both `{"root": "..."}` and a single plain path are accepted.
+ */
+export function readRootPointer(dir: string): RootPointerRead {
+  const p = rootPointerPath(dir);
+  if (!exists(p)) return {};
+  let raw: string;
+  try {
+    raw = readText(p).trim();
+  } catch (e) {
+    return { pointer: p, error: `无法读取 ${ROOT_POINTER_FILE}: ${(e as Error).message}` };
+  }
+  if (!raw) return { pointer: p, error: `${ROOT_POINTER_FILE} 为空` };
+  let target = raw;
+  try {
+    const parsed = JSON.parse(raw) as { root?: unknown };
+    if (parsed && typeof parsed === 'object' && typeof parsed.root === 'string') {
+      target = parsed.root.trim();
+    }
+  } catch {
+    /* a plain path is allowed */
+  }
+  if (!target) return { pointer: p, error: `${ROOT_POINTER_FILE} 缺少 root` };
+  const abs = path.resolve(dir, target);
+  const real = realPath(abs);
+  if (!exists(path.join(real, WORKFLOW_DIR, CONFIG_FILE))) {
+    return {
+      pointer: p,
+      error: `${ROOT_POINTER_FILE} 指向的目录没有 .workflow/program.yaml: ${real}`,
+    };
+  }
+  return { pointer: p, root: real };
+}
+
+export function writeRootPointer(dir: string, root: string): string {
+  const p = rootPointerPath(dir);
+  ensureDir(dir);
+  writeAtomic(p, `${JSON.stringify({ root: path.resolve(root), schema: 1 }, null, 2)}\n`);
+  return p;
+}
+
+export function readLanePointer(dir: string): {
+  pointer?: string;
+  lane?: LanePointer;
+  error?: string;
+} {
+  const p = lanePointerPath(dir);
+  if (!exists(p)) return {};
+  try {
+    const raw = JSON.parse(readText(p)) as LanePointer;
+    if (!raw || typeof raw !== 'object' || !raw.root || !raw.repo || !raw.lane_id) {
+      return { pointer: p, error: `${LANE_POINTER_FILE} 缺少 root/repo/lane_id` };
+    }
+    return { pointer: p, lane: raw };
+  } catch (e) {
+    return { pointer: p, error: `${LANE_POINTER_FILE} 不是合法 JSON: ${(e as Error).message}` };
+  }
+}
+
+export function writeLanePointer(
+  dir: string,
+  lane: Omit<LanePointer, 'root'> & { root: string },
+): string {
+  const p = lanePointerPath(dir);
+  ensureDir(dir);
+  writeAtomic(p, `${JSON.stringify(lane, null, 2)}\n`);
+  return p;
+}
+
+export interface RootDiscovery {
+  root: string | null;
+  pointer?: string;
+  error?: string;
+}
+
+/**
+ * Discover the umbrella root. A `.mpt-root` pointer wins over a local
+ * `.workflow/program.yaml`: a lane worktree is explicitly attached to its
+ * umbrella and must not split state. With no pointer, walk upward for the
+ * nearest `.workflow/program.yaml`.
+ */
+export function findRootDetailed(start: string): RootDiscovery {
+  const envRoot = process.env.WF_ROOT?.trim();
+  if (envRoot) {
+    const real = realPath(path.resolve(envRoot));
+    if (exists(path.join(real, WORKFLOW_DIR, CONFIG_FILE))) return { root: real };
+    return { root: null, error: `WF_ROOT 指向的目录没有 .workflow/program.yaml: ${real}` };
+  }
   let cur = path.resolve(start);
   for (;;) {
-    if (exists(path.join(cur, WORKFLOW_DIR, CONFIG_FILE))) return cur;
+    const read = readRootPointer(cur);
+    if (read.error) return { root: null, pointer: read.pointer, error: read.error };
+    if (read.root) return { root: read.root, pointer: read.pointer };
+    if (exists(path.join(cur, WORKFLOW_DIR, CONFIG_FILE))) return { root: cur };
     const parent = path.dirname(cur);
-    if (parent === cur) return null;
+    if (parent === cur) return { root: null };
     cur = parent;
   }
+}
+
+/** Find the umbrella root by walking up from `start` looking for a pointer or .workflow/program.yaml. */
+export function findRoot(start: string): string | null {
+  return findRootDetailed(start).root;
 }
 
 /** Best-effort detection of git repos directly under the root. */

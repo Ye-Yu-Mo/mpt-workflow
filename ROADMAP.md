@@ -3,6 +3,16 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## 1.13 — Orca orchestration, TDD and worktree lanes
+
+- [ ] Orca identity/mailbox binding, single-writer leases and spawn reservations.
+- [ ] Orca mail delivery with the existing relay format; ack replies.
+- [ ] `test` role and TDD flow (red → green → verify → accept).
+- [ ] Per-milestone worktree lanes, state overlay, lane-aware approvals/hooks.
+- [ ] `agent_spawn` / `agent_stop` / `agent_status` / `lane_merge` /
+      `lane_release`.
+- [ ] Dashboard/CLI visibility; docs, skill and contract updates.
+
 ## 0.4 — hardening and first release
 
 - [x] Trust-chain fixes: data-safe reads, evidence placement, real commit scope,

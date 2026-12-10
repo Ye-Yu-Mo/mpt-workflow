@@ -27,7 +27,7 @@ output is human-facing and may be reworded; agents must not parse it.
 
 | Tool | Roles | Input fields |
 |---|---|---|
-| `bootstrap` | all | `role`, `repo` |
+| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `takeover`, `reservation` |
 | `status` | all | `repo` |
 | `next` | all | — |
 | `doctor` | all | — |
@@ -35,17 +35,17 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ask` | all | `to`, `context`, `blocking`, `blocking_note`, `options`, `recommendation`, `repo` |
 | `answer` | all | `id`, `answer`, `resolution` |
 | `close` | all | `id`, `resolution` |
-| `send_message` | all | `to`, `to_repo`, `kind` (only `alert`), `subject`, `body`, `refs`, `blocking`, `expires_at`, `idempotency_key` |
-| `inbox` | all | `role`, `repo`, `unread_only`, `include_acked`, `kind`, `limit` |
+| `send_message` | all | `to`, `to_repo`, `kind` (only `alert`), `subject`, `body`, `refs`, `blocking`, `expires_at`, `idempotency_key`, `to_milestone` |
+| `inbox` | all | `role`, `repo`, `unread_only`, `include_acked`, `kind`, `limit`, `milestone` |
 | `read_message` | all | `id` |
 | `ack_message` | all | `id`, `note` |
-| `wait_message` | all | `role`, `repo`, `timeout_ms` |
+| `wait_message` | all | `role`, `repo`, `timeout_ms`, `milestone` |
 | `broadcast` | `main` | `kind`, `subject`, `body`, `refs` |
 | `presence` | all | `session` |
 | `escalate` | all | `id`, `reason` |
 | `milestone_claim` | `todo`, `ops`, `main` | `milestone`, `repo` |
 | `milestone_complete` | `todo`, `ops`, `main` | `milestone`, `repo` |
-| `evidence_run` | `todo`, `plan`, `ops`, `main` | `command`, `milestone`, `repo`, `cwd`, `timeout_ms` |
+| `evidence_run` | `todo`, `test`, `plan`, `ops`, `main` | `command`, `milestone`, `repo`, `cwd`, `timeout_ms` |
 | `milestone_accept` | `plan`, `main` | `milestone`, `repo`, `note`, `force` |
 | `milestone_reject` | `plan`, `main` | `milestone`, `reason`, `repo` |
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
@@ -64,6 +64,11 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
+| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase` |
+| `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
+| `agent_status` | all | `refresh` |
+| `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha` |
+| `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
 
 New optional inputs may be added in a minor release. New tools may be added.
 Renaming or removing a tool/field requires a major release and an alias period.
@@ -100,6 +105,19 @@ main_markdown_allow?:      # optional; extra Markdown main may write
   - string                  # repo-relative glob, e.g. README.md, docs/**
 governance?:               # optional
   require_intake?: boolean  # new PLAN milestone/TODO needs an answered user question
+orca?:                     # optional; Orca control-plane integration
+  enabled?: auto | true | false
+  cli?: string
+  environment?: string     # default local
+  hierarchy?: strict | legacy
+  lanes?: boolean
+  lanes_for_ops?: boolean
+  auto_add_repos?: boolean
+  tdd?: boolean
+  spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
+            todo?: worker|lane; worktree?: current|lane; keep_open?: boolean }
+  mail?: { type?: question|handoff|status; priority_blocking?: high|urgent }
+  timeout_ms?: number
 ```
 
 - `root` is runtime state, not configuration; it is not written back.
