@@ -63,27 +63,34 @@ so `scope_check` reports no files and the commit is refused.
 
 ## The loop
 
-### TDD on Orca (1.14 preview, `orca.tdd: true`)
+### TDD on Orca (1.14 default)
 
-TDD is off by default in 1.13. When enabled, one milestone uses one worktree
-lane and sequential workers:
+TDD is the default flow for non-ops milestones. `orca.tdd: false` disables it,
+a TODO frontmatter `tdd: false` opts one milestone out, and ops repos are
+exempt. When on, one milestone uses one worktree lane and sequential workers:
 
 ```text
 plan:  agent_spawn(test, repo, M8, tdd_phase="red", worktree="lane")
-test:  write red tests → evidence_run (expected fail) → alert plan
-plan:  agent_spawn(todo, repo, M8)          # reuses the same lane
+test:  write red tests → evidence_run (expected fail) → handoff → alert plan
+plan:  review docs/milestones/M8/handoff.md
+plan:  agent_spawn(todo, repo, M8, tdd_phase="green", red_reviewed=true)
 todo:  claim → implement to green → evidence_run → complete → alert plan
 plan:  agent_spawn(test, repo, M8, tdd_phase="verify")
 test:  run acceptance tests → evidence_run → report green/failures
 plan:  milestone_accept (or reject) → drive commit_request
 ```
 
+- The green spawn is refused without `red_reviewed=true`.
 - TODO's `影响文件` must include both source and test paths.
 - Test writes tests only; it must not edit production source or accept its own work.
 - Todo must not rewrite the red tests; if a test is wrong, ask plan.
 - The lane is reused; do not create a second lane for the same milestone.
 - Plan still owns `milestone_accept`; the test agent provides the verification
   evidence, not the approval.
+- On reject, the same todo worker reworks in the same lane and its `tdd_phase`
+  resets to `green`. A verify failure (including a flaky test) goes back through
+  plan: plan rejects/reworks rather than rerunning verify until green, and plan
+  decides whether a flaky test is quarantined and records the reason.
 
 ### 1. Plan writes the TODO
 

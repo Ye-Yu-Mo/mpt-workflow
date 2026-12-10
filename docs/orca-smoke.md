@@ -6,8 +6,9 @@ dependency-free (Node 22+, built-in modules): it does not import `src/` or need
 a build, so it can run on a machine that only has the repository, Node and the
 Orca CLI.
 
-This is the 1.13 Orca/lane smoke. The `test` role and TDD flow are a 1.14
-preview (`orca.tdd: true`, default false) and are not exercised here.
+This is the 1.13 Orca/lane smoke. TDD is the 1.14 default flow for non-ops
+milestones (`orca.tdd: false` disables it), but the red → green → verify →
+commit loop is not exercised here.
 
 The default is a **dry run**. It prints the plan and the exact commands and
 touches nothing:
@@ -105,7 +106,8 @@ It does not exercise:
 
 - the MCP server or any mpt tool (`bootstrap`, `agent_spawn`, `lane_merge`,
   `lane_release`);
-- the TDD red → green → verify → accept flow;
+- the TDD red → green → verify → commit → accept flow (on by default in 1.14);
+- the `red_reviewed=true` gate and the reject/rework loop;
 - commit approvals, lane merges, evidence, or the dashboard.
 
 Those are covered by `npm test` (see `tests/orca.test.ts`, which uses a fake

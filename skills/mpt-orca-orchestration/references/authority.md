@@ -3,9 +3,9 @@
 ## Ladder
 
 - `main` → `plan` (any repo) and `ops` (the ops/infra repo only).
-- `plan@repo` → `todo@same-repo`.
-- `main` may stop any subordinate; `plan` may stop its own todo.
-- `ops`/`todo` cannot spawn or stop.
+- `plan@repo` → `todo`/`test` in the same repo.
+- `main` may stop any subordinate; `plan` may stop its own todo/test lanes.
+- `ops`/`todo`/`test` cannot spawn or stop.
 
 ## Message ladder
 

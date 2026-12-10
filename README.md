@@ -197,17 +197,19 @@ source checkout, `./scripts/demo.sh` does the same.
 | `user` | `user` | everything (final authority) | — |
 
 On Orca, the delegation ladder is enforced: `main` spawns only `plan`/`ops`;
-`plan` spawns `todo`/`test` in its own repo. The `test` role and the TDD flow
-(red → green → verify) are a **1.14 preview**, behind `orca.tdd: true`; the 1.13
-default is the classic `todo` claim → implement → complete → accept path. The
-test role itself is available for explicit use, and `plan` still signs off
-`milestone_accept`. Each milestone can run in its own worktree lane.
+`plan` spawns `todo`/`test` in its own repo. In 1.14 the `test` role and the
+TDD flow (red → green → verify → commit) are the normal flow for non-ops
+milestones and are **on by default**; the classic `todo` claim → implement →
+complete → accept path is used when TDD is disabled. `orca.tdd: false` turns
+TDD off for the program, a TODO frontmatter `tdd: false` opts one milestone
+out, and ops repos are exempt. `plan` still signs off `milestone_accept`. Each
+milestone can run in its own worktree lane.
 
 ## Orca orchestration and worktree lanes
 
-1.13 ships Orca orchestration, worktree lanes and documentation Phase 1
-(`docs/decisions`, `docs/proposals`, `docs/milestones`, ACL/owner rules). TDD is
-a 1.14 preview and is off by default (`orca.tdd: false`).
+1.14 promotes TDD to the default milestone flow for non-ops repos. TDD is on by
+default: `orca.tdd: false` disables the program-wide TDD flow, a TODO frontmatter
+`tdd: false` opts one milestone out, and ops repos are exempt.
 
 When a session runs under [Orca](https://orca.stably.ai), mpt uses Orca as the
 control plane and keeps Markdown as the state plane:
@@ -232,11 +234,18 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   CLI resolve the umbrella and lane from inside it. Both files are excluded
   from git. One open lane is allowed per `(repo, milestone)`; the status overlay
   prefers the lane's TODO until the lane is merged.
-- TDD is a 1.14 preview behind `orca.tdd: true` (default false in 1.13): test red
-  → todo green → test verify → todo commit → plan accept → user-approved commit
-  → `lane_merge` → `lane_release`. With `orca.tdd: false`, `todo` keeps the
-  classic claim → implement → complete → accept flow and `test` is only used
-  when explicitly spawned.
+- TDD is the 1.14 default for non-ops milestones: test red → todo green → test
+  verify → todo commit → plan accept → user-approved commit → `lane_merge` →
+  `lane_release`. `plan` reviews the red handoff and must pass
+  `agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`;
+  without `red_reviewed=true` the core refuses the green spawn. Rejecting a
+  milestone sends the same todo worker back to rework in the same lane, and its
+  `tdd_phase` resets to `green`; a verify failure goes through the same
+  plan-led reject/rework path. mpt never reruns verify until it turns green;
+  flaky tests are reported, and plan decides whether to quarantine them. With
+  `orca.tdd: false` or a TODO frontmatter `tdd: false`, `todo` keeps the classic
+  claim → implement → complete → accept flow and `test` is only used when
+  explicitly spawned; ops repos are exempt.
 - `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
   a cross-Run refusal falls back to asking the parent plan. `agent_status`
   lists bindings, lanes and Orca workers; `lane_merge` (main/user) merges the
@@ -255,7 +264,7 @@ orca:
   lanes: true            # per-milestone worktree lanes for todo/test
   lanes_for_ops: false   # never lane the ops repo unless explicitly enabled
   auto_add_repos: true   # run `orca repo add` for an unregistered canonical
-  tdd: false             # 1.14 preview; 1.13 default is the classic flow
+  tdd: true              # 1.14 default; set false for the classic flow
   spawn:                 # defaults for agent_spawn
     agent: claude
     worktree: lane       # current | lane

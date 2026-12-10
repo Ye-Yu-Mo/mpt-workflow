@@ -64,18 +64,24 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
-| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `handoff_note` |
+| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
 | `agent_status` | all | `refresh` |
 | `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force` |
 | `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
 
-**Orca and TDD.** `test` is a first-class role, but the TDD flow is a 1.14
-preview: with `orca.tdd: true` (1.13 default `false`), `plan` spawns `test` to
-write red tests, then `todo` to implement, then `test` again to verify; `test`
-writes only tests and never accepts its own work. With the default off, `todo`
-keeps the classic claim → complete → accept flow and `test` is only used when
-explicitly spawned. `agent_spawn` and `agent_stop` require Orca
+**Orca and TDD.** `test` is a first-class role and TDD is the 1.14 default flow
+for non-ops milestones. `plan` spawns `test` to write red tests, reviews the red
+handoff, then spawns `todo` to implement with `tdd_phase="green"` and
+`red_reviewed=true` (the core refuses green without it), then `test` again to
+verify; `test` writes only tests and never accepts its own work. `orca.tdd:
+false` disables TDD, a TODO frontmatter `tdd: false` opts one milestone out, and
+ops repos are exempt. With TDD off, `todo` keeps the classic claim → complete →
+accept flow and `test` is only used when explicitly spawned. A reject returns
+the same todo worker to rework with `tdd_phase` reset to `green`; a verify
+failure follows the same plan-led reject/rework path (no automatic
+rerun-until-green), and plan decides whether a flaky test is quarantined.
+`agent_spawn` and `agent_stop` require Orca
 (`MPT_NO_ORCA=1` forces the disabled path); `agent_status` then reports the
 disabled state. `lane_merge` and `lane_release` operate on recorded lane state.
 Outside Orca, the queue + dashboard relay are unchanged.
@@ -123,7 +129,7 @@ orca?:                     # optional; Orca control-plane integration
   lanes?: boolean
   lanes_for_ops?: boolean
   auto_add_repos?: boolean
-  tdd?: boolean            # default false in 1.13; true enables the 1.14 preview
+  tdd?: boolean            # default true in 1.14; false disables the TDD flow
   spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
             todo?: worker|lane; worktree?: current|lane; keep_open?: boolean;
             timeout_ms?: number }

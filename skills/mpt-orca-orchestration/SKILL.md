@@ -14,7 +14,7 @@ questions, audit). Do not rebuild Orca's transport inside mpt.
 | Actor | May spawn | May stop | Reports to |
 |---|---|---|---|
 | `main` | `plan` (any repo), `ops` (ops/infra repo) | any subordinate | user |
-| `plan@repo` | `todo` in the same repo | its own `todo` lanes | `main` |
+| `plan@repo` | `todo`/`test` in the same repo | its own `todo`/`test` lanes | `main` |
 | `ops@repo` | — | — | `main` |
 | `todo@repo/M3` | — | — | `plan@repo` |
 
@@ -56,7 +56,7 @@ agent_spawn(role="todo", repo="repo-a", milestone="M3",
             objective="<user decision + scope>", worktree="lane")
 ```
 
-- `main`: spawn `plan`/`ops`; `plan`: spawn `todo` only in its own repo.
+- `main`: spawn `plan`/`ops`; `plan`: spawn `todo`/`test` only in its own repo.
 - The tool generates a self-contained brief and starts a supervised Orca
   worker. Read the brief it returns; do not paraphrase it away.
 - `todo` requires `milestone`; `worktree="lane"` creates a real git worktree.
@@ -67,7 +67,8 @@ agent_spawn(role="todo", repo="repo-a", milestone="M3",
 ## Lane lifecycle
 
 1. Plan writes and commits `PLAN.md` / `TODO-Mn.md` on canonical.
-2. Plan calls `agent_spawn(todo, repo, Mn, worktree="lane")`.
+2. In TDD mode (the 1.14 default) plan spawns `test` red first, then `todo`
+   green with `red_reviewed=true`; otherwise plan spawns `todo` directly.
 3. Worker `bootstrap` → `milestone_claim` → implement → `evidence_run` →
    `milestone_complete` → alert plan.
 4. Plan `milestone_accept` (or `milestone_reject`).
@@ -78,8 +79,10 @@ agent_spawn(role="todo", repo="repo-a", milestone="M3",
    `- **回归命令**：` (or `测试命令`), and only commits when the command exits 0.
    A TODO without a command is refused unless main explicitly forces it.
    Then `lane_release` removes the worktree.
-7. If rejected, rework in the same lane; do not start a second lane for the
-   same milestone.
+7. If rejected, rework in the same lane with the same todo worker; do not start
+   a second lane for the same milestone. In TDD mode the lane's `tdd_phase`
+   resets to `green` and the todo worker re-claims; a verify failure follows the
+   same plan-led reject/rework path.
 
 Do not exit after `milestone_complete`: the accepted TODO must be staged by
 `commit_request` before `worker_done`. Orca wakes the worker when plan
@@ -108,11 +111,32 @@ status
 an active worker, uncommitted changes, a pending approval, or an unmerged lane
 (main may force).
 
-## TDD (1.14 preview)
+## TDD (1.14 default)
 
-TDD is off by default (`orca.tdd: false` in 1.13). When `orca.tdd: true`, plan
-spawns `test` red → `todo` green → `test` verify → accepts. `test` writes tests
-only; plan/main still own `milestone_accept`.
+TDD is the normal flow for non-ops milestones and is on by default. `orca.tdd:
+false` disables it; a TODO frontmatter `tdd: false` opts one milestone out; ops
+repos are exempt. When on, plan spawns `test` red → `todo` green → `test`
+verify → `todo` commit, then accepts.
+
+```text
+plan:  agent_spawn(test, repo, Mn, tdd_phase="red", worktree="lane")
+test:  write red tests → evidence_run (expected fail) → handoff → alert plan
+plan:  review docs/milestones/Mn/handoff.md
+plan:  agent_spawn(todo, repo, Mn, tdd_phase="green", red_reviewed=true)
+todo:  claim → implement to green → evidence_run → complete → alert plan
+plan:  agent_spawn(test, repo, Mn, tdd_phase="verify")
+test:  run acceptance tests → evidence_run → report
+plan:  milestone_accept or milestone_reject → drive commit_request
+```
+
+- The green spawn is refused without `red_reviewed=true`.
+- On reject, the same todo worker reworks in the same lane and `tdd_phase`
+  resets to `green`. A verify failure takes the same plan-led reject/rework
+  path; do not rerun verify until it turns green. Report flaky tests and let
+  plan decide on quarantine.
+- `test` writes tests only; plan/main still own `milestone_accept`.
+- With TDD off, `todo` keeps the classic claim → implement → complete → accept
+  flow and `test` is used only when explicitly spawned.
 
 ## Hard rules
 

@@ -690,15 +690,25 @@ test('dashboard shows lane TDD phase, Orca delivery badges and the agents panel'
     at: new Date().toISOString(),
     error: 'terminal gone',
   });
-  // TDD is opt-in for 1.13; enable it so the preview UI is exercised.
-  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  tdd: true\n');
-  wf.refreshConfig();
-
-  const { server, dom, doc, errors } = await openDashboard(wf);
+  // 1.14 enables TDD by default, so the fixture needs no orca.tdd setting.
+  const { server, base, dom, doc, errors } = await openDashboard(wf);
   try {
     const chip = doc.querySelector('#repos .ms[data-tdd-phase="green"]');
     assert.ok(chip, 'milestone chip carries the lane TDD phase');
     assert.match(chip?.textContent || '', /TDD green/);
+
+    const flow = doc.querySelector('#agents [data-tdd-flow="on"]');
+    assert.ok(flow, 'the 1.14 TDD flow is shown by default');
+    assert.match(flow?.textContent || '', /red/);
+    assert.match(flow?.textContent || '', /green/);
+    assert.match(flow?.textContent || '', /verify/);
+    assert.match(flow?.textContent || '', /commit/);
+    assert.match(flow?.textContent || '', /orca\.tdd: false 关闭/);
+    assert.equal(
+      flow?.querySelector('[data-tdd-step="green"]')?.getAttribute('data-active'),
+      'true',
+      'the active phase is highlighted in the flow',
+    );
 
     const agents = doc.querySelector('#agents');
     const agentsText = agents?.textContent || '';
@@ -734,6 +744,9 @@ test('dashboard shows lane TDD phase, Orca delivery badges and the agents panel'
     );
     assert.match(doc.querySelector('#relay')?.textContent || '', /邮箱 dispatch:d-plan-1/);
 
+    const overview = (await (await fetch(`${base}/api/overview`)).json()) as { tdd?: boolean };
+    assert.equal(overview.tdd, true, 'overview reports TDD on by default');
+
     assert.equal(
       errors.length,
       0,
@@ -761,6 +774,9 @@ test('dashboard keeps TDD neutral when orca.tdd is off', async () => {
     tdd_phase: 'green',
   });
 
+  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  tdd: false\n');
+  wf.refreshConfig();
+
   const { server, base, dom, doc, errors } = await openDashboard(wf);
   try {
     assert.equal(
@@ -769,15 +785,46 @@ test('dashboard keeps TDD neutral when orca.tdd is off', async () => {
       'no TDD phase on milestone chips or lane cards when disabled',
     );
     assert.equal(doc.querySelectorAll('[data-tdd]').length, 0, 'no TDD badges when disabled');
+    assert.equal(
+      doc.querySelectorAll('[data-tdd-flow]').length,
+      0,
+      'no TDD flow banner when disabled',
+    );
     const agentsText = doc.querySelector('#agents')?.textContent || '';
     assert.doesNotMatch(agentsText, /TDD green/);
-    assert.match(agentsText, /1\.14 preview/);
+    assert.match(agentsText, /TDD 已关闭（orca\.tdd: false）/);
+    assert.match(agentsText, /经典 claim → implement → complete → accept/);
     assert.ok(
       doc.querySelector('#agents .lane-card[data-lane="repo-a-M1-off"]'),
       'lane state still visible without TDD',
     );
     const overview = (await (await fetch(`${base}/api/overview`)).json()) as { tdd?: boolean };
     assert.equal(overview.tdd, false);
+    assert.equal(
+      errors.length,
+      0,
+      'no runtime errors: ' + errors.map((e) => e.stack || e.message).join('; '),
+    );
+  } finally {
+    dom.window.close();
+    await server.close();
+  }
+});
+
+test('dashboard defaults TDD on when the orca block omits tdd', async () => {
+  const { root, wf } = fixture();
+  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  enabled: true\n');
+  wf.refreshConfig();
+
+  const { server, base, dom, doc, errors } = await openDashboard(wf);
+  try {
+    assert.ok(
+      doc.querySelector('#agents [data-tdd-flow="on"]'),
+      'an orca block without tdd still gets the 1.14 default flow',
+    );
+    assert.match(doc.querySelector('#agents')?.textContent || '', /TDD 流程 · 1\.14 默认/);
+    const overview = (await (await fetch(`${base}/api/overview`)).json()) as { tdd?: boolean };
+    assert.equal(overview.tdd, true);
     assert.equal(
       errors.length,
       0,
