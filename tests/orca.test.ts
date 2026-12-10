@@ -6,8 +6,15 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { checkAcl } from '../src/core/acl.js';
 import { actorKey, actorMatches, parseActor } from '../src/core/actors.js';
-import { findRootDetailed, loadConfig, saveConfig, writeRootPointer } from '../src/core/config.js';
+import {
+  findRootDetailed,
+  loadConfig,
+  normalizeOrca,
+  saveConfig,
+  writeRootPointer,
+} from '../src/core/config.js';
 import { excludeFromGit, init } from '../src/core/init.js';
+import type { OrcaConfig } from '../src/core/types.js';
 import { Workflow } from '../src/core/workflow.js';
 
 function git(cwd: string, args: string[]): string {
@@ -133,7 +140,7 @@ function repoFixture() {
   return { root, repoAbs };
 }
 
-/** TDD is a 1.14 preview and defaults off; these lane tests opt in. */
+/** TDD is the 1.14 default; these lane tests pin it explicitly. */
 function enableTdd(root: string) {
   const cfg = loadConfig(root);
   if (!cfg) throw new Error(`enableTdd: no config at ${root}`);
@@ -378,6 +385,7 @@ test('agent_spawn authority and dry-run brief', () => {
         role: 'todo',
         repoId: 'repo-a',
         milestone: 'M1',
+        redReviewed: true,
         dryRun: true,
       });
       assert.equal(dry.dryRun, true);
@@ -452,11 +460,23 @@ test('test role writes tests but not source, and TDD hands the lane over', async
       const handoffFile = path.join(laneAbs, 'docs/milestones/M1/handoff.md');
       assert.ok(fs.existsSync(handoffFile), 'red evidence writes the TDD handoff');
       assert.match(fs.readFileSync(handoffFile, 'utf8'), /red evidence: E1/);
+      // The red handoff must be reviewed before green: no flag, no spawn.
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'plan', repo: 'repo-a' },
+            role: 'todo',
+            repoId: 'repo-a',
+            milestone: 'M1',
+          }),
+        /red_reviewed/,
+      );
       const green = wf.spawnAgent({
         caller: { role: 'plan', repo: 'repo-a' },
         role: 'todo',
         repoId: 'repo-a',
         milestone: 'M1',
+        redReviewed: true,
       });
       assert.equal(green.lane?.lane_id, red.lane?.lane_id);
       assert.equal(green.lane?.tdd_phase, 'green');
@@ -573,6 +593,7 @@ test('TDD handoff pins test hashes and only a plan note accepts drift', async ()
             role: 'todo',
             repoId: 'repo-a',
             milestone: 'M1',
+            redReviewed: true,
           }),
         /handoff 校验失败/,
       );
@@ -581,6 +602,7 @@ test('TDD handoff pins test hashes and only a plan note accepts drift', async ()
         role: 'todo',
         repoId: 'repo-a',
         milestone: 'M1',
+        redReviewed: true,
         handoffNote: 'plan 同意测试调整',
       });
       assert.equal(green.lane?.tdd_phase, 'green');
@@ -644,6 +666,212 @@ test('TDD milestone_accept(force) requires a note and records the override', asy
       const text = fs.readFileSync(path.join(lane.worktree_abs, 'TODO-M1.md'), 'utf8');
       assert.match(text, /force: true/);
       assert.match(text, /紧急发布，证据已人工复核/);
+    },
+  );
+});
+
+test('TDD defaults on, global off wins, and a TODO tdd:false opts out', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const configure = (orca: OrcaConfig) => {
+    const cfg = loadConfig(root);
+    if (!cfg) throw new Error('missing config');
+    cfg.orca = orca;
+    saveConfig(root, cfg);
+  };
+  const m1Actions = (wf: Workflow) =>
+    wf
+      .programStatus()
+      .next.filter((n) => n.milestone === 'M1')
+      .map((n) => n.action)
+      .join('\n');
+
+  withEnv({ MPT_NO_ORCA: undefined, ORCA_CLI_COMMAND: cli, FAKE_REPO_PATH: repoAbs }, () => {
+    // normalizeOrca defaults tdd on, and an explicit false stays false.
+    assert.equal(normalizeOrca({ enabled: true })?.tdd, true);
+    assert.equal(normalizeOrca({ enabled: true, tdd: false })?.tdd, false);
+
+    // Default on (tdd omitted in program.yaml).
+    configure({ enabled: true });
+    let wf = new Workflow(root);
+    assert.match(m1Actions(wf), /spawn test（red）M1/);
+    assert.throws(
+      () =>
+        wf.spawnAgent({
+          caller: { role: 'plan', repo: 'repo-a' },
+          role: 'todo',
+          repoId: 'repo-a',
+          milestone: 'M1',
+          dryRun: true,
+        }),
+      /red_reviewed/,
+    );
+
+    // Global off still disables everything.
+    configure({ enabled: true, tdd: false });
+    wf = new Workflow(root);
+    const off = wf.spawnAgent({
+      caller: { role: 'plan', repo: 'repo-a' },
+      role: 'todo',
+      repoId: 'repo-a',
+      milestone: 'M1',
+      dryRun: true,
+    });
+    assert.doesNotMatch(off.brief, /TDD green 阶段/);
+    assert.match(m1Actions(wf), /claim 并实现 M1/);
+
+    // A TODO-level opt-out works without a content heuristic.
+    configure({ enabled: true });
+    const todoPath = path.join(repoAbs, 'TODO-M1.md');
+    fs.writeFileSync(todoPath, `---\ntdd: false\n---\n${fs.readFileSync(todoPath, 'utf8')}`);
+    wf = new Workflow(root);
+    assert.match(m1Actions(wf), /claim 并实现 M1/);
+    assert.doesNotMatch(m1Actions(wf), /spawn test（red）/);
+    const perTodoOff = wf.spawnAgent({
+      caller: { role: 'plan', repo: 'repo-a' },
+      role: 'todo',
+      repoId: 'repo-a',
+      milestone: 'M1',
+      dryRun: true,
+    });
+    assert.doesNotMatch(perTodoOff.brief, /TDD green 阶段/);
+  });
+});
+
+test('ops repos are TDD-exempt unless the TODO explicitly requests it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-ops-tdd-'));
+  const ops = path.join(root, 'ops');
+  fs.mkdirSync(path.join(ops, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ops, 'PLAN.md'),
+    '# PLAN: ops\n\n| M | 名称 |\n|---|---|\n| M1 | deploy |\n',
+  );
+  const todoBase = `# TODO-M1: deploy
+
+> 状态：待实现
+
+- **影响文件**：
+  - \`src/run.sh\`
+
+## 验收标准
+
+- [ ] true
+`;
+  fs.writeFileSync(path.join(ops, 'TODO-M1.md'), todoBase);
+  fs.writeFileSync(path.join(ops, 'src/run.sh'), '#!/bin/sh\n');
+  git(ops, ['init', '-q']);
+  git(ops, ['config', 'user.email', 't@example.com']);
+  git(ops, ['config', 'user.name', 't']);
+  git(ops, ['add', '-A']);
+  git(ops, ['commit', '-qm', 'init']);
+  init({ root, program: 'ops-tdd', repos: ['ops'], adopt: true });
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error('missing config');
+  cfg.orca = { enabled: true, tdd: true };
+  saveConfig(root, cfg);
+
+  const m1Actions = (wf: Workflow) =>
+    wf
+      .programStatus()
+      .next.filter((n) => n.milestone === 'M1')
+      .map((n) => n.action)
+      .join('\n');
+
+  withEnv({ MPT_NO_ORCA: undefined, ORCA_CLI_COMMAND: fakeOrca(root) }, () => {
+    let wf = new Workflow(root);
+    assert.match(m1Actions(wf), /claim 并实现 M1/);
+    assert.doesNotMatch(m1Actions(wf), /spawn test（red）/);
+
+    fs.writeFileSync(path.join(ops, 'TODO-M1.md'), `---\ntdd: true\n---\n${todoBase}`);
+    wf = new Workflow(root);
+    assert.match(m1Actions(wf), /spawn test（red）/);
+  });
+});
+
+test('milestone_reject resets a TDD lane to green for the same todo worker', async () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const lane = addLane(wf, root, repoAbs, 'M1');
+      wf.lanes.update(lane.lane_id, { tdd_phase: 'verify' });
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'test' });
+
+      const rejected = wf.reject('repo-a', 'M1', 'plan', '实现与验收标准不符');
+      assert.equal(rejected.status, 'rejected');
+      const updated = wf.lanes.get(lane.lane_id);
+      assert.equal(updated?.state, 'active');
+      assert.equal(updated?.tdd_phase, 'green');
+    },
+  );
+});
+
+test('TDD accept re-verifies test hashes and refuses drift unless forced', async () => {
+  const { root, repoAbs } = repoFixture();
+  fs.mkdirSync(path.join(repoAbs, 'tests'), { recursive: true });
+  const todoText = fs
+    .readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8')
+    .replace('  - `src/m1.txt`', '  - `src/m1.txt`\n  - `tests/m1.test.ts`');
+  fs.writeFileSync(path.join(repoAbs, 'TODO-M1.md'), todoText);
+  fs.writeFileSync(path.join(repoAbs, 'tests/m1.test.ts'), 'test("red");\n');
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'declare test file']);
+
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const lane = addLane(wf, root, repoAbs, 'M1');
+      wf.lanes.update(lane.lane_id, { tdd_phase: 'red' });
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'exit 1', role: 'test' });
+      const handoffFile = path.join(lane.worktree_abs, 'docs/milestones/M1/handoff.md');
+      assert.ok(fs.existsSync(handoffFile), 'red evidence pins the tests');
+
+      wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        redReviewed: true,
+      });
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+      wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'verify',
+      });
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'test' });
+
+      // Drift after verify: accept is refused unless plan force-accepts.
+      fs.writeFileSync(path.join(lane.worktree_abs, 'tests/m1.test.ts'), 'test("drift");\n');
+      assert.throws(() => wf.accept('repo-a', 'M1', 'plan'), /handoff 校验失败|force=true/);
+
+      const accepted = wf.accept('repo-a', 'M1', 'plan', {
+        force: true,
+        note: '测试调整已人工确认',
+      });
+      assert.equal(accepted.status, 'accepted');
+      const handoff = fs.readFileSync(handoffFile, 'utf8');
+      assert.match(handoff, /测试调整已人工确认/);
+      assert.match(handoff, /tests\/m1\.test\.ts/);
     },
   );
 });

@@ -1498,6 +1498,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .describe(
             'plan/main 明确接受 red handoff 之后测试文件被修改的原因；不填则 hash 不一致会拒绝交接',
           ),
+        red_reviewed: z
+          .boolean()
+          .optional()
+          .describe(
+            'plan/main 已审阅 red handoff；TDD 模式下 agent_spawn(todo, tdd_phase="green") 必须为 true',
+          ),
       },
       handler: (args, ctx) => {
         const res = ctx.wf.spawnAgent({
@@ -1509,6 +1515,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           worktree: args.worktree as 'current' | 'lane' | undefined,
           tddPhase: args.tdd_phase as 'red' | 'green' | 'verify' | 'commit' | undefined,
           handoffNote: args.handoff_note as string | undefined,
+          redReviewed: args.red_reviewed === true,
           agent: args.agent as string | undefined,
           model: args.model as string | undefined,
           effort: args.effort as string | undefined,

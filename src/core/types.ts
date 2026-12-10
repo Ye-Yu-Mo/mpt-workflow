@@ -64,7 +64,11 @@ export interface OrcaConfig {
   lanes?: boolean;
   lanes_for_ops?: boolean;
   auto_add_repos?: boolean;
-  /** TDD preview (1.14): red (test) → green (todo) → verify (test) → accept. Default false. */
+  /**
+   * TDD flow (1.14 default on): red (test) → green (todo) → verify (test) →
+   * accept. `false` disables it globally; a TODO's `tdd: false` opts one
+   * milestone out, and ops repos are exempt unless their TODO opts in.
+   */
   tdd?: boolean;
   spawn?: OrcaSpawnConfig;
   mail?: OrcaMailConfig;
