@@ -1405,6 +1405,7 @@ export class Workflow {
         // Merge without committing, run the declared regression in the merged
         // tree, and only then record the merge commit. Mark ownership before
         // the call: a conflict still leaves a MERGE_HEAD that this call owns.
+        const headBeforeMerge = this.gitInfo(canonical).head;
         ownMerge = true;
         const merged = gitCmd(canonical, ['merge', '--no-ff', '--no-commit', approvedSha]);
         if (!merged.ok) {
@@ -1421,6 +1422,16 @@ export class Workflow {
             detail: { lane: lane.lane_id, sha: rec.merged_sha, already: true },
           });
           return rec;
+        }
+        // Capture the merge result before any user command runs. The
+        // regression must leave this exact index behind: comparing the whole
+        // tree accepts a legitimate 3-way merge of the same file (which
+        // necessarily differs from the approved lane blob) while still
+        // rejecting anything that stages different content.
+        const expectedTree = gitCmd(canonical, ['write-tree']);
+        if (!expectedTree.ok) {
+          abortMerge();
+          throw new Error(`无法读取合并后的暂存区：${expectedTree.err || expectedTree.out}`);
         }
         if (regression && !input.force) {
           try {
@@ -1448,67 +1459,22 @@ export class Workflow {
                 `候选树未提交。${tail ? `\n${tail}` : (err.message ?? '')}`,
             );
           }
+          if (this.gitInfo(canonical).head !== headBeforeMerge) {
+            abortMerge();
+            throw new Error('回归命令提交了变更；已 abort，请清理后重试');
+          }
           const unstaged = gitCmd(canonical, ['diff', '--name-only']);
           const untracked = gitCmd(canonical, ['ls-files', '--others', '--exclude-standard']);
           if ((unstaged.ok && unstaged.out.trim()) || (untracked.ok && untracked.out.trim())) {
             abortMerge();
             throw new Error('回归命令修改了工作区（未暂存或未跟踪文件）；已 abort，请清理后重试');
           }
-          // A regression that runs `git add` leaves the tree clean but pollutes
-          // the index. The index must be exactly the approved lane file set.
-          const approvedFiles = gitCmd(canonical, [
-            'diff-tree',
-            '--no-commit-id',
-            '--name-only',
-            '-r',
-            approvedSha,
-          ])
-            .out.split('\n')
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .sort();
-          const staged = gitCmd(canonical, ['diff', '--cached', '--name-only'])
-            .out.split('\n')
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .sort();
-          if (
-            approvedFiles.length !== staged.length ||
-            approvedFiles.some((f, i) => f !== staged[i])
-          ) {
+          // A regression that runs `git add` leaves the worktree clean but
+          // pollutes the index; the merged tree must be untouched.
+          const actualTree = gitCmd(canonical, ['write-tree']);
+          if (!actualTree.ok || actualTree.out.trim() !== expectedTree.out.trim()) {
             abortMerge();
             throw new Error('回归命令改动了暂存区；已 abort，请清理后重试');
-          }
-        }
-        // The merge index must carry exactly the approved blobs, not just the
-        // same path names (a regression could stage tampered content).
-        const laneStatus = gitCmd(canonical, [
-          'diff-tree',
-          '--no-commit-id',
-          '--name-status',
-          '-r',
-          approvedSha,
-        ]);
-        if (!laneStatus.ok) {
-          abortMerge();
-          throw new Error('无法读取已批准 lane 的文件内容');
-        }
-        for (const line of laneStatus.out.split('\n').filter(Boolean)) {
-          const [status, ...paths] = line.split('\t');
-          const file = paths[paths.length - 1];
-          if (!file) continue;
-          if (status.startsWith('D')) {
-            if (gitCmd(canonical, ['rev-parse', `:${file}`]).ok) {
-              abortMerge();
-              throw new Error(`暂存区仍包含已删除文件 ${file}；已 abort`);
-            }
-            continue;
-          }
-          const expected = gitCmd(canonical, ['rev-parse', `${approvedSha}:${file}`]);
-          const actual = gitCmd(canonical, ['rev-parse', `:${file}`]);
-          if (!expected.ok || !actual.ok || expected.out.trim() !== actual.out.trim()) {
-            abortMerge();
-            throw new Error(`暂存区 ${file} 的内容与已批准 lane 提交不一致；已 abort`);
           }
         }
         const commit = gitCmd(canonical, ['commit', '-m', message], {
@@ -3196,10 +3162,21 @@ export class Workflow {
     if (role !== 'user') {
       const shim = ensureEvidenceGitShim(this.root);
       if (shim) {
+        const realOr = (p: string) => {
+          try {
+            return fs.realpathSync(p);
+          } catch {
+            return path.resolve(p);
+          }
+        };
+        evidenceEnv.MPT_EVIDENCE_SHIM = shim;
+        evidenceEnv.MPT_EVIDENCE_ROOT = realOr(this.root);
+        evidenceEnv.MPT_EVIDENCE_REPO = realOr(repoAbs);
         evidenceEnv.PATH = `${shim}:${process.env.PATH ?? ''}`;
         // `bash -lc` re-runs the login profile, which can reset PATH. Export
-        // the shim after the profile has run, right before the command.
-        evidenceCommand = `export PATH=${JSON.stringify(shim)}:"$PATH"; ${command}`;
+        // the shim after the profile has run, right before the command. The
+        // path travels through the environment so quoting cannot mangle it.
+        evidenceCommand = 'export PATH="$MPT_EVIDENCE_SHIM:$PATH"; ' + command;
       }
     }
     const result = await runCommand(evidenceCommand, cwd, input.timeoutMs ?? 900_000, evidenceEnv);
@@ -4829,6 +4806,9 @@ function ensureEvidenceGitShim(root: string): string | null {
   const file = path.join(dir, 'git');
   if (EVIDENCE_SHIM_CACHE.has(dir) && exists(file)) return dir;
   ensureDir(dir);
+  // The umbrella root may use `"type": "module"`; without this, node would
+  // treat the extensionless CommonJS shim as ESM and `require` would throw.
+  writeAtomic(path.join(dir, 'package.json'), '{"type":"commonjs"}\n');
   const realGit = ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find((p) =>
     exists(p),
   );
@@ -4837,8 +4817,48 @@ function ensureEvidenceGitShim(root: string): string | null {
   const script = [
     '#!/usr/bin/env node',
     "const { spawnSync } = require('node:child_process');",
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
     `const REAL_GIT = ${JSON.stringify(realGit)};`,
     'const args = process.argv.slice(2);',
+    'const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };',
+    'const passthrough = () => {',
+    '  const r = spawnSync(REAL_GIT, args, { stdio: "inherit" });',
+    '  process.exit(typeof r.status === "number" ? r.status : 1);',
+    '};',
+    // Global options must be replayed to rev-parse so the probe inspects the
+    // same repository the real command will target (`-C`, `--git-dir`, ...).
+    'const prefix = [];',
+    "let sub = '';",
+    'let aliasBad = false;',
+    'let i = 0;',
+    'while (i < args.length) {',
+    '  const a = args[i];',
+    "  if (a === '-c' || a === '-C' || a === '--git-dir' || a === '--work-tree' || a === '--namespace' || a === '--config-env' || a === '--super-prefix') {",
+    "    if (a === '-c') {",
+    "      const v = args[i + 1] || '';",
+    '      if (/^alias\\..*=(commit|merge|rebase|cherry-pick|revert|reset|checkout|switch|push|add|stash|tag|update-ref)/.test(v)) aliasBad = true;',
+    '    }',
+    '    prefix.push(a, args[i + 1] || "");',
+    '    i += 2; continue;',
+    '  }',
+    "  if (a.startsWith('-')) { prefix.push(a); i += 1; continue; }",
+    '  sub = a; break;',
+    '}',
+    // Scope: only the workflow workspace and the repo under evidence are
+    // guarded. Test suites that create throwaway repos elsewhere still work;
+    // git in the workspace or its component repos stays read-only.
+    'const scopeRoot = process.env.MPT_EVIDENCE_ROOT;',
+    'const scopeRepo = process.env.MPT_EVIDENCE_REPO;',
+    'if (!scopeRoot && !scopeRepo) passthrough();',
+    'const probe = spawnSync(REAL_GIT, [...prefix, "rev-parse", "--show-toplevel"], { encoding: "utf8" });',
+    'if (probe.status !== 0) passthrough();',
+    'const top = real(String(probe.stdout || "").trim());',
+    'const rootReal = scopeRoot ? real(scopeRoot) : "";',
+    'const repoReal = scopeRepo ? real(scopeRepo) : "";',
+    'const insideRoot = Boolean(rootReal) && (top === rootReal || top.startsWith(rootReal + path.sep));',
+    'if (!insideRoot && top !== repoReal) passthrough();',
+    'if (aliasBad) { console.error("[mpt] evidence_run blocks git aliases that mutate"); process.exit(1); }',
     "const block = new Set(['add','am','apply','checkout','cherry-pick','clean','commit','merge','mv','pull','push','rebase','reset','restore','revert','rm','switch','update-ref']);",
     'const allowed = {',
     "  branch: (a) => a.some((x) => ['--list','--show-current','-a','-r','-v','--format','--contains','--merged','--no-merged'].includes(x)),",
@@ -4850,19 +4870,6 @@ function ensureEvidenceGitShim(root: string): string | null {
     "  stash: (a) => a.some((x) => ['list','show'].includes(x)),",
     '  fetch: () => true,',
     '};',
-    'let i = 0;',
-    "let sub = '';",
-    'while (i < args.length) {',
-    '  const a = args[i];',
-    "  if (a === '-c') {",
-    "    const v = args[i + 1] || '';",
-    "    if (/^alias\\..*=(commit|merge|rebase|cherry-pick|revert|reset|checkout|switch|push|add|stash|tag|update-ref)/.test(v)) { console.error('[mpt] evidence_run blocks git aliases that mutate'); process.exit(1); }",
-    '    i += 2; continue;',
-    '  }',
-    "  if (a === '-C' || a === '--git-dir' || a === '--work-tree' || a === '--namespace' || a === '--config-env' || a === '--super-prefix') { i += 2; continue; }",
-    "  if (a.startsWith('-')) { i += 1; continue; }",
-    '  sub = a; break;',
-    '}',
     'if (block.has(sub)) { console.error("[mpt] evidence_run blocks git " + sub); process.exit(1); }',
     'if (allowed[sub] && !allowed[sub](args)) { console.error("[mpt] evidence_run blocks mutating git " + sub); process.exit(1); }',
     'const r = spawnSync(REAL_GIT, args, { stdio: "inherit" });',

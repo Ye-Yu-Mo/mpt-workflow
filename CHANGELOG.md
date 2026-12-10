@@ -42,7 +42,11 @@ version is bumped by the release PR.
 #### Fixed
 
 - `evidence_run` refuses mutating `git` commands and the pre-commit hook
-  rejects commits launched from an evidence command; evidence is not an
+  rejects commits launched from an evidence command. A scoped read-only `git`
+  shim on `PATH` is defense in depth: it guards the workspace and the repo
+  under evidence (throwaway repos created by tests still work), but absolute
+  `/usr/bin/git`, a custom interpreter or a cleared environment can bypass it;
+  the hook and the approval flow remain authoritative. Evidence is not an
   unapproved commit channel.
 - `lane_merge` merges only the approved `committed_sha`, runs the regression
   under a per-repo lock, aborts only its own merge, and the pre-commit hook

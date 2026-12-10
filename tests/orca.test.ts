@@ -1162,3 +1162,124 @@ test('lane_merge aborts a conflicting merge and leaves canonical clean', async (
   assert.equal(mergeHead, '');
   assert.equal(git(repoAbs, ['status', '--porcelain']).trim(), '');
 });
+
+test('evidence_run shim is scoped: temp repos created by tests still work (RB-1)', async () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  // Test suites run scripts, not literal git commands, so the string guard
+  // does not see (and must not reject) the throwaway repo created here.
+  const script = path.join(os.tmpdir(), `mpt-rb1-${process.pid}-${Date.now()}.sh`);
+  fs.writeFileSync(
+    script,
+    [
+      '#!/bin/bash',
+      'set -e',
+      't=$(mktemp -d)',
+      'trap \'rm -rf "$t"\' EXIT',
+      'cd "$t"',
+      'git init -q',
+      'git config user.email t@e',
+      'git config user.name t',
+      'echo x > a',
+      'git add a',
+      'git commit -qm temp',
+      'test "$(git rev-list --count HEAD)" = 1',
+      'echo TEMP_REPO_OK',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  try {
+    const res = await wf.runEvidence({
+      repoId: 'repo-a',
+      milestone: 'M1',
+      role: 'todo',
+      command: `bash ${JSON.stringify(script)}`,
+    });
+    assert.equal(res.exitCode, 0, res.output);
+    assert.match(res.output, /TEMP_REPO_OK/);
+  } finally {
+    fs.rmSync(script, { force: true });
+  }
+});
+
+test('evidence_run shim works when the umbrella root is type: module (RB-2)', async () => {
+  const { root } = repoFixture();
+  fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}\n');
+  const wf = new Workflow(root);
+  const res = await wf.runEvidence({
+    repoId: 'repo-a',
+    milestone: 'M1',
+    command: 'git status --short',
+    role: 'todo',
+  });
+  assert.equal(res.exitCode, 0, res.output);
+});
+
+test('lane_merge accepts a disjoint same-file auto-merge (RB-3)', async () => {
+  const { root, repoAbs } = repoFixture();
+  const base = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
+  fs.writeFileSync(path.join(repoAbs, 'src/m1.txt'), base);
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'base lines']);
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  fs.writeFileSync(
+    path.join(lane.worktree_abs, 'src/m1.txt'),
+    base.replace('line 1\n', 'line 1 lane\n'),
+  );
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): lane line 1',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.approve(req.approval.id, 'user');
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+  // Canonical changes the same file in a disjoint hunk after approval.
+  fs.writeFileSync(
+    path.join(repoAbs, 'src/m1.txt'),
+    base.replace('line 20\n', 'line 20 canonical\n'),
+  );
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'canonical line 20']);
+  const merged = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id });
+  assert.equal(merged.state, 'merged');
+  const content = fs.readFileSync(path.join(repoAbs, 'src/m1.txt'), 'utf8');
+  assert.match(content, /line 1 lane/);
+  assert.match(content, /line 20 canonical/);
+});
+
+test('lane_merge aborts when the regression stages content', async () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  fs.writeFileSync(path.join(lane.worktree_abs, 'src/m1.txt'), 'lane\n');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): lane side',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.approve(req.approval.id, 'user');
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+  const laneTodo = path.join(lane.worktree_abs, 'TODO-M1.md');
+  fs.writeFileSync(
+    laneTodo,
+    fs
+      .readFileSync(laneTodo, 'utf8')
+      .replace(
+        /\n- \*\*回归命令\*\*：`true`\n/,
+        '\n- **回归命令**：`echo x >> src/m2.txt; git add src/m2.txt`\n',
+      ),
+  );
+  assert.throws(() => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }), /暂存区/);
+  assert.equal(git(repoAbs, ['status', '--porcelain']).trim(), '');
+});
