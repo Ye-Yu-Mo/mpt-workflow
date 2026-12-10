@@ -43,6 +43,7 @@ larger feature surface.
 - [x] Orca terminal/chat tabs named `repo · role · progress` on bootstrap and
       spawn (`orca.session_names: false` disables).
 - [x] Release 1.15.0 (tag `v1.15.0`; npm publish runs on the tag).
+- [x] Release 1.15.1 (classic `worktree="current"` milestone at bootstrap).
 
 ## 0.4 — hardening and first release
 
