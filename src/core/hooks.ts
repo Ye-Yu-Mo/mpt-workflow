@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
@@ -692,6 +693,82 @@ export function runPreCommit(): number {
       );
       return 0;
     }
+  }
+
+  // A lane merge is an integration commit: the committer's ACL must not apply
+  // (main cannot write src), but the index must be exactly the approved lane
+  // commit. Validate MERGE_HEAD and the file set instead.
+  const laneMergeId = process.env.WF_LANE_MERGE;
+  if (laneMergeId) {
+    const lane = wf.lanes.get(laneMergeId);
+    const repoAbs = owned?.abs ?? wf.root;
+    if (!lane || !lane.committed_sha) {
+      process.stderr.write(`[workflow] lane_merge 标记指向不存在的 lane ${laneMergeId}\n`);
+      return 1;
+    }
+    let mergeHead = '';
+    try {
+      mergeHead = execFileSync(
+        'git',
+        ['-C', repoAbs, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'],
+        {
+          encoding: 'utf8',
+        },
+      ).trim();
+    } catch {
+      process.stderr.write('[workflow] lane_merge 提交缺少 MERGE_HEAD；拒绝\n');
+      return 1;
+    }
+    if (mergeHead !== lane.committed_sha) {
+      process.stderr.write(
+        `[workflow] lane_merge 的第二父提交 ${mergeHead.slice(0, 8) || '?'} 不是已批准的 ` +
+          `${lane.committed_sha.slice(0, 8)}；拒绝\n`,
+      );
+      return 1;
+    }
+    let laneFiles: string[] = [];
+    try {
+      laneFiles = execFileSync(
+        'git',
+        ['-C', repoAbs, 'diff-tree', '--no-commit-id', '--name-only', '-r', lane.committed_sha],
+        { encoding: 'utf8' },
+      )
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .sort();
+    } catch {
+      process.stderr.write('[workflow] 无法读取 lane 提交的文件清单；拒绝\n');
+      return 1;
+    }
+    const staged = stagedFiles(repoAbs).sort();
+    const extra = staged.filter((f) => !laneFiles.includes(f));
+    const missing = laneFiles.filter((f) => !staged.includes(f));
+    if (extra.length || missing.length) {
+      process.stderr.write(
+        '[workflow] lane_merge 的文件与已批准 lane 提交不一致:\n' +
+          [
+            ...extra.map((f) => `  + ${f}（未在 lane 提交中）`),
+            ...missing.map((f) => `  - ${f}（缺失）`),
+          ].join('\n') +
+          '\n',
+      );
+      return 1;
+    }
+    process.stderr.write(
+      `[workflow] lane_merge ${lane.lane_id}：合并 ${laneFiles.length} 个已批准文件\n`,
+    );
+    return 0;
+  }
+
+  // evidence_run must not become an unapproved commit channel. A regular
+  // commit uses WF_APPROVAL_ID and was handled above; refuse everything else
+  // launched from an evidence command.
+  if (process.env.WF_EVIDENCE_RUN === '1' && !process.env.WF_APPROVAL_ID) {
+    process.stderr.write(
+      '[workflow] evidence_run 中的 git 提交被拒绝；提交必须走 commit_request → 用户批准 → commit。\n',
+    );
+    return 1;
   }
 
   if (!owned) return 0; // umbrella commits are the user's own docs

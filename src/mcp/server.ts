@@ -138,7 +138,6 @@ function statusText(
   lines.push(
     `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}${st.session.lane ? `/${st.session.lane}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）${st.session.mailbox ? ` · ${st.session.mailbox}` : ''}` : '未声明（bootstrap 或 WF_ROLE）'}`,
   );
-  lines.push(`根目录: ${st.root}`);
   lines.push(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
@@ -688,6 +687,18 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ctx,
           args.to_milestone as string | undefined,
         );
+        if (
+          (target.role === 'plan' ||
+            target.role === 'todo' ||
+            target.role === 'test' ||
+            target.role === 'ops') &&
+          !target.repo
+        ) {
+          return err(
+            `发给 ${target.role} 的消息需要 to_repo（main 没有绑定仓库，不能只写 to="${args.to}"）；` +
+              '否则消息会存入一个无人匹配的地址。',
+          );
+        }
         const targets = ctx.wf.fanoutTargets(target);
         const sent: { id: string; to: string; status: string; delivery?: string }[] = [];
         for (const to of targets) {
@@ -1090,6 +1101,14 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         const repo = commitRepo(args, ctx);
+        if (ctx.lane) {
+          const a = ctx.wf.approvalFor(String(args.approval));
+          if (a?.lane_milestone && a.lane_milestone !== ctx.lane) {
+            return err(
+              `当前会话绑定 lane ${ctx.lane}，不能执行 ${a.lane_milestone} 的提交 ${a.id}`,
+            );
+          }
+        }
         const r = ctx.wf.commitApproved({
           repoId: repo,
           approvalId: String(args.approval),
@@ -1865,6 +1884,23 @@ export async function invokeTool(
         `如果角色不对，重新 bootstrap。`,
     );
   }
+  // A lane-bound worker must not drive another milestone's docs/git. The
+  // Edit hook would refuse the path; MCP tools bypass it, so enforce here.
+  const laneMilestoneTools = new Set([
+    'milestone_claim',
+    'milestone_complete',
+    'milestone_reject',
+    'milestone_accept',
+    'evidence_run',
+    'commit_request',
+    'scope_check',
+  ]);
+  if (ctx.lane && laneMilestoneTools.has(name)) {
+    const requested = typeof args.milestone === 'string' ? args.milestone : undefined;
+    if (requested && requested !== ctx.lane) {
+      return err(`当前会话绑定 lane ${ctx.lane}，不能操作 ${requested}`);
+    }
+  }
   try {
     // program.yaml is shared by several agent processes; pick up edits made by
     // another session without restarting this MCP server.
@@ -1878,6 +1914,13 @@ export async function invokeTool(
     return await t.handler(args, ctx);
   } catch (e) {
     return err(`[${name}] ${(e as Error).message}`);
+  } finally {
+    // Refresh the single-writer liveness on any tool activity (throttled).
+    try {
+      ctx.wf.touchBinding(meActor(ctx));
+    } catch {
+      /* liveness is best-effort */
+    }
   }
 }
 

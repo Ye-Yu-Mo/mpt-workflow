@@ -16,6 +16,7 @@ import {
 import { excludeFromGit, init } from '../src/core/init.js';
 import type { OrcaConfig } from '../src/core/types.js';
 import { Workflow } from '../src/core/workflow.js';
+import { buildTools, invokeTool } from '../src/mcp/server.js';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -290,7 +291,10 @@ test('lane_merge requires a regression command unless forced', () => {
     laneTodo,
     fs.readFileSync(laneTodo, 'utf8').replace(/\n- \*\*回归命令\*\*：`true`\n/, '\n'),
   );
-  wf.lanes.update(lane.lane_id, { state: 'committed' });
+  wf.lanes.update(lane.lane_id, {
+    state: 'committed',
+    committed_sha: git(repoAbs, ['rev-parse', 'HEAD']).trim(),
+  });
   assert.throws(() => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }), /回归命令/);
   const merged = wf.laneMerge({
     caller: { role: 'user' },
@@ -914,5 +918,200 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       assert.equal(stopped.stopped, true);
       assert.equal(wf.lanes.get(res.lane!.lane_id)?.state, 'stopped');
     },
+  );
+});
+
+test('H1: evidence_run refuses mutating git commands', async () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  await assert.rejects(
+    wf.runEvidence({
+      repoId: 'repo-a',
+      milestone: 'M1',
+      command: 'git commit -am "sneaky"',
+      role: 'todo',
+    }),
+    /git 变更/,
+  );
+  await assert.rejects(
+    wf.runEvidence({
+      repoId: 'repo-a',
+      milestone: 'M1',
+      command: 'git status && git merge main',
+      role: 'todo',
+    }),
+    /git 变更/,
+  );
+});
+
+test('H2: lane_merge commits while a main lease is present (merge hook path)', () => {
+  const CLI = path.resolve('dist/cli.js');
+  if (!fs.existsSync(CLI)) return; // CLI tests need a build
+  const { root, repoAbs } = repoFixture();
+  init({ root, program: 'orca-test', repos: ['repo-a'], adopt: true, installHooks: true });
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  wf.claim('repo-a', 'M1', 'todo');
+  const run = wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  return run.then(() => {
+    wf.complete('repo-a', 'M1', 'todo');
+    wf.accept('repo-a', 'M1', 'plan');
+    const req = wf.requestCommit({
+      repoId: 'repo-a',
+      message: 'feat(M1): merge hook',
+      role: 'todo',
+      milestone: 'M1',
+    });
+    wf.approve(req.approval.id, 'user');
+    wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+    const merged = withEnv({ WF_ROLE: 'main', WF_SESSION: 'h2-main' }, () =>
+      wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }),
+    );
+    assert.equal(merged.state, 'merged');
+  });
+});
+
+test('H3: lane_merge refuses a branch tip that moved after approval', async () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): approved',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.approve(req.approval.id, 'user');
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+  fs.writeFileSync(path.join(lane.worktree_abs, 'evil.txt'), 'unreviewed\n');
+  git(lane.worktree_abs, ['add', '-A']);
+  git(lane.worktree_abs, ['commit', '-qm', 'unapproved follow-up']);
+  assert.throws(() => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }), /已前进/);
+});
+
+test('H4: editing handoff.md cannot re-baseline the frozen test hashes', async () => {
+  const { root, repoAbs } = repoFixture();
+  enableTdd(root);
+  fs.mkdirSync(path.join(repoAbs, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(repoAbs, 'tests/m1.test.ts'), 'test("red");\n');
+  const todoPath = path.join(repoAbs, 'TODO-M1.md');
+  fs.writeFileSync(
+    todoPath,
+    fs
+      .readFileSync(todoPath, 'utf8')
+      .replace('  - `src/m1.txt`', '  - `src/m1.txt`\n  - `tests/m1.test.ts`'),
+  );
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'declare test']);
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const lane = addLane(wf, root, repoAbs, 'M1');
+      const laneAbs = lane.worktree_abs;
+      wf.lanes.update(lane.lane_id, { tdd_phase: 'red' });
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'exit 1', role: 'test' });
+      const handoffFile = path.join(laneAbs, 'docs/milestones/M1/handoff.md');
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("changed");\n');
+      // Rewrite the reviewable handoff hash, as a compromised worker would.
+      fs.writeFileSync(
+        handoffFile,
+        fs.readFileSync(handoffFile, 'utf8').replace(/[0-9a-f]{64}/, 'f'.repeat(64)),
+      );
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'plan', repo: 'repo-a' },
+            role: 'todo',
+            repoId: 'repo-a',
+            milestone: 'M1',
+            redReviewed: true,
+          }),
+        /handoff 校验失败/,
+      );
+    },
+  );
+});
+
+test('M1: a failed lane stays visible and blocks a duplicate lane', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  wf.lanes.update(lane.lane_id, { state: 'failed', error: 'boom' });
+  assert.ok(wf.lanes.open('repo-a').some((l) => l.lane_id === lane.lane_id));
+  assert.equal(wf.laneFor('repo-a', 'M1')?.lane_id, lane.lane_id);
+  assert.throws(
+    () =>
+      wf.lanes.create({
+        lane_id: 'repo-a-M1-second',
+        repo: 'repo-a',
+        milestone: 'M1',
+        actor: 'todo@repo-a/M1',
+        worktree_abs: path.join(root, 'second'),
+        branch: 'mp/second',
+        base_head: git(repoAbs, ['rev-parse', 'HEAD']).trim(),
+        state: 'preparing',
+      }),
+    /已有 lane/,
+  );
+});
+
+test('M2: main cannot send to a repo-bound role without to_repo', async () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  const tools = buildTools({ root });
+  const out = await invokeTool(
+    tools,
+    'send_message',
+    { to: 'todo', kind: 'alert', subject: 'x' },
+    { wf, role: 'main', repo: null },
+  );
+  assert.equal(typeof out === 'string' ? false : out.isError, true);
+  assert.match(
+    typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n'),
+    /to_repo/,
+  );
+});
+
+test('M3: touchBinding refreshes a stale actor binding', () => {
+  const { root } = repoFixture();
+  const wf = new Workflow(root);
+  wf.orcaAgents.bind({
+    actor: 'plan@repo-a',
+    role: 'plan',
+    repo: 'repo-a',
+    mailbox: 'term_x',
+    session: 's1',
+    last_seen: '2000-01-01T00:00:00.000Z',
+  });
+  wf.touchBinding({ role: 'plan', repo: 'repo-a' });
+  const updated = wf.orcaAgents.get('plan@repo-a');
+  assert.notEqual(updated?.last_seen, '2000-01-01T00:00:00.000Z');
+});
+
+test('M5: a lane-bound session cannot drive another milestone', async () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  addLane(wf, root, repoAbs, 'M1');
+  const tools = buildTools({ root });
+  const out = await invokeTool(
+    tools,
+    'milestone_claim',
+    { milestone: 'M2', repo: 'repo-a' },
+    { wf, role: 'todo', repo: 'repo-a', lane: 'M1' },
+  );
+  assert.equal(typeof out === 'string' ? false : out.isError, true);
+  assert.match(
+    typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n'),
+    /绑定 lane M1/,
   );
 });

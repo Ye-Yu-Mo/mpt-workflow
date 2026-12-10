@@ -17,6 +17,7 @@ const OPEN_STATES: LanePhase[] = [
   'merged',
   'stopping',
   'stopped',
+  'failed',
 ];
 const LIVE_STATES: LanePhase[] = [
   'preparing',

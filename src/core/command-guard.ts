@@ -46,3 +46,64 @@ export function opsMutationMessage(reason: string): string {
     'evidence_run/Bash 只用于测试、构建和只读检查；部署/重启/回滚请走 ops_request → 用户批准 → ops_apply，事故用 incident_open。'
   );
 }
+
+const GIT_MUTATING = new Set([
+  'add',
+  'am',
+  'apply',
+  'branch',
+  'checkout',
+  'cherry-pick',
+  'clean',
+  'commit',
+  'config',
+  'fetch',
+  'merge',
+  'mv',
+  'pull',
+  'push',
+  'rebase',
+  'remote',
+  'reset',
+  'restore',
+  'revert',
+  'rm',
+  'stash',
+  'submodule',
+  'switch',
+  'tag',
+  'update-ref',
+  'worktree',
+]);
+const GIT_OPTS_WITH_VALUE = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--config-env',
+  '--super-prefix',
+]);
+
+/**
+ * Detect a mutating `git` subcommand in an evidence command. Read-only
+ * subcommands (status/diff/log/show/rev-parse/ls-files/grep) stay allowed.
+ * The pre-commit `WF_EVIDENCE_RUN` marker is the backstop for shell wrappers.
+ */
+export function gitMutationReason(command: string): string | null {
+  const tokens = command.match(/(?:[^\s"'`;&|()]+|"[^"]*"|'[^']*')/g) ?? [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] !== 'git' && !tokens[i].endsWith('/git')) continue;
+    let j = i + 1;
+    while (j < tokens.length) {
+      const tok = tokens[j];
+      if (tok.startsWith('-')) {
+        j += GIT_OPTS_WITH_VALUE.has(tok) ? 2 : 1;
+        continue;
+      }
+      if (GIT_MUTATING.has(tok)) return `git ${tok}`;
+      break;
+    }
+  }
+  return null;
+}

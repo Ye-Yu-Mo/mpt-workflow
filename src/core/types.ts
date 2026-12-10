@@ -106,6 +106,9 @@ export interface LaneState {
   merged_sha?: string;
   /** TDD phase for the current lane handoff. */
   tdd_phase?: 'red' | 'green' | 'verify' | 'commit';
+  /** Frozen red-phase test hashes; runtime-only, not agent-writable. */
+  handoff_hashes?: Record<string, string>;
+  handoff_red_evidence?: string;
   created_at: string;
   updated_at: string;
   error?: string;

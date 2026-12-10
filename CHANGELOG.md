@@ -39,6 +39,23 @@ version is bumped by the release PR.
   Orca/milestone-loop skills and the plugin evals describe the promoted flow
   and the `red_reviewed` gate.
 
+#### Fixed
+
+- `evidence_run` refuses mutating `git` commands and the pre-commit hook
+  rejects commits launched from an evidence command; evidence is not an
+  unapproved commit channel.
+- `lane_merge` merges only the approved `committed_sha`, runs the regression
+  under a per-repo lock, aborts only its own merge, and the pre-commit hook
+  validates the merge's second parent and file set (so a `main` committer is
+  not blocked by its source ACL).
+- TDD handoff hashes are frozen in the lane runtime and `handoff.md` is denied
+  to `todo`/`test`; editing or deleting the document cannot re-baseline tests.
+- Failed lanes stay visible, block a duplicate lane, and can be released;
+  repo-less `send_message` targets are rejected; actor liveness refreshes on
+  tool activity; failed Orca deliveries retry a bounded number of times.
+- A lane-bound session cannot operate another milestone; dashboard approvals
+  use the lane worktree for `worktree_changed`; dashboard ack replies to Orca.
+
 ### 1.13 — Orca orchestration, worktree lanes and documentation Phase 1
 
 1.13 ships Orca orchestration, worktree lanes and documentation Phase 1
