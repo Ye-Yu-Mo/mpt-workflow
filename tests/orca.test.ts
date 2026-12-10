@@ -133,7 +133,10 @@ function repoFixture() {
 
 /** TDD is a 1.14 preview and defaults off; these lane tests opt in. */
 function enableTdd(root: string) {
-  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  tdd: true\n');
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error(`enableTdd: no config at ${root}`);
+  cfg.orca = { ...(cfg.orca || {}), enabled: true, tdd: true };
+  saveConfig(root, cfg);
 }
 
 function addLane(wf: Workflow, root: string, repoAbs: string, milestone: string) {
