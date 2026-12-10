@@ -146,6 +146,30 @@ test('PLAN/TODO validators require the machine-readable markers', () => {
   assert.match(validateTodoText(good.replace('待实现', 'doing'), file).join('\n'), /状态值无效/);
 });
 
+test('accepted TODO checkboxes stay valid and parse', () => {
+  const file = '/tmp/repo-a/TODO-M1.md';
+  const accepted = `# TODO-M1: first
+
+> 状态：已验收
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [x] build passes
+- [x] tests pass
+`;
+  assert.deepEqual(validateTodoText(accepted, file), []);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-doc-accepted-'));
+  const f = path.join(dir, 'TODO-M1.md');
+  fs.writeFileSync(f, accepted);
+  const doc = parseTodo(f);
+  assert.equal(doc?.status, 'accepted');
+  assert.deepEqual(doc?.acceptance, ['build passes', 'tests pass']);
+});
+
 test('parseTodo understands bold/annotated status labels', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-doc-'));
   const f = path.join(dir, 'TODO-M1.md');

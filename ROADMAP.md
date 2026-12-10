@@ -28,7 +28,7 @@ larger feature surface.
 - [x] TDD phase UI and docs promoted from preview to the main flow: dashboard
       lane cards/milestone chips/Agents-Lanes panel, CLI status and the skills.
 - [x] `red_reviewed=true` gate on `agent_spawn(todo, tdd_phase="green")`.
-- [x] Release 1.14.0 (tag `v1.14.0`; npm publish is a manual step).
+- [x] Release 1.14.0 (tag `v1.14.0`; npm publish runs on the tag).
 
 ## 1.15 — documentation layout (Phase 2)
 
@@ -40,6 +40,9 @@ larger feature surface.
       question board, sets `doc_layout`, is idempotent and journaled.
 - [x] ACL, hooks, status/doctor, the file API and lane worktrees follow the
       effective layout; half-migrated repos stay readable with a doctor warning.
+- [x] Orca terminal/chat tabs named `repo · role · progress` on bootstrap and
+      spawn (`orca.session_names: false` disables).
+- [x] Release 1.15.0 (tag `v1.15.0`; npm publish runs on the tag).
 
 ## 0.4 — hardening and first release
 

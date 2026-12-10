@@ -749,3 +749,28 @@ test('agent Bash cannot run init or migrate', { skip: !fs.existsSync(CLI) }, () 
   });
   assert.equal(gitContinuation.status, 2);
 });
+
+test('plan can edit an accepted TODO whose checkboxes are ticked', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { abs } = fixture();
+  const content = `# TODO-M1: first
+
+> 状态：已验收
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+- **回归命令**：\`true\`
+
+## 验收标准
+
+- [x] build passes
+- [x] tests pass
+`;
+  const r = hookStatus('plan', 'repo-a', abs, 'Write', {
+    file_path: path.join(abs, 'TODO-M1.md'),
+    content,
+  });
+  assert.equal(r.status, 0, r.stderr);
+});
