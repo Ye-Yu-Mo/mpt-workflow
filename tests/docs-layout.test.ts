@@ -221,3 +221,19 @@ test('a leftover root TODO in docs layout is reported as mixed', () => {
   const findings = wf.doctor();
   assert.ok(findings.some((f) => f.code === 'doc-layout-mixed'));
 });
+
+test('doctor reports question index drift in docs layout', () => {
+  const { root, repoAbs } = fixture('docs');
+  const wf = new Workflow(root);
+  wf.askQuestion({
+    to: 'PLAN',
+    from: 'todo',
+    repoId: 'repo-a',
+    blocking: false,
+    context: 'index drift',
+  });
+  const index = path.join(repoAbs, 'docs', 'agent-questions.md');
+  fs.writeFileSync(index, fs.readFileSync(index, 'utf8').replace('index drift', 'tampered'));
+  const findings = wf.doctor();
+  assert.ok(findings.some((f) => f.code === 'questions-index-drift'));
+});

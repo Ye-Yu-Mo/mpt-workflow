@@ -147,6 +147,7 @@ import {
   appendRepoQuestion,
   nextQuestionIdForRepo,
   parseRepoQuestions,
+  renderQuestionsIndex,
   updateRepoQuestion,
 } from './questions.js';
 import { readRoleLease, sessionDisplay } from './session.js';
@@ -4638,6 +4639,17 @@ export class Workflow {
           message: `缺少 ${paths.questionsIndexRel}（CLAUDE.md 要求 agent 写这里）`,
           hint: 'mpt-workflow init --adopt 会创建',
         });
+      } else if (paths.layout === 'docs') {
+        const expected = renderQuestionsIndex(this.repoQuestions(ref.id));
+        if (readText(questionsIndexAbs).replace(/\s*$/, '') !== expected.replace(/\s*$/, '')) {
+          push({
+            level: 'WARN',
+            code: 'questions-index-drift',
+            repo: ref.id,
+            message: `${paths.questionsIndexRel} 与 docs/questions/ 不一致`,
+            hint: 'answer/close 会重建索引；迁移中的仓库运行 mpt-workflow migrate --docs',
+          });
+        }
       }
       if (exists(path.join(ref.abs, 'rust-toolchain.toml'))) {
         const tc = readText(path.join(ref.abs, 'rust-toolchain.toml'));
