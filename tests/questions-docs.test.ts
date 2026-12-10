@@ -140,7 +140,7 @@ test('index rendering escapes table cells and sorts by id', () => {
       from: 'todo',
       blocking: true,
       blockingRaw: 'yes',
-      context: 'first\nline | pipe',
+      context: 'first\nline | pipe\\path',
       options: [],
       file: '',
       lineStart: 1,
@@ -150,6 +150,7 @@ test('index rendering escapes table cells and sorts by id', () => {
   assert.ok(text.startsWith(QUESTIONS_INDEX_MARKER));
   assert.ok(text.indexOf('Q-b-1') < text.indexOf('Q-b-2'));
   assert.match(text, /first line \\\| pipe/);
+  assert.ok(text.includes('pipe\\\\path'), 'backslashes are doubled');
 });
 
 test('flat mode reads and updates per-question files from a generated index', () => {

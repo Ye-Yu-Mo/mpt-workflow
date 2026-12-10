@@ -451,7 +451,12 @@ export function importLegacyQuestions(repoAbs: string, layout: DocLayout): strin
 
 export function renderQuestionsIndex(questions: Question[]): string {
   const cell = (s: string | undefined, max = 80): string => {
-    const v = (s || '').replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim().slice(0, max);
+    const v = (s || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\\/g, '\\\\')
+      .replace(/\|/g, '\\|')
+      .trim()
+      .slice(0, max);
     return v || '—';
   };
   const rows = [...questions]
