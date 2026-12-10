@@ -3,6 +3,7 @@
 | Document | What it covers |
 |---|---|
 | [architecture.md](architecture.md) | Layers, state machines, ACL, enforcement, evidence, messaging, storage, rejected alternatives |
+| [document-hierarchy.md](document-hierarchy.md) | Decisions/proposals/milestones ownership, ACL boundaries and the 1.14 TDD handoff preview |
 | [design-1.0-contract.md](design-1.0-contract.md) | What 1.0 freezes: MCP tools, `program.yaml`, Markdown contracts, CLI, hooks; change policy and migration |
 | [upgrade-1.0.md](upgrade-1.0.md) | Upgrading a 0.x workspace: `migrate`, `schema_version`, verification and rollback |
 | [deprecation.md](deprecation.md) | 1.0 deprecation policy and ledger |

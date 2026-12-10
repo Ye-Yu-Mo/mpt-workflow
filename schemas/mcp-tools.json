@@ -96,6 +96,10 @@
               "verify",
               "commit"
             ]
+          },
+          "handoff_note": {
+            "description": "plan/main 明确接受 red handoff 之后测试文件被修改的原因；不填则 hash 不一致会拒绝交接",
+            "type": "string"
           }
         },
         "required": [

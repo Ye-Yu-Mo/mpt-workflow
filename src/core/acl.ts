@@ -127,11 +127,18 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'repo', glob: '**/*_test.*' },
       { base: 'repo', glob: '**/test_*.py' },
       { base: 'repo', glob: 'docs/test-reports/**' },
+      // The test worker records the red-phase handoff; nothing else under docs.
+      { base: 'repo', glob: 'docs/milestones/**/handoff.md' },
     ],
     deny: [
       { base: 'root', glob: '**' },
       { base: 'repo', glob: 'PLAN.md' },
       { base: 'repo', glob: 'TODO-*.md' },
+      // High-level documents are owned by plan/main.
+      { base: 'repo', glob: 'docs/decisions/**' },
+      { base: 'repo', glob: 'docs/proposals/**' },
+      { base: 'repo', glob: 'docs/architecture.md' },
+      { base: 'repo', glob: 'docs/contracts/**' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
       { base: 'repo', glob: '.mpt-root' },
@@ -148,6 +155,11 @@ export const ACL: Record<Role, RoleAcl> = {
     deny: [
       { base: 'repo', glob: 'PLAN.md' },
       { base: 'repo', glob: 'TODO-*.md' },
+      // High-level documents are owned by plan/main; deny wins over `**`.
+      { base: 'repo', glob: 'docs/decisions/**' },
+      { base: 'repo', glob: 'docs/proposals/**' },
+      { base: 'repo', glob: 'docs/architecture.md' },
+      { base: 'repo', glob: 'docs/contracts/**' },
       { base: 'root', glob: '**' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },

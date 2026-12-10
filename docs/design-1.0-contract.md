@@ -64,7 +64,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
-| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase` |
+| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `handoff_note` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
 | `agent_status` | all | `refresh` |
 | `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha` |
@@ -113,7 +113,7 @@ orca?:                     # optional; Orca control-plane integration
   lanes?: boolean
   lanes_for_ops?: boolean
   auto_add_repos?: boolean
-  tdd?: boolean
+  tdd?: boolean            # 1.14 preview; default false (docs Phase 1 is 1.13)
   spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
             todo?: worker|lane; worktree?: current|lane; keep_open?: boolean }
   mail?: { type?: question|handoff|status; priority_blocking?: high|urgent }
