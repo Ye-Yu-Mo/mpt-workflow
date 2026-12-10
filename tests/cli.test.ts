@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { saveConfig } from '../src/core/config.js';
 import { createDemoWorkspace } from '../src/core/demo.js';
 import { Workflow } from '../src/core/workflow.js';
 
@@ -115,13 +116,45 @@ test('CLI orca lane list and status expose lane, TDD and worker state', {
     last_seen: '2026-12-10T00:00:00.000Z',
   });
 
+  // 1.14: TDD is on by default when orca.tdd is omitted.
+  const listDefault = execFileSync(
+    process.execPath,
+    [CLI, 'orca', 'lane', 'list', '--root', root],
+    {
+      encoding: 'utf8',
+    },
+  );
+  assert.match(listDefault, /TDD on（red → green → verify → commit）/);
+  assert.match(listDefault, /TDD red/);
+  assert.doesNotMatch(listDefault, /preview/, 'the 1.14 preview wording is gone');
+
+  const statusDefault = execFileSync(process.execPath, [CLI, 'orca', 'status', '--root', root], {
+    encoding: 'utf8',
+  });
+  assert.match(statusDefault, /TDD on/);
+  assert.match(statusDefault, /TDD 流程: red → green → verify → commit/);
+  assert.match(statusDefault, /TDD red/);
+
+  // An explicit orca.tdd: false keeps the classic neutral display.
+  wf.cfg.orca = { ...(wf.cfg.orca || {}), enabled: true, tdd: false };
+  saveConfig(root, wf.cfg);
+
   const listOff = execFileSync(process.execPath, [CLI, 'orca', 'lane', 'list', '--root', root], {
     encoding: 'utf8',
   });
-  assert.match(listOff, /TDD —/, 'TDD stays neutral when orca.tdd is off');
+  assert.match(listOff, /TDD off（orca\.tdd: false）/);
+  assert.match(listOff, /TDD —/, 'TDD stays neutral when orca.tdd is false');
   assert.doesNotMatch(listOff, /TDD red/);
-  // Enable the 1.14 TDD preview, as the dashboard test does.
-  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  tdd: true\n');
+
+  const statusOff = execFileSync(process.execPath, [CLI, 'orca', 'status', '--root', root], {
+    encoding: 'utf8',
+  });
+  assert.match(statusOff, /TDD off（orca\.tdd: false）/);
+  assert.doesNotMatch(statusOff, /TDD red/);
+
+  // Turn the flow back on explicitly for the remaining lane/status assertions.
+  wf.cfg.orca = { ...(wf.cfg.orca || {}), tdd: true };
+  saveConfig(root, wf.cfg);
 
   const list = execFileSync(process.execPath, [CLI, 'orca', 'lane', 'list', '--root', root], {
     encoding: 'utf8',
@@ -147,6 +180,7 @@ test('CLI orca lane list and status expose lane, TDD and worker state', {
     { encoding: 'utf8' },
   );
   assert.match(byLane, /^Lane: /m);
+  assert.match(byLane, /TDD: on（red → green → verify → commit）/);
   assert.match(byLane, /TDD red/);
   assert.match(byLane, new RegExp(`${repo}/M1`));
 });

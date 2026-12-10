@@ -21,6 +21,7 @@ import { opsApprovalState } from '../core/ops.js';
 import { logEvent, readEvents } from '../core/state.js';
 import type { Workflow } from '../core/workflow.js';
 import { VERSION } from '../version.js';
+import { tddEnabled } from './tdd.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Prefer the build output (dist/web/public); fall back to the source tree when
@@ -328,8 +329,8 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
               incidents: safe(() => dashboardIncidents(wf), null),
               agents: safe(() => wf.orcaAgents.list(), []),
               lanes: safe(() => wf.lanes.open(), []),
-              // TDD is a 1.14 preview; only show it when explicitly enabled.
-              tdd: wf.cfg.orca?.tdd === true,
+              // 1.14 enables TDD by default; only orca.tdd: false disables it.
+              tdd: tddEnabled(wf.cfg, wf.root),
               version: VERSION,
             };
           });

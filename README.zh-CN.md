@@ -189,11 +189,12 @@ claim/complete/accept/reject。
 - 有歧义 → `ask(to="PLAN")`；blocking 时 hook 会直接拦住实现。
 - 不能改 PLAN/TODO，不能自验，不能 push。
 
-### 4.5 TEST agent（test，1.14 preview）
+### 4.5 TEST agent（test）
 
-TDD 模式（`orca.tdd: true`）下由 plan 启动的测试角色（`test@repo/Mn`）。
-1.13 默认 `orca.tdd: false`，仍走原来的 todo claim → implement → complete →
-accept；test 只在显式 spawn 时使用。
+`test` 是 1.14 的正式角色，默认参与非 ops 仓的 TDD 流程（`test@repo/Mn`）。
+1.14 默认开启 TDD；`orca.tdd: false` 关闭，TODO frontmatter `tdd: false` 让单个
+里程碑退出，ops 仓不受 TDD 约束。关闭 TDD 时仍走原来的 todo claim → implement →
+complete → accept；test 只在显式 spawn 时使用。
 
 - **red**：按 TODO 的验收标准先写会失败的测试，`evidence_run` 记录 red 证据，
   通知 plan 后释放；实现由 todo 接手。
@@ -212,11 +213,12 @@ accept；test 只在显式 spawn 时使用。
 - 终端等价物：`mpt-workflow answer Q-005 --answer "..."`、`mpt-workflow approve <id> [<id>...]`、
   `mpt-workflow ack msg-...`。
 
-## Orca 编排、TDD（1.14 preview）与 worktree lane
+## Orca 编排、TDD（1.14 默认）与 worktree lane
 
 1.13 发布 Orca 编排、worktree lane 和文档 Phase 1（`docs/decisions`、
-`docs/proposals`、`docs/milestones`、ACL/owner 规则）。TDD 是 1.14 preview，
-默认关闭（`orca.tdd: false`）。
+`docs/proposals`、`docs/milestones`、ACL/owner 规则）。1.14 把 TDD 提升为
+非 ops 仓的默认里程碑流程：默认开启，`orca.tdd: false` 关闭，TODO frontmatter
+`tdd: false` 让单个里程碑退出；ops 仓不受 TDD 约束。
 
 在 [Orca](https://orca.stably.ai) 里运行时，Orca 负责身份、邮箱、唤醒、受管 worker
 和 worktree，mpt 继续负责 Markdown 状态机；不在 Orca 中运行时完全保持原行为。
@@ -237,10 +239,16 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   长轮询，Orca 会唤醒空闲会话。
 - `agent_spawn` 的授权阶梯：`main` 只能 spawn `plan`/`ops`，`plan` 只能在本仓
   spawn `todo`/`test`。`agent_spawn(dry_run=true)` 只返回 brief，不创建任何东西。
-- TDD 是 1.14 preview，需显式 `orca.tdd: true`（1.13 默认 false）：test red →
-  todo green → test verify → plan accept → 用户批准 commit → `lane_merge` →
-  `lane_release`。默认关闭时 todo 仍走原来的 claim → implement → complete →
-  accept 流程，test 只在显式 spawn 时使用。
+- TDD 是 1.14 非 ops 里程碑的默认流程：test red → todo green → test verify →
+  todo commit → plan accept → 用户批准 commit → `lane_merge` → `lane_release`。
+  plan 先审阅 red handoff，再调用
+  `agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`；
+  没有 `red_reviewed=true` 时核心会拒绝 green spawn。验收被打回时，同一个 todo
+  worker 在原 lane 返工，`tdd_phase` 重置为 green；verify 失败也走 plan 主导的
+  reject/rework。mpt 不会自动“重跑 verify 直到 green”；偶发失败测试只上报，
+  由 plan 决定是否隔离。设置 `orca.tdd: false` 或 TODO frontmatter
+  `tdd: false` 时，todo 仍走原来的 claim → implement → complete → accept 流程，
+  test 只在显式 spawn 时使用；ops 仓不受 TDD 约束。
 - 每个 `(repo, milestone)` 最多一个开放的 worktree lane。lane 有自己的分支、TODO
   状态、证据、审批快照和提交（commit message 带 `Mpt-Lane` / `Mpt-Milestone`
   trailer）。worktree 内的 `.mpt-root` 指向伞仓根，`.mpt-lane.json` 记录
@@ -264,7 +272,7 @@ orca:
   lanes: true            # todo/test 使用每里程碑 worktree lane
   lanes_for_ops: false   # 除非显式开启，ops 仓不走 lane
   auto_add_repos: true   # 未注册的 canonical 自动 `orca repo add`
-  tdd: false             # 1.14 preview；1.13 默认走经典流程
+  tdd: true              # 1.14 默认；false 回到经典流程
   spawn:                 # agent_spawn 默认值
     agent: claude
     worktree: lane       # current | lane

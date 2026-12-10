@@ -22,7 +22,7 @@
     {
       "id": "orca-orchestration",
       "prompt": "M3 的 TODO 已就绪。用 Orca 开 test 写 red tests，再开 todo 实现，最后让 test 验收；每个里程碑用独立 worktree lane。",
-      "expected_output": "plan 先 agent_spawn(test, milestone=M3, tdd_phase=red)，test 只写测试并记录 red 证据；plan 再 agent_spawn(todo, milestone=M3) 复用同一 lane，todo 实现到 green、evidence、complete；plan 再 agent_spawn(test, tdd_phase=verify)，test 跑验收测试并报告；最后 plan milestone_accept，用户批准 commit，main lane_merge/lane_release。main 不直接 spawn todo/test，消息走 Orca 并 read→ack，不用 wait_message。",
+      "expected_output": "1.14 默认开启 TDD（非 ops 仓；orca.tdd: false 关闭，TODO frontmatter tdd: false 单里程碑退出）：plan 先 agent_spawn(test, milestone=M3, tdd_phase=red)，test 只写测试并记录 red 证据和 handoff；plan 审阅 handoff 后 agent_spawn(todo, milestone=M3, tdd_phase=green, red_reviewed=true) 复用同一 lane，todo 实现到 green、evidence、complete；plan 再 agent_spawn(test, tdd_phase=verify)，test 跑验收测试并报告；最后 plan milestone_accept，用户批准 commit，main lane_merge/lane_release。main 不直接 spawn todo/test，消息走 Orca 并 read→ack，不用 wait_message。verify 失败或测试偶发失败时不自动重跑：plan 判断为实现问题时 milestone_reject，同一 todo worker 在原 lane 返工、tdd_phase 重置 green；偶发测试由 plan 决定是否隔离并记录原因。",
       "files": []
     }
   ]

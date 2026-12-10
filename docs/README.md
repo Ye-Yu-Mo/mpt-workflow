@@ -3,7 +3,7 @@
 | Document | What it covers |
 |---|---|
 | [architecture.md](architecture.md) | Layers, state machines, ACL, enforcement, evidence, messaging, storage, rejected alternatives |
-| [document-hierarchy.md](document-hierarchy.md) | Decisions/proposals/milestones ownership, ACL boundaries and the 1.14 TDD handoff preview |
+| [document-hierarchy.md](document-hierarchy.md) | Decisions/proposals/milestones ownership, ACL boundaries and the 1.14 TDD handoff (default flow) |
 | [orca-smoke.md](orca-smoke.md) | Disposable real-Orca smoke: dry run by default, `--live` for a temp repo/worktree/worker |
 | [design-1.0-contract.md](design-1.0-contract.md) | What 1.0 freezes: MCP tools, `program.yaml`, Markdown contracts, CLI, hooks; change policy and migration |
 | [upgrade-1.0.md](upgrade-1.0.md) | Upgrading a 0.x workspace: `migrate`, `schema_version`, verification and rollback |

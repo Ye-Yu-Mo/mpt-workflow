@@ -27,6 +27,7 @@ import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
 import { VERSION } from './version.js';
 import { startWebServer } from './web/server.js';
+import { tddEnabled } from './web/tdd.js';
 
 function usage(): string {
   return `mpt-workflow — 多 agent / 多仓工作流状态机
@@ -157,8 +158,8 @@ function relTime(ts?: string): string {
 }
 
 /** One lane with its branch/worktree and the owning worker's mailbox/state. */
-function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddEnabled = false): void {
-  const tdd = tddEnabled && lane.tdd_phase ? lane.tdd_phase : '—';
+function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddOn = false): void {
+  const tdd = tddOn && lane.tdd_phase ? lane.tdd_phase : '—';
   console.log(`  ${lane.lane_id}  [${lane.state}]  ${lane.repo}/${lane.milestone}  TDD ${tdd}`);
   console.log(`      actor ${lane.actor} · 分支 ${lane.branch}`);
   console.log(`      worktree ${lane.worktree_abs}`);
@@ -172,6 +173,7 @@ function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddEnab
 
 function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
   const st = wf.programStatus();
+  const tddOn = tddEnabled(wf.cfg, wf.root);
   if (json) {
     process.stdout.write(JSON.stringify(st, null, 2) + '\n');
     return;
@@ -190,10 +192,15 @@ function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
   console.log(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
+  console.log(`TDD: ${tddOn ? 'on（red → green → verify → commit）' : 'off（orca.tdd: false）'}`);
   console.log('');
   if (laneState) {
     console.log(`Lane: ${laneState.lane_id}（${laneState.repo}/${laneState.milestone}）`);
-    printLaneDetail(laneState, wf.orcaAgents.get(laneState.actor), wf.cfg.orca?.tdd === true);
+    printLaneDetail(
+      laneState,
+      wf.orcaAgents.get(laneState.actor),
+      tddOn && !wf.repoIsOps(laneState.repo),
+    );
     console.log('');
   }
   for (const p of st.phases)
@@ -228,7 +235,7 @@ function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
     if (lanes.length) {
       console.log(`\nLanes: ${lanes.length}`);
       for (const l of lanes)
-        printLaneDetail(l, wf.orcaAgents.get(l.actor), wf.cfg.orca?.tdd === true);
+        printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn && !wf.repoIsOps(l.repo));
     }
   }
   const open = st.questions.filter(
@@ -953,7 +960,7 @@ async function main() {
             .slice()
             .sort((a, b) => a.lane_id.localeCompare(b.lane_id));
           const refresh = boolFlag(flags, 'refresh');
-          const tddOn = wf.cfg.orca?.tdd === true;
+          const tddOn = tddEnabled(wf.cfg, wf.root);
           let workers: Record<string, unknown>[] | null = null;
           let workersError: string | undefined;
           if (refresh) {
@@ -986,7 +993,12 @@ async function main() {
           console.log(
             `Orca: ${wf.orcaIsEnabled() ? 'enabled' : 'disabled'}` +
               (wf.cfg.orca ? ` · hierarchy=${wf.cfg.orca.hierarchy ?? 'strict'}` : '') +
-              ` · TDD ${tddOn ? 'on' : 'off（1.14 preview）'}`,
+              ` · TDD ${tddOn ? 'on' : 'off（orca.tdd: false）'}`,
+          );
+          console.log(
+            tddOn
+              ? 'TDD 流程: red → green → verify → commit（1.14 默认；TODO frontmatter tdd: false 单里程碑退出，ops 仓不适用）'
+              : 'TDD 流程: off（经典 claim → implement → complete → accept）',
           );
           console.log(`Agents: ${agents.length}`);
           if (!agents.length) console.log('  （没有绑定；bootstrap(role=...) 后出现）');
@@ -1087,13 +1099,16 @@ async function main() {
               );
               return;
             }
+            const tddOn = tddEnabled(wf.cfg, wf.root);
             if (!lanes.length) {
-              console.log('没有 lane。');
+              console.log(`没有 lane。TDD ${tddOn ? 'on' : 'off（orca.tdd: false）'}`);
               return;
             }
-            console.log(`Lanes: ${lanes.length}`);
+            console.log(
+              `Lanes: ${lanes.length} · TDD ${tddOn ? 'on（red → green → verify → commit）' : 'off（orca.tdd: false）'}`,
+            );
             for (const l of lanes)
-              printLaneDetail(l, wf.orcaAgents.get(l.actor), wf.cfg.orca?.tdd === true);
+              printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn && !wf.repoIsOps(l.repo));
             return;
           }
           if (action === 'merge') {
