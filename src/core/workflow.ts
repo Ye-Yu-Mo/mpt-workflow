@@ -3172,6 +3172,9 @@ export class Workflow {
         evidenceEnv.MPT_EVIDENCE_SHIM = shim;
         evidenceEnv.MPT_EVIDENCE_ROOT = realOr(this.root);
         evidenceEnv.MPT_EVIDENCE_REPO = realOr(repoAbs);
+        // Configured repos may live outside the umbrella; the shim must guard
+        // those too, not only paths nested under the workspace root.
+        evidenceEnv.MPT_EVIDENCE_REPOS = JSON.stringify(this.repoRefs().map((r) => realOr(r.abs)));
         evidenceEnv.PATH = `${shim}:${process.env.PATH ?? ''}`;
         // `bash -lc` re-runs the login profile, which can reset PATH. Export
         // the shim after the profile has run, right before the command. The
@@ -4856,8 +4859,12 @@ function ensureEvidenceGitShim(root: string): string | null {
     'const top = real(String(probe.stdout || "").trim());',
     'const rootReal = scopeRoot ? real(scopeRoot) : "";',
     'const repoReal = scopeRepo ? real(scopeRepo) : "";',
+    'let repoList = [];',
+    'try { repoList = JSON.parse(process.env.MPT_EVIDENCE_REPOS || "[]"); } catch { repoList = []; }',
+    'if (!Array.isArray(repoList)) repoList = [];',
+    'const guardedRepo = top === repoReal || repoList.some((p) => real(String(p)) === top);',
     'const insideRoot = Boolean(rootReal) && (top === rootReal || top.startsWith(rootReal + path.sep));',
-    'if (!insideRoot && top !== repoReal) passthrough();',
+    'if (!insideRoot && !guardedRepo) passthrough();',
     'if (aliasBad) { console.error("[mpt] evidence_run blocks git aliases that mutate"); process.exit(1); }',
     "const block = new Set(['add','am','apply','checkout','cherry-pick','clean','commit','merge','mv','pull','push','rebase','reset','restore','revert','rm','switch','update-ref']);",
     'const allowed = {',

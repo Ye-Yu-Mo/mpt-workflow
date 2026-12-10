@@ -65,8 +65,8 @@ sandbox and it is not multi-tenant.
 - Git aliases are not resolved by the Bash guard. A shell-capable agent can
   still do arbitrary things; the hooks are guardrails, not a sandbox.
 - `evidence_run` blocks mutating git commands and prepends a read-only git shim
-  to `PATH` for non-user roles. The shim only guards the workspace and the repo
-  under evidence, so test suites that create throwaway repos elsewhere still
-  work. It is defense in depth, not a sandbox: absolute `/usr/bin/git`, a
+  to `PATH` for non-user roles. The shim only guards the workspace, the repo
+  under evidence and configured component repos, so test suites that create
+  throwaway repos elsewhere still work. It is defense in depth, not a sandbox: absolute `/usr/bin/git`, a
   custom interpreter, or a cleared environment can still bypass it. The
   pre-commit hook and the approval flow remain the authoritative controls.

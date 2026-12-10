@@ -1202,6 +1202,37 @@ test('evidence_run shim is scoped: temp repos created by tests still work (RB-1)
   }
 });
 
+test('evidence_run shim guards a configured repo outside the umbrella', async () => {
+  const { root } = repoFixture();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-outside-'));
+  git(outside, ['init', '-q']);
+  git(outside, ['config', 'user.email', 't@example.com']);
+  git(outside, ['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(outside, 'a.txt'), 'keep\n');
+  git(outside, ['add', '-A']);
+  git(outside, ['commit', '-qm', 'init']);
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error('missing config');
+  cfg.repos.push({ id: 'outside', path: outside });
+  saveConfig(root, cfg);
+  const wf = new Workflow(root);
+  const script = path.join(os.tmpdir(), `mpt-guard-${process.pid}-${Date.now()}.sh`);
+  fs.writeFileSync(script, '#!/bin/bash\ngit -C "$1" reset --hard\n', { mode: 0o755 });
+  try {
+    const res = await wf.runEvidence({
+      repoId: 'repo-a',
+      milestone: 'M1',
+      role: 'todo',
+      command: `bash ${JSON.stringify(script)} ${JSON.stringify(outside)}`,
+    });
+    assert.notEqual(res.exitCode, 0);
+    assert.match(res.output, /blocks git reset/);
+  } finally {
+    fs.rmSync(script, { force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test('evidence_run shim works when the umbrella root is type: module (RB-2)', async () => {
   const { root } = repoFixture();
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}\n');
