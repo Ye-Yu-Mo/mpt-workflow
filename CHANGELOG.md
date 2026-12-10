@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-11
+
 ### 1.15 — documentation layout (Phase 2)
+
+1.15.0 adds an opt-in documents layout, a migration command, and Orca session
+naming. The default layout and all existing workspaces are unchanged.
 
 - Added optional `doc_layout: flat | docs` in `program.yaml`, with a per-repo
   override. `flat` stays the default; existing workspaces are unchanged.
@@ -970,7 +975,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.8...v1.14.0
 [1.12.8]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...v1.12.8
 [1.12.7]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...v1.12.7
