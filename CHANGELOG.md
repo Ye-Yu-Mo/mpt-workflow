@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 1.15.1 — fixes
+
+- `bootstrap` accepts the `milestone` context for a todo/test worker spawned
+  with `worktree="current"` (no lane): it is used for reservation matching
+  instead of demanding a registered lane. A lane inferred from the worktree
+  still fails closed when it is not registered; plan/ops may carry a milestone
+  only as reservation context.
 ## [1.15.0] - 2026-12-11
 
 ### 1.15 — documentation layout (Phase 2)

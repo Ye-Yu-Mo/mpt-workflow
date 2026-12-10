@@ -381,3 +381,46 @@ test('a repo-bound agent cannot drive another repo through MCP', async () => {
   assert.equal(ask.isError, true);
   assert.match(ask.text, /不能向 repo-b 提问/);
 });
+
+test('bootstrap accepts a classic worktree milestone without a lane', async () => {
+  const { wf } = fixture();
+  const res = wf.orcaAgents.reserve({ role: 'todo', repo: 'repo-a', milestone: 'M1' });
+  const tools = buildTools({ root: wf.root });
+  const out = await invokeTool(
+    tools,
+    'bootstrap',
+    { role: 'todo', repo: 'repo-a', milestone: 'M1', reservation: res.id },
+    { wf, role: 'user', repo: 'repo-a' },
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.equal(typeof out === 'string' ? false : out.isError, false, text);
+  assert.match(text, /bootstrap|角色|todo/);
+});
+
+test('bootstrap accepts a plan milestone as reservation context', async () => {
+  const { wf } = fixture();
+  const res = wf.orcaAgents.reserve({ role: 'plan', repo: 'repo-a', milestone: 'M1' });
+  const tools = buildTools({ root: wf.root });
+  const out = await invokeTool(
+    tools,
+    'bootstrap',
+    { role: 'plan', repo: 'repo-a', milestone: 'M1', reservation: res.id },
+    { wf, role: 'user', repo: 'repo-a' },
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.equal(typeof out === 'string' ? false : out.isError, false, text);
+});
+
+test('bootstrap still refuses an inferred lane that is not registered', async () => {
+  const { wf } = fixture();
+  const tools = buildTools({ root: wf.root });
+  const out = await invokeTool(
+    tools,
+    'bootstrap',
+    { role: 'todo', repo: 'repo-a' },
+    { wf, role: 'user', repo: 'repo-a', lane: 'M9' },
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.equal(typeof out === 'string' ? false : out.isError, true);
+  assert.match(text, /未注册/);
+});

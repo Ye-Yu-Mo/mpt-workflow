@@ -234,15 +234,19 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ? (ctx.wf.laneForPath(process.cwd())?.milestone ??
             ctx.wf.laneForPath(path.resolve(process.cwd()))?.milestone)
           : undefined;
-        const lane =
+        const requestedMilestone =
           (args.milestone as string | undefined) || ctx.lane || inferredLane || undefined;
-        if (lane) {
-          if (role !== 'todo' && role !== 'test') {
-            return err('lane（milestone）只适用于 todo/test 角色');
-          }
+        // Only todo/test are lane-scoped. A milestone passed to a classic
+        // (worktree="current") todo/test worker is a reservation context, not
+        // a lane: accept it when no lane is registered. A lane inferred from
+        // the cwd must exist (fail closed).
+        let lane: string | undefined;
+        if ((role === 'todo' || role === 'test') && requestedMilestone) {
           if (!repo) return err('lane 需要 repo');
-          if (!ctx.wf.laneFor(repo, lane)) {
-            return err(`lane ${repo}/${lane} 未注册；先由 plan 调用 agent_spawn`);
+          if (ctx.wf.laneFor(repo, requestedMilestone)) {
+            lane = requestedMilestone;
+          } else if (ctx.lane || inferredLane) {
+            return err(`lane ${repo}/${requestedMilestone} 未注册；先由 plan 调用 agent_spawn`);
           }
         }
         const reservationId = args.reservation as string | undefined;
@@ -252,12 +256,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           if (
             reservation.role !== role ||
             (reservation.repo && reservation.repo !== repo) ||
-            (reservation.milestone && reservation.milestone !== lane)
+            (reservation.milestone && reservation.milestone !== requestedMilestone)
           ) {
             return err(
               `预留不匹配：期望 ${reservation.role}${reservation.repo ? `@${reservation.repo}` : ''}` +
                 `${reservation.milestone ? `/${reservation.milestone}` : ''}，请求 ${role}` +
-                `${repo ? `@${repo}` : ''}${lane ? `/${lane}` : ''}`,
+                `${repo ? `@${repo}` : ''}${requestedMilestone ? `/${requestedMilestone}` : ''}`,
             );
           }
         }
