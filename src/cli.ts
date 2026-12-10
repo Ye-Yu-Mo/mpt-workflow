@@ -27,7 +27,6 @@ import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
 import { VERSION } from './version.js';
 import { startWebServer } from './web/server.js';
-import { tddEnabled } from './web/tdd.js';
 
 function usage(): string {
   return `mpt-workflow — 多 agent / 多仓工作流状态机
@@ -173,7 +172,7 @@ function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddOn =
 
 function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
   const st = wf.programStatus();
-  const tddOn = tddEnabled(wf.cfg, wf.root);
+  const tddOn = wf.tddConfigured();
   if (json) {
     process.stdout.write(JSON.stringify(st, null, 2) + '\n');
     return;
@@ -960,7 +959,7 @@ async function main() {
             .slice()
             .sort((a, b) => a.lane_id.localeCompare(b.lane_id));
           const refresh = boolFlag(flags, 'refresh');
-          const tddOn = tddEnabled(wf.cfg, wf.root);
+          const tddOn = wf.tddConfigured();
           let workers: Record<string, unknown>[] | null = null;
           let workersError: string | undefined;
           if (refresh) {
@@ -1099,7 +1098,7 @@ async function main() {
               );
               return;
             }
-            const tddOn = tddEnabled(wf.cfg, wf.root);
+            const tddOn = wf.tddConfigured();
             if (!lanes.length) {
               console.log(`没有 lane。TDD ${tddOn ? 'on' : 'off（orca.tdd: false）'}`);
               return;

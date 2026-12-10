@@ -466,6 +466,17 @@ export class Workflow {
     return orcaEnabled(this.cfg.orca);
   }
 
+  /** Public view of the configured TDD flow for UI/CLI (does not require this
+   * process to be inside Orca; agents may be the Orca sessions). */
+  tddConfigured(repoId?: string, milestone?: string): boolean {
+    if (this.cfg.orca?.enabled === false) return false;
+    if (this.cfg.orca?.tdd === false) return false;
+    const flag = repoId && milestone ? this.todoTddFlag(repoId, milestone) : undefined;
+    if (flag === false) return false;
+    if (repoId && this.repoIsOps(repoId)) return flag === true;
+    return true;
+  }
+
   orcaIdentity() {
     if (!this.orcaIsEnabled()) return null;
     return detectOrcaIdentity(this.cfg.orca);
@@ -2741,11 +2752,7 @@ export class Workflow {
    */
   private tddEnabled(repoId?: string, milestone?: string): boolean {
     if (!this.orcaIsEnabled()) return false;
-    if (this.cfg.orca?.tdd === false) return false;
-    const flag = repoId && milestone ? this.todoTddFlag(repoId, milestone) : undefined;
-    if (flag === false) return false;
-    if (repoId && this.repoIsOps(repoId)) return flag === true;
-    return true;
+    return this.tddConfigured(repoId, milestone);
   }
 
   /** TDD gate: red (test) → green (todo) → verify (test). */
