@@ -154,7 +154,29 @@ export function sha256File(abs: string): string {
 }
 
 function cell(text: string): string {
-  return text.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+  return text.replace(/\\/g, '\\\\').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+}
+
+/** Split a Markdown table row without treating an escaped `\|` as a column. */
+function splitTableRow(raw: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  let escaped = false;
+  for (const ch of raw) {
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+    } else if (ch === '\\') {
+      escaped = true;
+    } else if (ch === '|') {
+      cells.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur);
+  return cells.map((c) => c.trim());
 }
 
 function render(doc: HandoffDoc): string {
@@ -206,9 +228,10 @@ function parseTable(lines: string[], header: string): string[][] {
   if (i < lines.length) i++; // separator
   const rows: string[][] = [];
   while (i < lines.length && /^\|/.test(lines[i].trim())) {
-    const raw = lines[i].trim().replace(/^\||\|$/g, '');
-    const cells = raw.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, '|').trim());
-    rows.push(cells);
+    const line = lines[i].trim();
+    const inner = line.startsWith('|') ? line.slice(1) : line;
+    const raw = inner.endsWith('|') ? inner.slice(0, -1) : inner;
+    rows.push(splitTableRow(raw));
     i++;
   }
   return rows;

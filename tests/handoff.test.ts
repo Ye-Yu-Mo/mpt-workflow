@@ -50,6 +50,38 @@ test('handoff: test paths are detected and declared globs are expanded', () => {
   assert.deepEqual(expandDeclaredTestFiles(repoAbs, todo.allowedFiles), ['tests/m1.test.ts']);
 });
 
+test('handoff: pipe and backslash in acceptance text round-trip', () => {
+  const { repoAbs } = fixture();
+  fs.writeFileSync(
+    path.join(repoAbs, 'TODO-M1.md'),
+    `# TODO-M1: first
+
+> 状态：待实现
+
+## 0. 边界
+
+- **影响文件**：
+  - \`tests/**\`
+
+## 3. 验收标准
+
+- [ ] a | b \\\\ c
+`,
+  );
+  const todo = parseTodo(path.join(repoAbs, 'TODO-M1.md'));
+  assert.ok(todo);
+  const written = writeHandoff({
+    repoAbs,
+    milestone: 'M1',
+    repo: 'repo-a',
+    todo,
+    redEvidence: 'E1',
+  });
+  const parsed = parseHandoff(fs.readFileSync(written.file, 'utf8'));
+  assert.ok(parsed);
+  assert.equal(parsed.acceptance[0].item, 'a | b \\\\ c');
+});
+
 test('handoff: write, parse and verify hashes', () => {
   const { repoAbs, todo } = fixture();
   const written = writeHandoff({
