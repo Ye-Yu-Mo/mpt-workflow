@@ -46,9 +46,10 @@ that is already covered by a closed question and an existing TODO.
 4. **Silence is not approval.** A missing answer is a blocker, not permission.
 5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
    with a resolution. An answer that lives only in chat is not a decision.
-6. **Do not deploy.** Ops changes go through `ops_request` -> user approval ->
-   `ops_apply`; incidents use `incident_open`. main does not run ssh/deploy
-   scripts directly.
+6. **Do not deploy by hand.** Ops changes go through `ops_request` ->
+   main/user approval -> `ops_apply`; incidents use `incident_open`. main may
+   approve ops (including its own) and do a normal push/merge, but does not run
+   ssh/deploy scripts directly and never force-pushes.
 7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
    coordination. Implementers write code.
 8. **Ack alerts first.** On receiving an alert, `read_message(id)` then

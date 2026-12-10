@@ -54,6 +54,28 @@
         ]
       }
     },
+    "approve_commit": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "description": "单个审批 id",
+            "type": "string"
+          },
+          "approvals": {
+            "description": "批量审批 id",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "ask": {
       "roles": [
         "main",
@@ -219,6 +241,16 @@
         "required": [
           "approval"
         ]
+      }
+    },
+    "commit_approvals": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {}
       }
     },
     "commit_request": {
@@ -690,6 +722,28 @@
         "properties": {}
       }
     },
+    "ops_approve": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "description": "单个运维审批 id",
+            "type": "string"
+          },
+          "approvals": {
+            "description": "批量运维审批 id",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "ops_request": {
       "roles": [
         "todo",
@@ -713,7 +767,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "为什么现在执行；用户批准的依据"
+            "description": "为什么现在执行；批准的依据"
           },
           "artifact": {
             "description": "artifact 路径和/或 SHA256",

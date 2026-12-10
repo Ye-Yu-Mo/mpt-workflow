@@ -51,7 +51,8 @@ const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
 const ROLE_RULES: Record<Role, string[]> = {
   main: [
     '硬规则：main 只做需求讨论、跨仓决策和伞仓文档；不写实现代码、不直接部署/重启/回滚。',
-    '所有运维变更走 ops_request → 用户批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
+    '所有运维变更走 ops_request → main/user 批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
+    'main 可批准 commit/ops（含自批），可普通 git push、git merge、gh pr merge；--force push 仍被拒绝。其他 agent 仍不能 push。',
     '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '实现 agent 报告需要部署时，由 main 直接决定 ops_request 或交给 ops，不要让 todo/plan 来回确认。',
@@ -60,13 +61,13 @@ const ROLE_RULES: Record<Role, string[]> = {
   plan: [
     '硬规则：plan 写 PLAN/TODO 和文档，不写实现源码、不部署。',
     '有架构/范围/验收歧义时先 ask main 或 user；不要用消息代替决策。',
-    '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → 用户批准。',
+    '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → main/user 批准。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   todo: [
     '硬规则：todo 只按 TODO 实现；不改 PLAN/TODO 状态，不验收自己的里程碑。',
-    'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝，必须走 ops_request → 用户批准。',
+    'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝，必须走 ops_request → main/user 批准。',
     '有歧义先 ask plan；不要自行扩大范围或做架构决定。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '里程碑完成需要部署时直接 alert main，由 main 决定 ops_request；不要和 plan/todo 来回确认。',
@@ -74,12 +75,12 @@ const ROLE_RULES: Record<Role, string[]> = {
   ],
   ops: [
     '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
-    '部署/重启/回滚必须走 ops_request → 用户批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
+    '部署/重启/回滚必须走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
     '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
-  user: ['你是用户，拥有最终批准权；agent 的 ops/commit 审批需要你确认。'],
+  user: ['你是用户，拥有最高权限；main 也可以批准 commit/ops、普通 push 和 merge。'],
 };
 
 function text(s: string) {
@@ -761,7 +762,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'evidence_run',
       description:
-        '运行测试、构建或只读检查并自动记录证据（退出码、SHA、tree oid、输出）。禁止用于 ssh/部署/重启/回滚（会被拒绝）；运维变更走 ops_request → 用户批准 → ops_apply，事故用 incident_open。',
+        '运行测试、构建或只读检查并自动记录证据（退出码、SHA、tree oid、输出）。禁止用于 ssh/部署/重启/回滚（会被拒绝）；运维变更走 ops_request → main/user 批准 → ops_apply，事故用 incident_open。',
       roles: ['todo', 'plan', 'ops', 'main'],
       schema: {
         command: z.string().describe('要执行的命令，如 cargo test --workspace --locked'),
@@ -858,7 +859,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'commit_request',
       description:
-        '请求提交：校验 scope 后生成一次性审批 id，需要用户执行 mpt-workflow approve <id> [<id>...]。可选 files 只提交所选路径；多个请求可同时存在。',
+        '请求提交：校验 scope 后生成一次性审批 id，由 main/user 批准（main 可自批）。可选 files 只提交所选路径；多个请求可同时存在。',
       roles: READ_ROLES,
       schema: {
         message: z.string().describe('commit message'),
@@ -884,7 +885,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           '',
           r.diffStat,
           '',
-          `请用户执行: mpt-workflow approve ${r.approval.id}`,
+          `请 main/user 执行: mpt-workflow approve ${r.approval.id}（或调用 approve_commit）`,
           '（或在前端看板点“批准提交”）批准后再调用 commit。',
         ].join('\n');
       },
@@ -908,6 +909,46 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         });
         if ('dryRun' in r) return `dry-run: ${JSON.stringify(r, null, 2)}`;
         return `已提交 ${repo} @ ${r.head}\n${r.message}`;
+      },
+    },
+    {
+      name: 'commit_approvals',
+      description: '列出待批准的 commit 请求（main/user）。',
+      roles: ['main', 'user'],
+      schema: {},
+      handler: (_args, ctx) => {
+        const list = ctx.wf
+          .approvals()
+          .filter((a) => !a.used_at && !a.canceled_at && !a.superseded_at);
+        if (!list.length) return '没有待批准提交。';
+        return list
+          .map((a) => {
+            const problem = ctx.wf.approvalProblem(a);
+            const state = problem ? `[${problem}]` : '[待批]';
+            return `${a.id} ${state} ${a.repo} · ${a.message.split('\n')[0].slice(0, 100)}`;
+          })
+          .join('\n');
+      },
+    },
+    {
+      name: 'approve_commit',
+      description: '批准一个或多个 commit 请求（main/user；main 可自批）。批准后调用 commit 执行。',
+      roles: ['main', 'user'],
+      schema: {
+        approval: z.string().optional().describe('单个审批 id'),
+        approvals: z.array(z.string()).optional().describe('批量审批 id'),
+      },
+      handler: (args, ctx) => {
+        const ids = Array.isArray(args.approvals)
+          ? (args.approvals as string[])
+          : args.approval
+            ? [String(args.approval)]
+            : [];
+        if (!ids.length) return err('需要 approval 或 approvals');
+        return ctx.wf
+          .approveMany(ids, ctx.role)
+          .map((r) => (r.ok ? `已批准 ${r.id}` : `失败 ${r.id}: ${r.error}`))
+          .join('\n');
       },
     },
     {
@@ -1034,7 +1075,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_request',
       description:
-        '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。除事故窗口外 main 也不能自批；evidence_run/Bash 的远端变更会被拒绝。返回 op id；用户批准后用 ops_apply 执行。',
+        '请求一次不可逆运维操作（部署/重启/回滚）。由 main/user 批准（main 可自批）；evidence_run/Bash 的远端变更会被拒绝。返回 op id；批准后用 ops_apply 执行。',
       roles: ['todo', 'ops', 'main'],
       schema: {
         target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
@@ -1043,7 +1084,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .string()
           .optional()
           .describe('用一句话说明命令做什么、影响什么；批准页会突出显示'),
-        reason: z.string().describe('为什么现在执行；用户批准的依据'),
+        reason: z.string().describe('为什么现在执行；批准的依据'),
         artifact: z.string().optional().describe('artifact 路径和/或 SHA256'),
         rollback: z.string().optional().describe('回滚命令/方案'),
         repo: repoParam,
@@ -1134,6 +1175,29 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             const what = a.summary || a.command.split('\n')[0].slice(0, 120);
             return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${what}`;
           })
+          .join('\n');
+      },
+    },
+    {
+      name: 'ops_approve',
+      description: '批准一个或多个运维请求（main/user；main 可自批）。批准后调用 ops_apply 执行。',
+      roles: ['main', 'user'],
+      schema: {
+        approval: z.string().optional().describe('单个运维审批 id'),
+        approvals: z.array(z.string()).optional().describe('批量运维审批 id'),
+      },
+      handler: (args, ctx) => {
+        const ids = Array.isArray(args.approvals)
+          ? (args.approvals as string[])
+          : args.approval
+            ? [String(args.approval)]
+            : [];
+        if (!ids.length) return err('需要 approval 或 approvals');
+        const byId = new Map(ctx.wf.opsApprovals().map((a) => [a.id, a]));
+        const items = ids.map((id) => ({ id, hash: byId.get(id)?.content_hash }));
+        return ctx.wf
+          .approveOpsMany(items, ctx.role)
+          .map((r) => (r.ok ? `已批准 ${r.id}` : `失败 ${r.id}: ${r.error}`))
           .join('\n');
       },
     },
@@ -1373,8 +1437,8 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
         '规则：不要手改 PLAN.md / TODO-*.md 里的状态（由工具维护）；有歧义用 ask 提问；',
         '问题状态：open → answered（提问方应用结论并回写 PLAN/TODO/decisions）→ closed；只 answer 不 close 会一直未闭合。',
         '实现完成必须用 evidence_run 记录证据；验收用 milestone_accept；提交必须先 commit_request，',
-        '部署/重启/回滚用 ops_request 请求用户批准，批准后再 ops_apply；永远不要 push。',
-        '等用户批准后再 commit；永远不要 push。',
+        '部署/重启/回滚用 ops_request 请求 main/user 批准，批准后再 ops_apply；main 可普通 push/merge，其他角色不要 push。',
+        'commit 由 main/user 批准；main 可普通 push/merge，其他角色不要 push。',
         '写文件仍用原生 Edit/Write，但会被角色 ACL 和 git pre-commit 检查。',
       ].join(''),
     },

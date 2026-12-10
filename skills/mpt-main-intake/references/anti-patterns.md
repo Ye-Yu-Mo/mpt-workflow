@@ -77,5 +77,5 @@ evidence_run(command="ssh leaf 'systemctl restart console'")
 
 Why: evidence is not an approval; 1.10+ refuses this for agents.
 
-Rewrite: `ops_request` -> user approves -> `ops_apply`; incident uses
+Rewrite: `ops_request` -> main/user approves -> `ops_apply`; incident uses
 `incident_open`.

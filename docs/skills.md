@@ -53,6 +53,10 @@ All three playbooks share two hard rules:
 The relay station's copied prompt includes the same read → ack step before the
 message bodies.
 
+`main` is the default approver for commit and ops requests (including its own)
+and may do a normal push/merge; `--force` push stays refused. Other roles never
+push.
+
 ## Boundary
 
 - MCP/hooks refuse remote mutation commands, enforce ops/commit approval, and

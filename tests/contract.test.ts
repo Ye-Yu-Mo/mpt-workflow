@@ -64,6 +64,8 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     inputs: ['message', 'repo', 'milestone', 'files'],
   },
   commit: { roles: 'main,plan,todo,ops,user', inputs: ['approval', 'repo', 'dry_run'] },
+  commit_approvals: { roles: 'main,user', inputs: [] },
+  approve_commit: { roles: 'main,user', inputs: ['approval', 'approvals'] },
   commit_whitelist: { roles: 'main,user', inputs: ['action', 'paths'] },
   incident_open: { roles: 'main,user', inputs: ['kind', 'summary', 'severity', 'ttl_minutes'] },
   incident_status: { roles: 'main,plan,todo,ops,user', inputs: [] },
@@ -87,6 +89,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     ],
   },
   ops_apply: { roles: 'todo,ops,main,user', inputs: ['approval', 'repo'] },
+  ops_approve: { roles: 'main,user', inputs: ['approval', 'approvals'] },
   ops_approvals: { roles: 'todo,ops,main,user', inputs: [] },
   phase_update: { roles: 'main,user', inputs: ['phase', 'status', 'accept_previous'] },
 };

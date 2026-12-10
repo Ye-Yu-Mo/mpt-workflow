@@ -1931,7 +1931,7 @@ export class Workflow {
     a.approved_by = by;
     writeApproval(this.root, a);
     logEvent(this.root, {
-      role: 'user',
+      role: by,
       tool: 'approve',
       repo: a.repo,
       ok: true,
@@ -1987,7 +1987,7 @@ export class Workflow {
       /* best-effort */
     }
     logEvent(this.root, {
-      role: 'user',
+      role: by,
       tool: 'approval_cancel',
       repo: a.repo,
       ok: true,
@@ -2249,7 +2249,7 @@ export class Workflow {
         /* best-effort */
       }
       logEvent(this.root, {
-        role: 'user',
+        role: by,
         tool: 'ops_approve',
         repo: a.repo,
         ok: true,

@@ -274,6 +274,24 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
   assert.match(rootCommit.stderr, /MCP/);
 });
 
+test('main may push and merge normally but not force-push', { skip: !fs.existsSync(CLI) }, () => {
+  const { root, a } = twoRepoFixture();
+  assert.equal(
+    hookStatus('main', null, root, 'Bash', { command: 'git push origin main' }).status,
+    0,
+  );
+  assert.equal(hookStatus('main', null, root, 'Bash', { command: 'git merge feature' }).status, 0);
+  const forced = hookStatus('main', null, root, 'Bash', {
+    command: 'git push --force-with-lease origin main',
+  });
+  assert.equal(forced.status, 2);
+  assert.match(forced.stderr, /只能普通 git push/);
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', { command: 'git push origin main' }).status,
+    2,
+  );
+});
+
 test('blocking questions block mutating tools only in their repo', {
   skip: !fs.existsSync(CLI),
 }, () => {
