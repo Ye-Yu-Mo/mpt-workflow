@@ -457,10 +457,15 @@ export class Workflow {
     return laneActorKey(repoId, milestone);
   }
 
+  private validLaneWorktree(lane: LaneState | null): string | null {
+    if (!lane?.worktree_abs || !exists(lane.worktree_abs)) return null;
+    return lane.worktree_abs;
+  }
+
   /** The repo path that owns a milestone's docs: lane worktree or canonical. */
   repoAbsForMilestone(repoId: string, milestone: string): { abs: string; lane: LaneState | null } {
     const lane = this.laneFor(repoId, milestone);
-    return { abs: lane ? lane.worktree_abs : this.repoRef(repoId).abs, lane };
+    return { abs: this.validLaneWorktree(lane) ?? this.repoRef(repoId).abs, lane };
   }
 
   /* --------------------------- Orca identity -------------------------- */
@@ -907,6 +912,12 @@ export class Workflow {
         : input.role === 'todo'
           ? (input.tddPhase ?? (tddOn ? 'green' : undefined))
           : undefined;
+    if (tddOn && (input.role === 'todo' || input.role === 'test') && !useLane) {
+      throw new Error(
+        'TDD 需要 worktree lane：设置 orca.lanes=true 并用 worktree="lane"，' +
+          '或在 TODO frontmatter 写 tdd: false 退回经典流程',
+      );
+    }
     if (input.role === 'test' && milestone) {
       const todo = this.requireTodo(input.repoId, milestone);
       if (tddPhase === 'red') {
@@ -1086,6 +1097,16 @@ export class Workflow {
             `创建 lane worktree 失败：${created.error ?? '未知'}（stage ${created.failedStage ?? '-'}）`,
           );
         }
+        worktreePath = created.worktree.path;
+        // Persist the worktree identity before prepare: if prepare fails, the
+        // lane must still be releasable and must not resolve paths as ''.
+        lane =
+          this.lanes.update(laneId, {
+            worktree_abs: created.worktree.path,
+            worktree_id: created.worktree.id,
+            state: 'preparing',
+          }) ?? lane;
+        worktreeSelector = `id:${created.worktree.id}`;
         try {
           const prepared = prepareWorktree({
             root: this.root,
@@ -1105,14 +1126,6 @@ export class Workflow {
           this.lanes.markFailed(laneId, (e as Error).message);
           throw new Error(`准备 lane worktree 失败：${(e as Error).message}`);
         }
-        worktreePath = created.worktree.path;
-        lane =
-          this.lanes.update(laneId, {
-            worktree_abs: created.worktree.path,
-            worktree_id: created.worktree.id,
-            state: 'preparing',
-          }) ?? lane;
-        worktreeSelector = `id:${created.worktree.id}`;
       }
     }
     const brief = this.spawnBrief({
@@ -1284,128 +1297,195 @@ export class Workflow {
       throw new Error(`lane ${lane.lane_id} 状态 ${lane.state}，需先 commit`);
     }
     const canonical = this.repoRef(lane.repo).abs;
-    return withLock(this.root, `lane-merge-${lane.repo}`, () => {
-      const abortMerge = () => {
-        // Only abort a merge this process actually started; never abort another
-        // session's in-flight merge.
-        if (gitCmd(canonical, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok) {
-          gitCmd(canonical, ['merge', '--abort']);
-        }
-      };
-      const gi = this.gitInfo(canonical);
-      if (gi.dirty) throw new Error('canonical 工作区有未提交改动；先清理再合并 lane');
-      if ((input.mode ?? 'local') === 'record') {
-        const sha = input.mergedSha?.trim();
-        if (!sha) throw new Error('record 模式需要 mergedSha');
-        const ancestor = gitCmd(canonical, ['merge-base', '--is-ancestor', sha, 'HEAD']);
-        if (!ancestor.ok) throw new Error(`${sha} 不是 canonical HEAD 的祖先`);
-        const approved = lane.committed_sha ?? lane.merged_sha;
-        if (approved) {
-          const contains = gitCmd(canonical, ['merge-base', '--is-ancestor', approved, sha]);
-          if (!contains.ok) {
-            throw new Error(`${sha} 不包含 lane 的已批准提交 ${approved}；拒绝 record`);
+    return withLock(
+      this.root,
+      `lane-merge-${lane.repo}`,
+      () => {
+        let ownMerge = false;
+        const abortMerge = () => {
+          // Only abort a merge this process actually started; never abort another
+          // session's in-flight merge.
+          if (ownMerge && gitCmd(canonical, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok) {
+            gitCmd(canonical, ['merge', '--abort']);
           }
-        }
-        const merged = this.lanes.markMerged(lane.lane_id, sha)!;
-        logEvent(this.root, {
-          role: input.caller.role as Role,
-          tool: 'lane_merge',
-          repo: lane.repo,
-          ok: true,
-          detail: { lane: lane.lane_id, mode: 'record', sha },
-        });
-        return merged;
-      }
-
-      const todo = this.requireTodo(lane.repo, lane.milestone);
-      const regression = todo.doc.regressionCommand || todo.doc.testCommand;
-      if (!regression && !input.force) {
-        throw new Error(
-          `TODO-${lane.milestone}.md 没有「回归命令」/「测试命令」；` +
-            'lane_merge 需要它先跑回归（main/user 可显式 force 跳过）',
-        );
-      }
-      // Merge exactly the approved commit. A lane worker must not slip a
-      // post-approval commit into canonical through a moved branch tip.
-      const approvedSha = lane.committed_sha;
-      if (!approvedSha) throw new Error(`lane ${lane.lane_id} 没有 committed_sha；先 commit`);
-      const tip = gitCmd(canonical, ['rev-parse', lane.branch]);
-      if (!tip.ok || tip.out.trim() !== approvedSha) {
-        throw new Error(
-          `lane 分支 ${lane.branch} 已前进（${tip.out.trim().slice(0, 8) || '?'}）；` +
-            `已批准提交是 ${approvedSha.slice(0, 8)}。先重新 commit_request，或回滚 lane 分支。`,
-        );
-      }
-      const message = `Merge lane ${lane.lane_id}\n\nMpt-Lane: ${lane.lane_id}\nMpt-Milestone: ${lane.milestone}`;
-      // Merge without committing, run the declared regression in the merged
-      // tree, and only then record the merge commit.
-      const merged = gitCmd(canonical, ['merge', '--no-ff', '--no-commit', approvedSha]);
-      if (!merged.ok) {
-        abortMerge();
-        throw new Error(`合并 lane 失败：${merged.err || merged.out}`);
-      }
-      if (/Already up to date/i.test(`${merged.out}\n${merged.err}`)) {
-        const rec = this.lanes.markMerged(lane.lane_id, this.gitInfo(canonical).head)!;
-        logEvent(this.root, {
-          role: input.caller.role as Role,
-          tool: 'lane_merge',
-          repo: lane.repo,
-          ok: true,
-          detail: { lane: lane.lane_id, sha: rec.merged_sha, already: true },
-        });
-        return rec;
-      }
-      if (regression && !input.force) {
-        try {
-          execFileSync('bash', ['-lc', regression], {
-            cwd: canonical,
-            encoding: 'utf8',
-            timeout: 600_000,
-            maxBuffer: 32 * 1024 * 1024,
-            stdio: ['ignore', 'pipe', 'pipe'],
+        };
+        const gi = this.gitInfo(canonical);
+        if (gi.dirty) throw new Error('canonical 工作区有未提交改动；先清理再合并 lane');
+        if ((input.mode ?? 'local') === 'record') {
+          const sha = input.mergedSha?.trim();
+          if (!sha) throw new Error('record 模式需要 mergedSha');
+          const ancestor = gitCmd(canonical, ['merge-base', '--is-ancestor', sha, 'HEAD']);
+          if (!ancestor.ok) throw new Error(`${sha} 不是 canonical HEAD 的祖先`);
+          const approved = lane.committed_sha ?? lane.merged_sha;
+          if (approved) {
+            const contains = gitCmd(canonical, ['merge-base', '--is-ancestor', approved, sha]);
+            if (!contains.ok) {
+              // A squash/rebase merge creates a new commit without the approved
+              // parent. Accept it only when every approved path's blob is in the
+              // merged tree (content equivalence), not merely any ancestor.
+              const diff = gitCmd(canonical, [
+                'diff-tree',
+                '--no-commit-id',
+                '--name-status',
+                '-r',
+                approved,
+              ]);
+              if (!diff.ok) throw new Error(`无法读取 lane 提交 ${approved} 的文件清单`);
+              for (const line of diff.out.split('\n').filter(Boolean)) {
+                const [status, ...paths] = line.split('\t');
+                const file = paths[paths.length - 1];
+                if (!file) continue;
+                if (status.startsWith('D')) {
+                  if (gitCmd(canonical, ['cat-file', '-e', `${sha}:${file}`]).ok) {
+                    throw new Error(`squash 合并仍包含已删除文件 ${file}；拒绝 record`);
+                  }
+                  continue;
+                }
+                const a = gitCmd(canonical, ['rev-parse', `${approved}:${file}`]);
+                const b = gitCmd(canonical, ['rev-parse', `${sha}:${file}`]);
+                if (!a.ok || !b.ok || a.out.trim() !== b.out.trim()) {
+                  throw new Error(
+                    `merged_sha ${sha} 不包含已批准文件 ${file} 的内容（squash 校验失败）；拒绝 record`,
+                  );
+                }
+              }
+            }
+          }
+          const merged = this.lanes.markMerged(lane.lane_id, sha)!;
+          logEvent(this.root, {
+            role: input.caller.role as Role,
+            tool: 'lane_merge',
+            repo: lane.repo,
+            ok: true,
+            detail: { lane: lane.lane_id, mode: 'record', sha },
           });
-        } catch (e) {
-          const err = e as { stdout?: string; stderr?: string; status?: number; message?: string };
-          abortMerge();
-          const tail = [String(err.stdout ?? ''), String(err.stderr ?? '')]
-            .filter(Boolean)
-            .join('\n')
-            .slice(-2000);
+          return merged;
+        }
+
+        const todo = this.requireTodo(lane.repo, lane.milestone);
+        const regression = todo.doc.regressionCommand || todo.doc.testCommand;
+        if (!regression && !input.force) {
           throw new Error(
-            `合并回归失败（${regression} exit ${err.status ?? '?'}），已 abort；` +
-              `候选树未提交。${tail ? `\n${tail}` : (err.message ?? '')}`,
+            `TODO-${lane.milestone}.md 没有「回归命令」/「测试命令」；` +
+              'lane_merge 需要它先跑回归（main/user 可显式 force 跳过）',
           );
         }
-        const unstaged = gitCmd(canonical, ['diff', '--name-only']);
-        const untracked = gitCmd(canonical, ['ls-files', '--others', '--exclude-standard']);
-        if ((unstaged.ok && unstaged.out.trim()) || (untracked.ok && untracked.out.trim())) {
-          abortMerge();
-          throw new Error('回归命令修改了工作区（未暂存或未跟踪文件）；已 abort，请清理后重试');
+        // Merge exactly the approved commit. A lane worker must not slip a
+        // post-approval commit into canonical through a moved branch tip.
+        const approvedSha = lane.committed_sha;
+        if (!approvedSha) throw new Error(`lane ${lane.lane_id} 没有 committed_sha；先 commit`);
+        const tip = gitCmd(canonical, ['rev-parse', lane.branch]);
+        if (!tip.ok || tip.out.trim() !== approvedSha) {
+          throw new Error(
+            `lane 分支 ${lane.branch} 已前进（${tip.out.trim().slice(0, 8) || '?'}）；` +
+              `已批准提交是 ${approvedSha.slice(0, 8)}。先重新 commit_request，或回滚 lane 分支。`,
+          );
         }
-      }
-      const commit = gitCmd(canonical, ['commit', '-m', message], {
-        env: { WF_LANE_MERGE: lane.lane_id },
-      });
-      if (!commit.ok) {
-        abortMerge();
-        throw new Error(`合并提交失败：${commit.err || commit.out}`);
-      }
-      const head = this.gitInfo(canonical).head;
-      const rec = this.lanes.markMerged(lane.lane_id, head)!;
-      logEvent(this.root, {
-        role: input.caller.role as Role,
-        tool: 'lane_merge',
-        repo: lane.repo,
-        ok: true,
-        detail: {
-          lane: lane.lane_id,
-          sha: head,
-          regression: regression ?? null,
-          forced: Boolean(input.force),
-        },
-      });
-      return rec;
-    });
+        const message = `Merge lane ${lane.lane_id}\n\nMpt-Lane: ${lane.lane_id}\nMpt-Milestone: ${lane.milestone}`;
+        // Merge without committing, run the declared regression in the merged
+        // tree, and only then record the merge commit.
+        const merged = gitCmd(canonical, ['merge', '--no-ff', '--no-commit', approvedSha]);
+        if (!merged.ok) {
+          abortMerge();
+          throw new Error(`合并 lane 失败：${merged.err || merged.out}`);
+        }
+        ownMerge = true;
+        if (/Already up to date/i.test(`${merged.out}\n${merged.err}`)) {
+          const rec = this.lanes.markMerged(lane.lane_id, this.gitInfo(canonical).head)!;
+          logEvent(this.root, {
+            role: input.caller.role as Role,
+            tool: 'lane_merge',
+            repo: lane.repo,
+            ok: true,
+            detail: { lane: lane.lane_id, sha: rec.merged_sha, already: true },
+          });
+          return rec;
+        }
+        if (regression && !input.force) {
+          try {
+            execFileSync('bash', ['-lc', regression], {
+              cwd: canonical,
+              encoding: 'utf8',
+              timeout: 600_000,
+              maxBuffer: 32 * 1024 * 1024,
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+          } catch (e) {
+            const err = e as {
+              stdout?: string;
+              stderr?: string;
+              status?: number;
+              message?: string;
+            };
+            abortMerge();
+            const tail = [String(err.stdout ?? ''), String(err.stderr ?? '')]
+              .filter(Boolean)
+              .join('\n')
+              .slice(-2000);
+            throw new Error(
+              `合并回归失败（${regression} exit ${err.status ?? '?'}），已 abort；` +
+                `候选树未提交。${tail ? `\n${tail}` : (err.message ?? '')}`,
+            );
+          }
+          const unstaged = gitCmd(canonical, ['diff', '--name-only']);
+          const untracked = gitCmd(canonical, ['ls-files', '--others', '--exclude-standard']);
+          if ((unstaged.ok && unstaged.out.trim()) || (untracked.ok && untracked.out.trim())) {
+            abortMerge();
+            throw new Error('回归命令修改了工作区（未暂存或未跟踪文件）；已 abort，请清理后重试');
+          }
+          // A regression that runs `git add` leaves the tree clean but pollutes
+          // the index. The index must be exactly the approved lane file set.
+          const approvedFiles = gitCmd(canonical, [
+            'diff-tree',
+            '--no-commit-id',
+            '--name-only',
+            '-r',
+            approvedSha,
+          ])
+            .out.split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .sort();
+          const staged = gitCmd(canonical, ['diff', '--cached', '--name-only'])
+            .out.split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .sort();
+          if (
+            approvedFiles.length !== staged.length ||
+            approvedFiles.some((f, i) => f !== staged[i])
+          ) {
+            abortMerge();
+            throw new Error('回归命令改动了暂存区；已 abort，请清理后重试');
+          }
+        }
+        const commit = gitCmd(canonical, ['commit', '-m', message], {
+          env: { WF_LANE_MERGE: lane.lane_id },
+        });
+        if (!commit.ok) {
+          abortMerge();
+          throw new Error(`合并提交失败：${commit.err || commit.out}`);
+        }
+        const head = this.gitInfo(canonical).head;
+        const rec = this.lanes.markMerged(lane.lane_id, head)!;
+        logEvent(this.root, {
+          role: input.caller.role as Role,
+          tool: 'lane_merge',
+          repo: lane.repo,
+          ok: true,
+          detail: {
+            lane: lane.lane_id,
+            sha: head,
+            regression: regression ?? null,
+            forced: Boolean(input.force),
+          },
+        });
+        return rec;
+      },
+      // The regression may run up to 10 minutes; the default 30s stale window
+      // would let a second merge steal the lock.
+      { timeoutMs: 5_000, staleMs: 660_000 },
+    );
   }
 
   laneRelease(input: {
@@ -1426,8 +1506,13 @@ export class Workflow {
     } else if (input.caller.role !== 'main' && input.caller.role !== 'user') {
       throw new Error('只有 main/plan/user 能释放 lane');
     }
+    const planCanForce =
+      input.caller.role === 'plan' &&
+      input.caller.repo === lane.repo &&
+      ['failed', 'stopped', 'preparing'].includes(lane.state);
     const force =
-      Boolean(input.force) && (input.caller.role === 'main' || input.caller.role === 'user');
+      Boolean(input.force) &&
+      (input.caller.role === 'main' || input.caller.role === 'user' || planCanForce);
     if (isLiveLane(lane) && !force) {
       throw new Error(`lane ${lane.lane_id} 仍在活动（${lane.state}）；先 agent_stop`);
     }
@@ -1450,14 +1535,18 @@ export class Workflow {
       ? lane.worktree_id.includes('::')
         ? `id:${lane.worktree_id}`
         : lane.worktree_id
-      : `path:${lane.worktree_abs}`;
-    const removed = removeWorktree(selector, {
-      cfg: this.cfg.orca,
-      force: true,
-      deleteBranch: true,
-    });
-    if (!removed.ok && !/not found|不存在/i.test(removed.error || '')) {
-      throw new Error(`删除 lane worktree 失败：${removed.error}`);
+      : lane.worktree_abs
+        ? `path:${lane.worktree_abs}`
+        : '';
+    if (selector) {
+      const removed = removeWorktree(selector, {
+        cfg: this.cfg.orca,
+        force: true,
+        deleteBranch: true,
+      });
+      if (!removed.ok && !/not found|不存在/i.test(removed.error || '')) {
+        throw new Error(`删除 lane worktree 失败：${removed.error}`);
+      }
     }
     const released = this.lanes.markReleased(lane.lane_id)!;
     logEvent(this.root, {
@@ -1616,10 +1705,11 @@ export class Workflow {
         if (lane?.state === 'merged' && canonicalTodo) {
           if (['accepted', 'committed'].includes(canonicalTodo.status)) lane = null;
         }
-        const todo = lane
-          ? parseTodo(path.join(lane.worktree_abs, `TODO-${mid}.md`)) || canonicalTodo
+        const laneAbs = this.validLaneWorktree(lane);
+        const todo = laneAbs
+          ? parseTodo(path.join(laneAbs, `TODO-${mid}.md`)) || canonicalTodo
           : canonicalTodo;
-        const laneGit = lane ? this.gitInfo(lane.worktree_abs) : git;
+        const laneGit = laneAbs ? this.gitInfo(laneAbs) : git;
         const evidence = todo ? this.evidenceFor(id, mid, todo) : [];
         let status: MilestoneState['status'] = todo ? todo.status : 'planned';
         // `committed` is derived, never written: an accepted TODO whose record is
@@ -2500,7 +2590,7 @@ export class Workflow {
   todoPath(repoId: string, milestone: string, laneId?: string): string {
     this.assertMilestoneId(milestone);
     const lane = laneId ? this.lanes.get(laneId) : this.laneFor(repoId, milestone);
-    const abs = lane ? lane.worktree_abs : this.repoRef(repoId).abs;
+    const abs = this.validLaneWorktree(lane) ?? this.repoRef(repoId).abs;
     return path.join(abs, `TODO-${milestone}.md`);
   }
 
@@ -2804,6 +2894,18 @@ export class Workflow {
    * with `tdd: true` in their TODO.
    */
   private tddEnabled(repoId?: string, milestone?: string): boolean {
+    if (repoId && milestone) {
+      const lane = this.laneFor(repoId, milestone);
+      if (lane) {
+        // A registered lane is Orca evidence, but only a lane that actually
+        // entered a TDD phase (or recorded a handoff) is a TDD lane. A classic
+        // todo lane must keep the claim → complete → accept flow.
+        if (lane.tdd_phase || lane.handoff_recorded) {
+          return this.tddConfigured(repoId, milestone);
+        }
+        return false;
+      }
+    }
     if (!this.orcaIsEnabled()) return false;
     return this.tddConfigured(repoId, milestone);
   }
@@ -2875,6 +2977,7 @@ export class Workflow {
     if (lane) {
       this.lanes.update(lane.lane_id, {
         handoff_hashes: Object.fromEntries(result.doc.testFiles.map((f) => [f.path, f.sha256])),
+        handoff_recorded: true,
         handoff_red_evidence: redEvidence.id,
       });
     }
@@ -2904,9 +3007,13 @@ export class Workflow {
     const handoffMissing = !exists(file);
 
     // The authoritative freeze lives in the lane runtime, not in the
-    // agent-writable handoff. Compare against it first.
-    const frozen =
-      lane.handoff_hashes && Object.keys(lane.handoff_hashes).length ? lane.handoff_hashes : null;
+    // agent-writable handoff. A recorded empty pin is still a pin: adding a
+    // test later is drift, never a silent re-baseline.
+    const frozen = lane.handoff_recorded
+      ? (lane.handoff_hashes ?? {})
+      : lane.handoff_hashes && Object.keys(lane.handoff_hashes).length
+        ? lane.handoff_hashes
+        : null;
     let drift: HandoffDrift;
     if (frozen) {
       const collected = collectTestFiles(abs, todo.doc);
@@ -3032,9 +3139,12 @@ export class Workflow {
     if (!within(repoAbs, cwd)) throw new Error(`evidence cwd 必须在仓库内: ${cwd}`);
 
     const started = Date.now();
-    const result = await runCommand(command, cwd, input.timeoutMs ?? 900_000, {
-      WF_EVIDENCE_RUN: '1',
-    });
+    const evidenceEnv: NodeJS.ProcessEnv = { WF_EVIDENCE_RUN: '1' };
+    if (role !== 'user') {
+      const shim = ensureEvidenceGitShim(this.root);
+      evidenceEnv.PATH = `${shim}:${process.env.PATH ?? ''}`;
+    }
+    const result = await runCommand(command, cwd, input.timeoutMs ?? 900_000, evidenceEnv);
     const gi = this.gitInfo(repoAbs);
     const tree = workingTreeOid(repoAbs);
 
@@ -3872,10 +3982,11 @@ export class Workflow {
       head = this.gitInfo(repoAbs).head;
     }
 
-    a.used_at = isoNow();
-    writeApproval(this.root, a);
-    if (a.lane_id) {
-      this.lanes.update(a.lane_id, { state: 'committed', committed_sha: head });
+    const finished = readApproval(this.root, a.id) ?? a;
+    finished.used_at = isoNow();
+    writeApproval(this.root, finished);
+    if (finished.lane_id) {
+      this.lanes.update(finished.lane_id, { state: 'committed', committed_sha: head });
     }
     logEvent(this.root, {
       role: input.role,
@@ -4646,6 +4757,67 @@ function assertCommitScope(
       lines.map((l) => `- ${l}`).join('\n') +
       '\n把相关文件加入 TODO 的「影响文件」，或撤销这些改动后重新 commit_request。',
   );
+}
+
+const EVIDENCE_SHIM_CACHE = new Set<string>();
+
+/**
+ * A PATH shim for agent evidence runs: git may still read, but workspace /
+ * history mutations are refused even through a shell wrapper that evades the
+ * string guard. This is a guardrail, not a sandbox (absolute git paths remain).
+ */
+function ensureEvidenceGitShim(root: string): string {
+  const dir = path.join(runtimeDir(root), 'evidence', 'git-shim');
+  const file = path.join(dir, 'git');
+  if (EVIDENCE_SHIM_CACHE.has(dir) && exists(file)) return dir;
+  ensureDir(dir);
+  const realGit = exists('/usr/bin/git')
+    ? '/usr/bin/git'
+    : exists('/usr/local/bin/git')
+      ? '/usr/local/bin/git'
+      : 'git';
+  const script = [
+    '#!/usr/bin/env node',
+    "const { spawnSync } = require('node:child_process');",
+    `const REAL_GIT = ${JSON.stringify(realGit)};`,
+    'const args = process.argv.slice(2);',
+    "const block = new Set(['add','am','apply','checkout','cherry-pick','clean','commit','merge','mv','pull','push','rebase','reset','restore','revert','rm','switch','update-ref']);",
+    'const allowed = {',
+    "  branch: (a) => a.some((x) => ['--list','--show-current','-a','-r','-v','--format','--contains','--merged','--no-merged'].includes(x)),",
+    "  worktree: (a) => a.includes('list'),",
+    "  config: (a) => a.some((x) => ['--get','--get-all','--get-regexp','--list','-l'].includes(x)),",
+    "  remote: (a) => a.some((x) => ['-v','--verbose','show','get-url'].includes(x)),",
+    "  submodule: (a) => a.some((x) => ['status','summary'].includes(x)),",
+    "  tag: (a) => a.some((x) => ['--list','-l'].includes(x)),",
+    "  stash: (a) => a.some((x) => ['list','show'].includes(x)),",
+    '  fetch: () => true,',
+    '};',
+    'let i = 0;',
+    "let sub = '';",
+    'while (i < args.length) {',
+    '  const a = args[i];',
+    "  if (a === '-c') {",
+    "    const v = args[i + 1] || '';",
+    "    if (/^alias\\..*=(commit|merge|rebase|cherry-pick|revert|reset|checkout|switch|push|add|stash|tag|update-ref)/.test(v)) { console.error('[mpt] evidence_run blocks git aliases that mutate'); process.exit(1); }",
+    '    i += 2; continue;',
+    '  }',
+    "  if (a === '-C' || a === '--git-dir' || a === '--work-tree' || a === '--namespace' || a === '--config-env' || a === '--super-prefix') { i += 2; continue; }",
+    "  if (a.startsWith('-')) { i += 1; continue; }",
+    '  sub = a; break;',
+    '}',
+    'if (block.has(sub)) { console.error("[mpt] evidence_run blocks git " + sub); process.exit(1); }',
+    'if (allowed[sub] && !allowed[sub](args)) { console.error("[mpt] evidence_run blocks mutating git " + sub); process.exit(1); }',
+    'const r = spawnSync(REAL_GIT, args, { stdio: "inherit" });',
+    'process.exit(typeof r.status === "number" ? r.status : 1);',
+  ].join('\n');
+  writeAtomic(file, `${script}\n`);
+  try {
+    fs.chmodSync(file, 0o755);
+  } catch {
+    /* best-effort */
+  }
+  EVIDENCE_SHIM_CACHE.add(dir);
+  return dir;
 }
 
 function runCommand(

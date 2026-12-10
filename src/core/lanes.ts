@@ -147,6 +147,9 @@ export class LaneStore {
   forPath(absPath: string): LaneState | null {
     const real = realPath(absPath);
     const matches = this.open().filter((l) => {
+      // A failed/prepare lane may have no worktree yet; '' would resolve to
+      // the process cwd and hijack every path.
+      if (!l.worktree_abs || !exists(l.worktree_abs)) return false;
       try {
         return within(realPath(l.worktree_abs), real);
       } catch {

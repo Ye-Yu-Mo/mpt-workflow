@@ -26,8 +26,9 @@ note (a question, an evidence log or a message), not a new source of truth.
 - `todo` may write its bound repo except `PLAN.md`, `TODO-*.md`, evidence and
   `/docs/decisions/**`, `/docs/proposals/**`, `/docs/architecture.md`,
   `/docs/contracts/**` (deny wins over `**`).
-- `test` may write tests/test data and `docs/milestones/**/handoff.md`; every
-  other document path is denied.
+- `test` may write tests/test data; `docs/milestones/**/handoff.md` is written
+  by the tool and denied to direct `todo`/`test` edits. Every other document
+  path is denied.
 - `docs/agent-questions.md` and `docs/evidence/**` are machine-managed for every
   agent role.
 

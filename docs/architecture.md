@@ -150,7 +150,7 @@ Lane runtime state lives under `.workflow/runtime/orca/` and
 | `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**` (including decisions/proposals/architecture/contracts), `MS-*/**`; no source, no other repos |
 | `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`, evidence and high-level docs (`docs/decisions/**`, `docs/proposals/**`, `docs/architecture.md`, `docs/contracts/**`); no umbrella |
 | `ops` | `ops@repo` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones |
-| `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures) and `docs/milestones/**/handoff.md`; no source, no other docs, no PLAN/TODO status, no self-accept |
+| `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures); the handoff is written by the tool, not by direct edit; no source, no other docs, no PLAN/TODO status, no self-accept |
 | `user` | `user` | everything |
 
 `main` may write additional Markdown in a component repo when the repo-relative

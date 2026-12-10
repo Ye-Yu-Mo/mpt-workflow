@@ -1103,9 +1103,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const repo = commitRepo(args, ctx);
         if (ctx.lane) {
           const a = ctx.wf.approvalFor(String(args.approval));
-          if (a?.lane_milestone && a.lane_milestone !== ctx.lane) {
+          if (!a?.lane_milestone || a.lane_milestone !== ctx.lane) {
             return err(
-              `当前会话绑定 lane ${ctx.lane}，不能执行 ${a.lane_milestone} 的提交 ${a.id}`,
+              `当前会话绑定 lane ${ctx.lane}，只能执行该 lane 的提交` +
+                (a?.lane_milestone ? `（${a.id} 属于 ${a.lane_milestone}）` : ''),
             );
           }
         }
@@ -1899,6 +1900,10 @@ export async function invokeTool(
     const requested = typeof args.milestone === 'string' ? args.milestone : undefined;
     if (requested && requested !== ctx.lane) {
       return err(`当前会话绑定 lane ${ctx.lane}，不能操作 ${requested}`);
+    }
+    // Omitted milestone must not fall back to another accepted milestone.
+    if (!requested && (name === 'commit_request' || name === 'scope_check')) {
+      args = { ...args, milestone: ctx.lane };
     }
   }
   try {

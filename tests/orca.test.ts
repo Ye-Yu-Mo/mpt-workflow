@@ -655,6 +655,7 @@ test('TDD milestone_accept(force) requires a note and records the override', asy
     async () => {
       const wf = new Workflow(root);
       const lane = addLane(wf, root, repoAbs, 'M1');
+      wf.lanes.update(lane.lane_id, { tdd_phase: 'green' });
       wf.claim('repo-a', 'M1', 'todo');
       await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
       wf.complete('repo-a', 'M1', 'todo');
@@ -921,27 +922,33 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
   );
 });
 
-test('H1: evidence_run refuses mutating git commands', async () => {
-  const { root } = repoFixture();
+test('H1: evidence_run refuses mutating git commands and shell wrappers', async () => {
+  const { root, repoAbs } = repoFixture();
   const wf = new Workflow(root);
-  await assert.rejects(
-    wf.runEvidence({
-      repoId: 'repo-a',
-      milestone: 'M1',
-      command: 'git commit -am "sneaky"',
-      role: 'todo',
-    }),
-    /git 变更/,
-  );
-  await assert.rejects(
-    wf.runEvidence({
-      repoId: 'repo-a',
-      milestone: 'M1',
-      command: 'git status && git merge main',
-      role: 'todo',
-    }),
-    /git 变更/,
-  );
+  for (const command of [
+    'git commit -am "sneaky"',
+    'git status && git merge main',
+    'bash -c \'git commit -am "sneaky"\'',
+    'bash -c \'git commit --no-verify -am "sneaky"\'',
+    'env -u WF_EVIDENCE_RUN -u WF_SESSION git commit -am sneaky',
+    'git -c alias.x=commit x',
+  ]) {
+    await assert.rejects(
+      wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command, role: 'todo' }),
+      /git 变更|no-verify|env -i|alias/,
+      command,
+    );
+  }
+  // Evade the string guard via a variable; the PATH shim still blocks git.
+  const before = git(repoAbs, ['rev-parse', 'HEAD']).trim();
+  const shimmed = await wf.runEvidence({
+    repoId: 'repo-a',
+    milestone: 'M1',
+    command: 'g=git; $g commit -am shim',
+    role: 'todo',
+  });
+  assert.notEqual(shimmed.exitCode, 0);
+  assert.equal(git(repoAbs, ['rev-parse', 'HEAD']).trim(), before);
 });
 
 test('H2: lane_merge commits while a main lease is present (merge hook path)', () => {
@@ -1046,9 +1053,13 @@ test('M1: a failed lane stays visible and blocks a duplicate lane', () => {
   const { root, repoAbs } = repoFixture();
   const wf = new Workflow(root);
   const lane = addLane(wf, root, repoAbs, 'M1');
-  wf.lanes.update(lane.lane_id, { state: 'failed', error: 'boom' });
+  wf.lanes.update(lane.lane_id, { state: 'failed', error: 'boom', worktree_abs: '' });
   assert.ok(wf.lanes.open('repo-a').some((l) => l.lane_id === lane.lane_id));
   assert.equal(wf.laneFor('repo-a', 'M1')?.lane_id, lane.lane_id);
+  // An empty failed-lane worktree must not hijack path resolution.
+  assert.equal(wf.laneForPath(path.join(repoAbs, 'src/m1.txt')), null);
+  assert.equal(wf.todoPath('repo-a', 'M1'), path.join(repoAbs, 'TODO-M1.md'));
+  assert.equal(wf.repoAbsForMilestone('repo-a', 'M1').abs, repoAbs);
   assert.throws(
     () =>
       wf.lanes.create({

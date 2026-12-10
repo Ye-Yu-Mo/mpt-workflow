@@ -336,6 +336,9 @@ export class OrcaAgentRegistry {
     ) {
       return null;
     }
+    // A supervised worker owns its actor until it is explicitly settled;
+    // an idle-but-live worker must not be taken over just because no tool ran.
+    if (existing.dispatch) return existing;
     const seen = new Date(existing.last_seen || existing.last_seen).getTime();
     if (Number.isFinite(seen) && Date.now() - seen > CONFLICT_TTL_MS) return null;
     return existing;

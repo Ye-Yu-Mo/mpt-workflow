@@ -702,7 +702,7 @@ export function runPreCommit(): number {
   if (laneMergeId) {
     const lane = wf.lanes.get(laneMergeId);
     const repoAbs = owned?.abs ?? wf.root;
-    if (!lane || !lane.committed_sha) {
+    if (!lane?.committed_sha) {
       process.stderr.write(`[workflow] lane_merge 标记指向不存在的 lane ${laneMergeId}\n`);
       return 1;
     }

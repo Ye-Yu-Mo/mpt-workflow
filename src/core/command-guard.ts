@@ -91,6 +91,24 @@ const GIT_OPTS_WITH_VALUE = new Set([
  * The pre-commit `WF_EVIDENCE_RUN` marker is the backstop for shell wrappers.
  */
 export function gitMutationReason(command: string): string | null {
+  if (/\b--no-verify\b/i.test(command) || /\bcore\.hooksPath\b/i.test(command)) {
+    return 'git --no-verify/core.hooksPath';
+  }
+  if (/\benv\s+(?:-i\b|-u\b)/i.test(command)) return 'env -i/-u';
+  if (
+    /\bgit\b[\s\S]*\s-c\s+alias\.[A-Za-z0-9_-]+\s*=\s*(?:commit|merge|rebase|cherry-pick|revert|reset|checkout|switch|push|add|stash|tag|update-ref)\b/i.test(
+      command,
+    )
+  ) {
+    return 'git alias mutation';
+  }
+  // Inspect a shell wrapper payload (`bash -c '...'`) too.
+  const shell = /\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(['"])([\s\S]*?)\1/.exec(command);
+  if (shell) {
+    const nested = gitMutationReason(shell[2]);
+    if (nested) return nested;
+  }
+  if (/\b(?:eval|xargs)\b[\s\S]*\bgit\b/i.test(command)) return 'git via eval/xargs';
   const tokens = command.match(/(?:[^\s"'`;&|()]+|"[^"]*"|'[^']*')/g) ?? [];
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] !== 'git' && !tokens[i].endsWith('/git')) continue;
