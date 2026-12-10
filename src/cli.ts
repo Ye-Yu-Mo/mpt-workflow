@@ -18,10 +18,11 @@ import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
+import { listWorkers } from './core/orca.js';
 import { updateQuestion } from './core/questions.js';
 import { sessionDisplay } from './core/session.js';
 import { resolveApproval, withLock } from './core/state.js';
-import { isRole, type Role } from './core/types.js';
+import { type AgentBinding, isRole, type LaneState, type Role } from './core/types.js';
 import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
 import { VERSION } from './version.js';
@@ -68,9 +69,9 @@ function usage(): string {
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
   mpt-workflow mcp [--root DIR] [--role ROLE] [--repo NAME]
-  mpt-workflow orca status [--refresh]
-  mpt-workflow orca stop [role] [--lane LANE] [--repo NAME] [--milestone M] [--reason TEXT]
-  mpt-workflow orca lane list
+  mpt-workflow orca status [--refresh] [--json]
+  mpt-workflow orca stop <todo|test> [--lane LANE] [--repo NAME] [--milestone M] [--reason TEXT]
+  mpt-workflow orca lane list [--json]
   mpt-workflow orca lane merge <lane-id|repo> [--milestone M] [--mode local|record] [--merged-sha SHA]
   mpt-workflow orca lane release <lane-id|repo> [--milestone M] [--force]
   mpt-workflow hook pretool|session-start|pre-commit
@@ -143,26 +144,63 @@ function resolveWorkflow(flags: Record<string, unknown>): Workflow {
   return wf;
 }
 
+function relTime(ts?: string): string {
+  if (!ts) return '—';
+  const n = Date.parse(ts);
+  if (!Number.isFinite(n)) return ts;
+  const s = Math.floor((Date.now() - n) / 1000);
+  if (s < 0) return ts;
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
+/** One lane with its branch/worktree and the owning worker's mailbox/state. */
+function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddEnabled = false): void {
+  const tdd = tddEnabled && lane.tdd_phase ? lane.tdd_phase : '—';
+  console.log(`  ${lane.lane_id}  [${lane.state}]  ${lane.repo}/${lane.milestone}  TDD ${tdd}`);
+  console.log(`      actor ${lane.actor} · 分支 ${lane.branch}`);
+  console.log(`      worktree ${lane.worktree_abs}`);
+  console.log(
+    `      dispatch ${lane.dispatch_id ?? binding?.dispatch ?? '—'} · worker ${binding?.state ?? 'unbound'}` +
+      ` · 最近活跃 ${relTime(binding?.last_seen)}` +
+      (binding?.mailbox ? ` · 邮箱 ${binding.mailbox}` : ''),
+  );
+  if (lane.error) console.log(`      error ${safeText(lane.error)}`);
+}
+
 function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
   const st = wf.programStatus();
   if (json) {
     process.stdout.write(JSON.stringify(st, null, 2) + '\n');
     return;
   }
+  const laneState = laneFilter
+    ? wf.lanes.list().find((l) => l.lane_id === laneFilter) || null
+    : null;
+  if (laneFilter && !laneState) {
+    throw new Error(`找不到 lane ${laneFilter}；用 mpt-workflow orca lane list 查看`);
+  }
   console.log(`程序: ${st.program}`);
   console.log(`根目录: ${st.root}`);
   console.log(
     `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}${st.session.lane ? `/${st.session.lane}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）${st.session.mailbox ? ` · ${st.session.mailbox}` : ''}` : '未声明（bootstrap 或 WF_ROLE）'}`,
   );
-  console.log(`程序: ${st.program}`);
   console.log(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
   console.log('');
+  if (laneState) {
+    console.log(`Lane: ${laneState.lane_id}（${laneState.repo}/${laneState.milestone}）`);
+    printLaneDetail(laneState, wf.orcaAgents.get(laneState.actor), wf.cfg.orca?.tdd === true);
+    console.log('');
+  }
   for (const p of st.phases)
     console.log(`阶段 ${p.id}「${p.title}」= ${p.status}  [${p.repos.join(', ')}]`);
   console.log('');
   for (const r of st.repos) {
+    if (laneState && r.id !== laneState.repo) continue;
     const done = r.milestones.filter((x) => ['accepted', 'committed'].includes(x.status)).length;
     const m = r.currentMilestone;
     console.log(
@@ -179,21 +217,24 @@ function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
       console.log(
         `    ${mm.id}  ${mm.status.padEnd(12)} ${mm.title}` +
           (mm.evidence.length ? `  证据=${mm.evidence.length}` : '') +
-          (mm.lane ? `  [lane ${mm.lane.lane_id} ${mm.lane.state}]` : ''),
+          (mm.lane
+            ? `  [lane ${mm.lane.lane_id} ${mm.lane.state}${mm.lane.dispatch_id ? ` dispatch=${mm.lane.dispatch_id}` : ''}]`
+            : ''),
       );
     }
   }
-  const lanes = (st.lanes || []).filter((l) => !laneFilter || l.lane_id === laneFilter);
-  if (lanes.length) {
-    console.log('\nLanes:');
-    for (const l of lanes) {
-      console.log(
-        `  ${l.lane_id}  ${l.state}  ${l.repo}/${l.milestone}  ${l.branch}  ${l.worktree_abs}` +
-          (l.dispatch_id ? `  dispatch=${l.dispatch_id}` : ''),
-      );
+  if (!laneState) {
+    const lanes = st.lanes || [];
+    if (lanes.length) {
+      console.log(`\nLanes: ${lanes.length}`);
+      for (const l of lanes)
+        printLaneDetail(l, wf.orcaAgents.get(l.actor), wf.cfg.orca?.tdd === true);
     }
   }
-  const open = st.questions.filter((q) => q.status === 'open' || q.status === 'answered');
+  const open = st.questions.filter(
+    (q) =>
+      (q.status === 'open' || q.status === 'answered') && (!laneState || q.repo === laneState.repo),
+  );
   if (open.length) {
     console.log('\n问题:');
     for (const q of open) {
@@ -234,6 +275,23 @@ function safeText(s: string): string {
       return bad ? `\\u${code.toString(16).padStart(4, '0')}` : ch;
     })
     .join('');
+}
+
+/** Accept either a lane id or a repo id in the `<lane-id|repo>` position. */
+function resolveLaneTarget(
+  wf: Workflow,
+  target: string | undefined,
+  laneFlag: string | undefined,
+  repoFlag: string | undefined,
+): { laneId?: string; repoId?: string } {
+  let laneId = laneFlag;
+  let repoId = repoFlag;
+  if (!target) return { laneId, repoId };
+  const isLane = wf.lanes.list().some((l) => l.lane_id === target);
+  const isRepo = wf.cfg.repos.some((r) => r.id === target);
+  if (!laneId && (isLane || !isRepo)) laneId = target;
+  if (!repoId && isRepo) repoId = target;
+  return { laneId, repoId };
 }
 
 async function main() {
@@ -886,63 +944,211 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const sub = positional[1] || 'status';
         if (sub === 'status') {
-          console.log(wf.agentStatus(boolFlag(flags, 'refresh')));
+          const agents = wf.orcaAgents
+            .list()
+            .slice()
+            .sort((a, b) => a.actor.localeCompare(b.actor));
+          const lanes = wf.lanes
+            .open()
+            .slice()
+            .sort((a, b) => a.lane_id.localeCompare(b.lane_id));
+          const refresh = boolFlag(flags, 'refresh');
+          const tddOn = wf.cfg.orca?.tdd === true;
+          let workers: Record<string, unknown>[] | null = null;
+          let workersError: string | undefined;
+          if (refresh) {
+            const res = listWorkers(wf.cfg.orca);
+            if (!res.ok) {
+              workersError = res.error || '未知错误';
+            } else {
+              const list = (res.json as { result?: { workers?: unknown } } | undefined)?.result
+                ?.workers;
+              workers = Array.isArray(list) ? (list as Record<string, unknown>[]) : [];
+            }
+          }
+          if (boolFlag(flags, 'json')) {
+            process.stdout.write(
+              JSON.stringify(
+                {
+                  enabled: wf.orcaIsEnabled(),
+                  tdd: tddOn,
+                  agents,
+                  lanes,
+                  workers,
+                  workersError,
+                },
+                null,
+                2,
+              ) + '\n',
+            );
+            return;
+          }
+          console.log(
+            `Orca: ${wf.orcaIsEnabled() ? 'enabled' : 'disabled'}` +
+              (wf.cfg.orca ? ` · hierarchy=${wf.cfg.orca.hierarchy ?? 'strict'}` : '') +
+              ` · TDD ${tddOn ? 'on' : 'off（1.14 preview）'}`,
+          );
+          console.log(`Agents: ${agents.length}`);
+          if (!agents.length) console.log('  （没有绑定；bootstrap(role=...) 后出现）');
+          for (const a of agents) {
+            const where = [a.repo, a.milestone].filter(Boolean).join('/');
+            console.log(
+              `  ${a.actor}  [${a.state || 'bound'}]  ${a.role}${where ? ` · ${where}` : ''}`,
+            );
+            console.log(
+              `      邮箱 ${a.mailbox ?? '未绑定'} · dispatch ${a.dispatch ?? '—'}${a.parent ? ` · parent ${a.parent}` : ''}`,
+            );
+            console.log(
+              `      最近活跃 ${relTime(a.last_seen)}${a.session ? ` · session ${a.session}` : ''}`,
+            );
+          }
+          console.log('');
+          console.log(`Lanes: ${lanes.length}`);
+          if (!lanes.length) {
+            console.log('  （没有 lane；plan 调用 agent_spawn(todo, milestone=...) 后出现）');
+          }
+          for (const l of lanes) printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn);
+          if (refresh) {
+            console.log('');
+            if (workersError) {
+              console.log(`Orca workers: 查询失败（${workersError}）`);
+            } else {
+              const list = workers || [];
+              console.log(`Orca workers: ${list.length}`);
+              for (const w of list.slice(0, 30)) {
+                console.log(
+                  `  ${String(w.dispatchId ?? w.dispatch ?? w.id ?? '?')}  ${String(w.state ?? w.liveness ?? '?')}  ${String(w.taskTitle ?? '')}`,
+                );
+              }
+            }
+          }
           return;
         }
         if (sub === 'stop') {
-          const res = wf.agentStop({
-            caller: { role: 'user' },
-            role: positional[2] as Role | undefined,
-            repoId: typeof flags.repo === 'string' ? flags.repo : undefined,
-            milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
-            laneId: typeof flags.lane === 'string' ? flags.lane : undefined,
-            reason: typeof flags.reason === 'string' ? flags.reason : undefined,
-          });
-          console.log(
-            res.stopped
-              ? `已停止 ${res.lane?.actor ?? res.dispatch}`
-              : `停止未完成（pending=${Boolean(res.pending)}）：${res.error ?? '未知'}`,
+          const roleArg = positional[2] as Role | undefined;
+          const laneFlag = typeof flags.lane === 'string' ? flags.lane : undefined;
+          const repoFlag = typeof flags.repo === 'string' ? flags.repo : undefined;
+          const milestoneFlag = typeof flags.milestone === 'string' ? flags.milestone : undefined;
+          if (!roleArg && !laneFlag && !(repoFlag && milestoneFlag)) {
+            throw new Error(
+              '用法: mpt-workflow orca stop <todo|test> [--lane LANE | --repo NAME --milestone M] [--reason TEXT]',
+            );
+          }
+          let res: ReturnType<Workflow['agentStop']>;
+          try {
+            res = wf.agentStop({
+              caller: { role: 'user' },
+              role: roleArg,
+              repoId: repoFlag,
+              milestone: milestoneFlag,
+              laneId: laneFlag,
+              reason: typeof flags.reason === 'string' ? flags.reason : undefined,
+            });
+          } catch (e) {
+            throw new Error(
+              `${(e as Error).message}；用 mpt-workflow orca status 查看 lane 与 dispatch`,
+            );
+          }
+          if (res.stopped) {
+            console.log(
+              res.lane
+                ? `已停止 lane ${res.lane.lane_id}（${res.lane.actor}）`
+                : `已停止 dispatch ${res.dispatch ?? '?'}`,
+            );
+            return;
+          }
+          if (res.pending) {
+            console.log(`停止请求已交给父 agent：${res.error ?? '等待父 agent 执行 agent_stop'}`);
+            process.exitCode = 1;
+            return;
+          }
+          throw new Error(
+            `停止失败：${res.error ?? '未知错误'}${res.dispatch ? `（dispatch ${res.dispatch}）` : ''}；` +
+              '用 mpt-workflow orca status 查看 lane 与 dispatch',
           );
-          process.exitCode = res.stopped ? 0 : 1;
-          return;
         }
         if (sub === 'lane') {
           const action = positional[2] || 'list';
           if (action === 'list') {
-            const lanes = wf.lanes.open();
+            const lanes = wf.lanes
+              .open()
+              .slice()
+              .sort((a, b) => a.lane_id.localeCompare(b.lane_id));
+            if (boolFlag(flags, 'json')) {
+              process.stdout.write(
+                JSON.stringify(
+                  lanes.map((l) => ({
+                    ...l,
+                    worker: wf.orcaAgents.get(l.actor) ?? null,
+                  })),
+                  null,
+                  2,
+                ) + '\n',
+              );
+              return;
+            }
             if (!lanes.length) {
               console.log('没有 lane。');
               return;
             }
-            for (const l of lanes) {
-              console.log(
-                `${l.lane_id}  ${l.state}  ${l.repo}/${l.milestone}  ${l.branch}  ${l.worktree_abs}` +
-                  (l.dispatch_id ? `  dispatch=${l.dispatch_id}` : ''),
-              );
-            }
+            console.log(`Lanes: ${lanes.length}`);
+            for (const l of lanes)
+              printLaneDetail(l, wf.orcaAgents.get(l.actor), wf.cfg.orca?.tdd === true);
             return;
           }
           if (action === 'merge') {
-            const lane = wf.laneMerge({
-              caller: { role: 'user' },
-              laneId: (typeof flags.lane === 'string' ? flags.lane : positional[3]) || undefined,
-              repoId: typeof flags.repo === 'string' ? flags.repo : undefined,
-              milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
-              mode: flags.mode === 'record' ? 'record' : 'local',
-              mergedSha: typeof flags['merged-sha'] === 'string' ? flags['merged-sha'] : undefined,
-            });
-            console.log(`lane ${lane.lane_id} 已合并（${lane.merged_sha?.slice(0, 8) ?? '?'}）`);
+            const target = positional[3];
+            const { laneId, repoId } = resolveLaneTarget(
+              wf,
+              target,
+              typeof flags.lane === 'string' ? flags.lane : undefined,
+              typeof flags.repo === 'string' ? flags.repo : undefined,
+            );
+            const mode = flags.mode === 'record' ? 'record' : 'local';
+            let lane: LaneState;
+            try {
+              lane = wf.laneMerge({
+                caller: { role: 'user' },
+                laneId,
+                repoId,
+                milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
+                mode,
+                mergedSha:
+                  typeof flags['merged-sha'] === 'string' ? flags['merged-sha'] : undefined,
+              });
+            } catch (e) {
+              throw new Error(
+                `${(e as Error).message}；用 mpt-workflow orca lane list 查看可用 lane`,
+              );
+            }
+            console.log(`lane ${lane.lane_id} 已合并（${mode}）`);
+            console.log(`  sha ${lane.merged_sha ?? '?'} · 分支 ${lane.branch}`);
+            console.log(`  下一步: mpt-workflow orca lane release ${lane.lane_id}`);
             return;
           }
           if (action === 'release') {
-            const lane = wf.laneRelease({
-              caller: { role: 'user' },
-              laneId: (typeof flags.lane === 'string' ? flags.lane : positional[3]) || undefined,
-              repoId: typeof flags.repo === 'string' ? flags.repo : undefined,
-              milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
-              force: boolFlag(flags, 'force'),
-            });
-            console.log(`lane ${lane.lane_id} 已释放`);
+            const target = positional[3];
+            const { laneId, repoId } = resolveLaneTarget(
+              wf,
+              target,
+              typeof flags.lane === 'string' ? flags.lane : undefined,
+              typeof flags.repo === 'string' ? flags.repo : undefined,
+            );
+            let lane: LaneState;
+            try {
+              lane = wf.laneRelease({
+                caller: { role: 'user' },
+                laneId,
+                repoId,
+                milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
+                force: boolFlag(flags, 'force'),
+              });
+            } catch (e) {
+              throw new Error(
+                `${(e as Error).message}；用 mpt-workflow orca lane list 查看可用 lane`,
+              );
+            }
+            console.log(`lane ${lane.lane_id} 已释放（worktree 已删除）`);
             return;
           }
           throw new Error('用法: mpt-workflow orca lane list|merge|release');
