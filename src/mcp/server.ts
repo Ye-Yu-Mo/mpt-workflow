@@ -971,6 +971,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         return [
           `${r.id} exit=${r.exitCode} head=${r.head} tree=${r.tree || '(clean)'} dirty=${r.dirty}`,
           `已写入 ${r.evidenceFile}（TODO 不改动）`,
+          ...(r.handoffFile ? [`TDD handoff: ${r.handoffFile}`] : []),
+          ...r.handoffWarnings.map((w) => `注意：${w}`),
           '',
           r.output ? r.output.slice(-2000) : '(no output)',
         ].join('\n');
@@ -1490,6 +1492,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .enum(['red', 'green', 'verify', 'commit'])
           .optional()
           .describe('TDD 阶段；test 默认 red/verify，todo 默认 green/commit'),
+        handoff_note: z
+          .string()
+          .optional()
+          .describe(
+            'plan/main 明确接受 red handoff 之后测试文件被修改的原因；不填则 hash 不一致会拒绝交接',
+          ),
       },
       handler: (args, ctx) => {
         const res = ctx.wf.spawnAgent({
@@ -1500,6 +1508,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           objective: args.objective as string | undefined,
           worktree: args.worktree as 'current' | 'lane' | undefined,
           tddPhase: args.tdd_phase as 'red' | 'green' | 'verify' | 'commit' | undefined,
+          handoffNote: args.handoff_note as string | undefined,
           agent: args.agent as string | undefined,
           model: args.model as string | undefined,
           effort: args.effort as string | undefined,

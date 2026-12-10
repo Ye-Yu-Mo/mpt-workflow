@@ -131,6 +131,11 @@ function repoFixture() {
   return { root, repoAbs };
 }
 
+/** TDD is a 1.14 preview and defaults off; these lane tests opt in. */
+function enableTdd(root: string) {
+  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  tdd: true\n');
+}
+
 function addLane(wf: Workflow, root: string, repoAbs: string, milestone: string) {
   const laneAbs = path.join(root, `lane-${milestone.toLowerCase()}`);
   git(repoAbs, ['worktree', 'add', '-q', '-b', `mpt/test-${milestone}`, laneAbs, 'HEAD']);
@@ -362,6 +367,7 @@ test('agent_spawn authority and dry-run brief', () => {
 
 test('test role writes tests but not source, and TDD hands the lane over', async () => {
   const { root, repoAbs } = repoFixture();
+  enableTdd(root);
   const cli = fakeOrca(root);
   const laneAbs = path.join(root, 'tdd-lane');
   git(repoAbs, ['worktree', 'add', '-q', '-b', 'tdd-lane', laneAbs, 'HEAD']);
@@ -419,6 +425,9 @@ test('test role writes tests but not source, and TDD hands the lane over', async
         command: 'false',
         role: 'test',
       });
+      const handoffFile = path.join(laneAbs, 'docs/milestones/M1/handoff.md');
+      assert.ok(fs.existsSync(handoffFile), 'red evidence writes the TDD handoff');
+      assert.match(fs.readFileSync(handoffFile, 'utf8'), /red evidence: E1/);
       const green = wf.spawnAgent({
         caller: { role: 'plan', repo: 'repo-a' },
         role: 'todo',
@@ -481,6 +490,136 @@ test('test role writes tests but not source, and TDD hands the lane over', async
       });
       assert.equal(commit.lane?.tdd_phase, 'commit');
       assert.equal(commit.lane?.actor, 'todo@repo-a/M1');
+    },
+  );
+});
+
+test('TDD handoff pins test hashes and only a plan note accepts drift', async () => {
+  const { root, repoAbs } = repoFixture();
+  enableTdd(root);
+  // The TODO declares the test path so the handoff can pin it.
+  fs.mkdirSync(path.join(repoAbs, 'tests'), { recursive: true });
+  const todoText = fs
+    .readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8')
+    .replace('  - `src/m1.txt`', '  - `src/m1.txt`\n  - `tests/m1.test.ts`');
+  fs.writeFileSync(path.join(repoAbs, 'TODO-M1.md'), todoText);
+  fs.writeFileSync(path.join(repoAbs, 'tests/m1.test.ts'), 'test("red");\n');
+  git(repoAbs, ['add', '-A']);
+  git(repoAbs, ['commit', '-qm', 'declare test file']);
+
+  const cli = fakeOrca(root);
+  const laneAbs = path.join(root, 'handoff-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'handoff-lane', laneAbs, 'HEAD']);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const red = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'red',
+      });
+      assert.ok(red.lane);
+      // The test worker writes the red tests and records the failing evidence.
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("red");\n');
+      await wf.runEvidence({
+        repoId: 'repo-a',
+        milestone: 'M1',
+        command: 'exit 1',
+        role: 'test',
+      });
+      const handoffFile = path.join(laneAbs, 'docs/milestones/M1/handoff.md');
+      const handoff = fs.readFileSync(handoffFile, 'utf8');
+      assert.match(handoff, /tests\/m1\.test\.ts/);
+      assert.match(handoff, /red evidence: E1/);
+
+      // todo rewrites a test: handoff rejects the green handoff.
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("changed");\n');
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'plan', repo: 'repo-a' },
+            role: 'todo',
+            repoId: 'repo-a',
+            milestone: 'M1',
+          }),
+        /handoff 校验失败/,
+      );
+      const green = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        handoffNote: 'plan 同意测试调整',
+      });
+      assert.equal(green.lane?.tdd_phase, 'green');
+      assert.match(fs.readFileSync(handoffFile, 'utf8'), /plan 同意测试调整/);
+
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+
+      // A later rewrite is also caught before verify.
+      fs.writeFileSync(path.join(laneAbs, 'tests/m1.test.ts'), 'test("verify");\n');
+      assert.throws(
+        () =>
+          wf.spawnAgent({
+            caller: { role: 'plan', repo: 'repo-a' },
+            role: 'test',
+            repoId: 'repo-a',
+            milestone: 'M1',
+            tddPhase: 'verify',
+          }),
+        /handoff 校验失败/,
+      );
+      const verify = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'test',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        tddPhase: 'verify',
+        handoffNote: 'verify 前确认测试调整',
+      });
+      assert.equal(verify.lane?.tdd_phase, 'verify');
+    },
+  );
+});
+
+test('TDD milestone_accept(force) requires a note and records the override', async () => {
+  const { root, repoAbs } = repoFixture();
+  enableTdd(root);
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+    },
+    async () => {
+      const wf = new Workflow(root);
+      const lane = addLane(wf, root, repoAbs, 'M1');
+      wf.claim('repo-a', 'M1', 'todo');
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+      wf.complete('repo-a', 'M1', 'todo');
+      await new Promise((r) => setTimeout(r, 5));
+      await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'test' });
+
+      assert.throws(() => wf.accept('repo-a', 'M1', 'plan', { force: true }), /必须填写 note/);
+      const accepted = wf.accept('repo-a', 'M1', 'plan', {
+        force: true,
+        note: '紧急发布，证据已人工复核',
+      });
+      assert.equal(accepted.status, 'accepted');
+      const text = fs.readFileSync(path.join(lane.worktree_abs, 'TODO-M1.md'), 'utf8');
+      assert.match(text, /force: true/);
+      assert.match(text, /紧急发布，证据已人工复核/);
     },
   );
 });

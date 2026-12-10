@@ -66,6 +66,13 @@ import {
 } from './git.js';
 import { matchGlob } from './glob.js';
 import {
+  acceptHandoffDrift,
+  driftFiles,
+  handoffPath,
+  verifyHandoff,
+  writeHandoff,
+} from './handoff.js';
+import {
   activeIncident,
   createIncident,
   type Incident,
@@ -703,6 +710,7 @@ export class Workflow {
           '',
           '## TDD green 阶段',
           '- test 已写好 red tests；实现到测试全绿，不要修改测试断言（需要改测试就 ask plan）。',
+          '- test 文件的 sha256 已记录在 docs/milestones/<M>/handoff.md；改动会被拒绝。',
           '1. milestone_claim',
           '2. 实现（只动影响文件）',
           '3. evidence_run 记录完整测试/构建证据（必须 exit 0）',
@@ -735,15 +743,17 @@ export class Workflow {
         lines.push(
           '1. 为 TODO 的验收标准写 red tests；它们现在应当失败。',
           '2. evidence_run 运行测试并记录证据（exit != 0 是预期的 red 证据）。',
-          '3. send_message(to="plan", kind="alert", subject="tests ready (red)", body="测试命令/失败点/覆盖的验收项")。',
-          '4. 通知 plan 后可以 worker_done；实现由 todo 接手。',
+          '3. workflow 会把测试文件 sha256 写入 docs/milestones/<M>/handoff.md；之后不要再改测试文件。',
+          '4. send_message(to="plan", kind="alert", subject="tests ready (red)", body="测试命令/失败点/覆盖的验收项")。',
+          '5. 通知 plan 后可以 worker_done；实现由 todo 接手。',
         );
       } else {
         lines.push(
           '1. 在 todo 完成后重新跑完整测试/验收测试，evidence_run 记录证据。',
-          '2. 若全绿：send_message(to="plan", kind="alert", subject="tests verified (green)", body="命令/证据 id/覆盖项")。',
-          '3. 若失败：把失败用例和证据发给 plan，由 plan 决定 reject 或返工；不要自己改实现。',
-          '4. 报告后可以 worker_done；最终 accept 由 plan/main 决定。',
+          '2. 不要修改测试文件：与 handoff 记录的 sha256 不一致会被拒绝交接。',
+          '3. 若全绿：send_message(to="plan", kind="alert", subject="tests verified (green)", body="命令/证据 id/覆盖项")。',
+          '4. 若失败：把失败用例和证据发给 plan，由 plan 决定 reject 或返工；不要自己改实现。',
+          '5. 报告后可以 worker_done；最终 accept 由 plan/main 决定。',
         );
       }
     } else if (input.role === 'plan') {
@@ -786,6 +796,8 @@ export class Workflow {
     objective?: string;
     worktree?: 'current' | 'lane';
     tddPhase?: 'red' | 'green' | 'verify' | 'commit';
+    /** plan/main reason for accepting test files changed after the red handoff. */
+    handoffNote?: string;
     agent?: string;
     model?: string;
     effort?: string;
@@ -851,11 +863,14 @@ export class Workflow {
         }
       }
     }
+    // TDD phases are a 1.14 preview: without `orca.tdd: true` a spawn has no
+    // implicit phase and the red/green/verify gates stay dormant.
+    const tddOn = this.tddEnabled();
     const tddPhase =
       input.role === 'test'
-        ? (input.tddPhase ?? (existingLane ? 'verify' : 'red'))
+        ? (input.tddPhase ?? (tddOn ? (existingLane ? 'verify' : 'red') : undefined))
         : input.role === 'todo'
-          ? (input.tddPhase ?? 'green')
+          ? (input.tddPhase ?? (tddOn ? 'green' : undefined))
           : undefined;
     if (input.role === 'test' && milestone) {
       const todo = this.requireTodo(input.repoId, milestone);
@@ -871,6 +886,7 @@ export class Workflow {
         }
         if (!existingLane) throw new Error(`verify 需要已有的 lane；先走 red → todo 流程`);
         this.assertTddEvidence(input.repoId, milestone, 'verify-start');
+        this.assertTddHandoff(input.repoId, milestone, input.caller, input.handoffNote, warnings);
       }
     }
     if (input.role === 'todo' && milestone) {
@@ -885,6 +901,7 @@ export class Workflow {
       }
       if (tddPhase === 'green') {
         this.assertTddEvidence(input.repoId, milestone, 'green-start');
+        this.assertTddHandoff(input.repoId, milestone, input.caller, input.handoffNote, warnings);
       }
       if (useLane && !existingLane && tddPhase !== 'commit') {
         const committed = gitCmd(repoAbs, ['cat-file', '-e', `HEAD:TODO-${milestone}.md`]);
@@ -2467,6 +2484,12 @@ export class Workflow {
     if (role !== 'plan' && role !== 'main') {
       throw new Error(`只有 PLAN/主 agent 能验收；当前角色 ${role}`);
     }
+    // A forced acceptance skips the normal gates, so it must say why.
+    if (opts.force && this.tddEnabled() && !String(opts.note || '').trim()) {
+      throw new Error(
+        'TDD：milestone_accept(force=true) 必须填写 note 说明原因；force 会写入验收记录',
+      );
+    }
     this.assertNotBlocked(role, repoId, this.laneFor(repoId, milestone)?.milestone);
     const { abs, doc } = this.requireTodo(repoId, milestone);
     if (doc.status !== 'review' && !opts.force) {
@@ -2504,6 +2527,7 @@ export class Workflow {
       head: gi.shortHead,
       dirty: gi.dirty,
       evidence: latest ? `${latest.command} (exit ${latest.exitCode})` : '(force)',
+      forced: Boolean(opts.force),
     });
     writeAtomic(abs, text);
     const lane = this.laneFor(repoId, milestone);
@@ -2634,6 +2658,100 @@ export class Workflow {
     }
   }
 
+  /** Open questions that belong to this milestone (or its repo). */
+  private handoffOpenQuestions(repoId: string, milestone: string): string[] {
+    try {
+      return this.repoState(repoId)
+        .questions.filter(
+          (q) =>
+            (q.status === 'open' || q.status === 'answered') &&
+            (q.lane === milestone || (!q.lane && q.repo === repoId)),
+        )
+        .map((q) => `${q.id} [${q.status}]: ${(q.context.split('\n')[0] || '').slice(0, 160)}`);
+    } catch {
+      return [];
+    }
+  }
+
+  private writeHandoffFor(
+    repoId: string,
+    milestone: string,
+    todo: TodoDoc,
+    redEvidence: { id: string; command: string },
+    warnings: string[],
+  ): string {
+    const { abs } = this.repoAbsForMilestone(repoId, milestone);
+    const result = writeHandoff({
+      repoAbs: abs,
+      milestone,
+      repo: repoId,
+      todo,
+      redEvidence: redEvidence.id,
+      verifyCommand: redEvidence.command,
+      openQuestions: this.handoffOpenQuestions(repoId, milestone),
+    });
+    warnings.push(...result.warnings);
+    return result.file;
+  }
+
+  /**
+   * Enforce the red-phase test snapshot before handing the lane to green or
+   * verify. A plan/main `handoff_note` is the only way to accept drift, and the
+   * reason is recorded in the handoff itself.
+   */
+  private assertTddHandoff(
+    repoId: string,
+    milestone: string,
+    caller: Actor,
+    note: string | undefined,
+    warnings: string[],
+  ): void {
+    if (!this.tddEnabled() || !this.laneFor(repoId, milestone)) return;
+    const { abs } = this.repoAbsForMilestone(repoId, milestone);
+    const todo = this.requireTodo(repoId, milestone);
+    const evidence = this.evidenceFor(repoId, milestone, todo.doc);
+    const latestTest = [...evidence].reverse().find((e) => e.role === 'test');
+    const file = handoffPath(abs, milestone);
+    if (!exists(file)) {
+      // Lanes created before this version have no handoff. Backfill from the
+      // latest test evidence rather than failing an in-flight milestone.
+      if (!latestTest) return; // the red evidence gate reports this case
+      const written = this.writeHandoffFor(repoId, milestone, todo.doc, latestTest, warnings);
+      warnings.push(`TDD：补写 handoff ${path.relative(abs, written)}（草稿来自 red 证据）`);
+      return;
+    }
+    const drift = verifyHandoff(abs, milestone, todo.doc);
+    const files = driftFiles(drift);
+    if (!files.length) return;
+    if (String(note || '').trim() && (caller.role === 'plan' || caller.role === 'main')) {
+      acceptHandoffDrift({
+        repoAbs: abs,
+        milestone,
+        repo: repoId,
+        todo: todo.doc,
+        redEvidence: latestTest?.id || '',
+        verifyCommand: latestTest?.command || '',
+        openQuestions: this.handoffOpenQuestions(repoId, milestone),
+        by: actorKey(caller),
+        note: String(note).trim(),
+        drift,
+      });
+      warnings.push(`TDD：plan/main 接受测试文件变更：${files.join(', ')}（原因已写入 handoff）`);
+      return;
+    }
+    const detail = [
+      drift.changed.length ? `已修改 ${drift.changed.join(', ')}` : '',
+      drift.added.length ? `新增 ${drift.added.join(', ')}` : '',
+      drift.missing.length ? `缺失 ${drift.missing.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('；');
+    throw new Error(
+      `TDD handoff 校验失败：${milestone} 的测试文件与 red 阶段记录不一致（${detail}）。` +
+        '如为 plan/main 明确同意的变更，重试 agent_spawn 并传 handoff_note="原因"。',
+    );
+  }
+
   /* ---------------------------- evidence ----------------------------- */
 
   async runEvidence(input: {
@@ -2652,6 +2770,8 @@ export class Workflow {
     output: string;
     todoFile: string;
     evidenceFile: string;
+    handoffFile?: string;
+    handoffWarnings: string[];
   }> {
     const { repoId, milestone, command, role } = input;
     if (role !== 'user') {
@@ -2707,11 +2827,25 @@ export class Workflow {
         lane: lane?.lane_id,
         role,
       });
+      // The red test evidence pins the test files for the rest of the TDD loop.
+      let handoffFile: string | undefined;
+      const handoffWarnings: string[] = [];
+      if (role === 'test' && this.tddEnabled() && lane?.tdd_phase === 'red') {
+        handoffFile = this.writeHandoffFor(
+          repoId,
+          milestone,
+          doc,
+          { id, command },
+          handoffWarnings,
+        );
+      }
       return {
         id,
         output: tail,
         todoFile: path.relative(this.root, abs),
         evidenceFile: path.relative(this.root, evidenceFile),
+        handoffFile: handoffFile ? path.relative(this.root, handoffFile) : undefined,
+        handoffWarnings,
       };
     });
 
@@ -2738,6 +2872,8 @@ export class Workflow {
       output: recorded.output,
       todoFile: recorded.todoFile,
       evidenceFile: recorded.evidenceFile,
+      handoffFile: recorded.handoffFile,
+      handoffWarnings: recorded.handoffWarnings,
     };
   }
 
@@ -4179,7 +4315,8 @@ export function isMachineManagedFile(file: string): boolean {
   return (
     /^TODO-M\d+\.md$/.test(file) ||
     file === 'docs/agent-questions.md' ||
-    /^docs\/evidence\/(?:M\d+|OPS)\.jsonl$/.test(file)
+    /^docs\/evidence\/(?:M\d+|OPS)\.jsonl$/.test(file) ||
+    /^docs\/milestones\/M\d+\/handoff\.md$/.test(file)
   );
 }
 
@@ -4318,13 +4455,15 @@ function appendReview(
     head: string;
     dirty: boolean;
     evidence: string;
+    forced?: boolean;
   },
 ): string {
   const header = '## 验收记录';
   const line = [
-    `- ${r.at} **${r.action === 'accept' ? '通过' : '打回'}** by ${r.by} — head ${r.head}${r.dirty ? ' (dirty)' : ''}`,
+    `- ${r.at} **${r.action === 'accept' ? '通过' : '打回'}** by ${r.by} — head ${r.head}${r.dirty ? ' (dirty)' : ''}${r.forced ? ' (force)' : ''}`,
     r.evidence ? `  - 依据: ${r.evidence}` : '',
     r.note ? `  - 说明: ${r.note.replace(/\n/g, ' ')}` : '',
+    r.forced ? '  - force: true（跳过状态/证据检查；原因见说明）' : '',
   ]
     .filter(Boolean)
     .join('\n');

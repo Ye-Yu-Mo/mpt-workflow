@@ -64,7 +64,7 @@ export interface OrcaConfig {
   lanes?: boolean;
   lanes_for_ops?: boolean;
   auto_add_repos?: boolean;
-  /** TDD: red (test) → green (todo) → verify (test) → accept (plan). */
+  /** TDD preview (1.14): red (test) → green (todo) → verify (test) → accept. Default false. */
   tdd?: boolean;
   spawn?: OrcaSpawnConfig;
   mail?: OrcaMailConfig;
