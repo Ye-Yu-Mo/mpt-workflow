@@ -61,6 +61,19 @@ mpt-workflow web --root /path/to/workspace --port 7788
 | `<root>/.mcp.json`、`<每个仓>/.mcp.json` | 给 Claude Code 注册 MCP server（写了 `.git/info/exclude`，不污染 diff） |
 | `<repo>/docs/agent-questions.md` | 缺失时补一份空问答板 |
 
+### 文档布局
+
+默认是 **flat**：`PLAN.md` 和 `TODO-Mn.md` 放在仓库根目录，问题写在
+`docs/agent-questions.md`。在 `program.yaml` 里配置 `doc_layout: docs`
+（全程序或单个仓库）后，同样的文档会放到 `docs/` 下，问题改为
+`docs/questions/<id>.md` 一题一文件，`docs/agent-questions.md` 变成自动生成的
+索引。格式、状态和角色 ACL 都不变。
+
+```bash
+mpt-workflow migrate --docs            # 预览，不写文件
+mpt-workflow migrate --docs --apply    # 搬运文件并写入 doc_layout
+```
+
 装护栏（可选，但强烈建议）：
 
 ```bash

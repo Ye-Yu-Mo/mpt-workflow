@@ -59,6 +59,7 @@ export function isProtectedMarkdownRel(rel: string): boolean {
   return (
     p === '.mcp.json' ||
     p === 'docs/agent-questions.md' ||
+    p.startsWith('docs/questions/') ||
     p.startsWith('docs/evidence/') ||
     p === '.git' ||
     p.startsWith('.git/') ||

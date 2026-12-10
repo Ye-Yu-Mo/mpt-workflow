@@ -15,9 +15,15 @@ import {
   writeLanePointer,
   writeRootPointer,
 } from './config.js';
+import { resolveRepoDocLayout } from './doc-layout.js';
 import { listTodoFiles, parsePlan, parseTodo } from './docs.js';
 import { ensureDir, exists, today, writeAtomic, writeIfMissing } from './fsutil.js';
-import { defaultQuestionsHeader, questionsFile } from './questions.js';
+import {
+  defaultQuestionsHeader,
+  questionsFile,
+  questionsIndexFile,
+  renderQuestionsIndex,
+} from './questions.js';
 import type { ProgramConfig, RepoConfig } from './types.js';
 
 export interface InitOptions {
@@ -119,17 +125,23 @@ export function init(options: InitOptions): InitResult {
         warnings.push(`仓库目录不存在: ${r.path}`);
         continue;
       }
-      const qf = questionsFile(abs);
-      if (writeIfMissing(qf, defaultQuestionsHeader())) {
+      const layout = resolveRepoDocLayout(cfg.doc_layout, r.doc_layout);
+      const qf = layout === 'docs' ? questionsIndexFile(abs, layout) : questionsFile(abs);
+      const qContent = layout === 'docs' ? renderQuestionsIndex([]) : defaultQuestionsHeader();
+      if (writeIfMissing(qf, qContent)) {
         created.push(path.relative(root, qf));
       } else {
         existing.push(path.relative(root, qf));
       }
-      const plan = parsePlan(abs);
-      const todos = listTodoFiles(abs)
-        .map((f) => parseTodo(path.join(abs, f)))
+      const plan = parsePlan(abs, layout);
+      const todos = listTodoFiles(abs, layout)
+        .map((f) => parseTodo(path.join(abs, ...f.split('/'))))
         .filter(Boolean);
-      if (!plan && todos.length === 0) warnings.push(`${r.id}: 没有 PLAN.md 也没有 TODO-Mn.md`);
+      if (!plan && todos.length === 0) {
+        warnings.push(
+          `${r.id}: 没有 ${layout === 'docs' ? 'docs/PLAN.md' : 'PLAN.md'} 也没有 TODO-Mn.md`,
+        );
+      }
       // make sure the phase lists the repo
       if (!cfg.phases.some((p) => p.repos.includes(r.id))) {
         if (!cfg.phases[0]) {

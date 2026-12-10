@@ -102,3 +102,17 @@ test('CLI migrate is a preview unless --apply is passed', { skip: !fs.existsSync
   });
   assert.match(again, /已是最新/);
 });
+
+test('CLI migrate --docs previews without writing', { skip: !fs.existsSync(CLI) }, () => {
+  const root = legacyRoot(LEGACY);
+  const file = path.join(root, '.workflow/program.yaml');
+  const before = fs.readFileSync(file, 'utf8');
+  const out = execFileSync(process.execPath, [CLI, 'migrate', '--root', root, '--docs'], {
+    encoding: 'utf8',
+  });
+  assert.match(out, /docs 布局迁移预览/);
+  assert.match(out, /doc_layout: docs/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  const help = execFileSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' });
+  assert.match(help, /--docs/);
+});

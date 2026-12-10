@@ -118,9 +118,7 @@ function planOrTodoPath(wf: Workflow, abs: string): 'plan' | 'todo' | null {
   const owned = refForPath(wf, abs);
   if (!owned) return null;
   const rel = path.relative(owned.abs, abs).split(path.sep).join('/');
-  if (rel === 'PLAN.md') return 'plan';
-  if (/^TODO-M\d+\.md$/.test(rel)) return 'todo';
-  return null;
+  return wf.docPaths(owned.id).classify(rel);
 }
 
 /** Content the tool is about to write, for pre-write format validation. */
@@ -222,7 +220,9 @@ function runPretoolInner(): number {
     const ownedRef = bound ?? repoFor(wf, abs, lease);
     const repoId = ownedRef?.id ?? '';
     const repoAbs = ownedRef?.abs ?? path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow());
+    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow(), {
+      docLayout: wf.docLayout(repoId),
+    });
     const grantAbs = realPath(abs);
     const owned = refForPath(wf, abs);
     const ownedReal = owned ? realPath(owned.abs) : '';
@@ -455,7 +455,9 @@ function guardBash(
     const ownedRef = bound ?? repoFor(wf, abs, lease);
     const repoId = ownedRef?.id ?? '';
     const repoAbs = ownedRef?.abs ?? path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow());
+    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow(), {
+      docLayout: wf.docLayout(repoId),
+    });
     const grantTargetAbs = realPath(abs);
     const ownedTarget = refForPath(wf, abs);
     const ownedTargetReal = ownedTarget ? realPath(ownedTarget.abs) : '';
@@ -819,12 +821,14 @@ export function runPreCommit(): number {
   );
   const allowedPath = (f: string) =>
     allowPaths.has(f) || [...allowPaths].some((p) => matchGlob(f, p));
-  const skipped = (f: string) => isWorkflowManaged(f) || allowedPath(f);
+  const skipped = (f: string) => isWorkflowManaged(f, wf.docLayout(owned.id)) || allowedPath(f);
 
   for (const f of files) {
     if (skipped(f)) continue;
     const abs = path.join(owned.abs, f);
-    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos, wf.mainMarkdownAllow());
+    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos, wf.mainMarkdownAllow(), {
+      docLayout: wf.docLayout(aclRepoId),
+    });
     if (!d.allowed) violations.push(`${f}: ${d.reason}`);
   }
 
@@ -833,7 +837,7 @@ export function runPreCommit(): number {
   const st = wf.repoState(owned.id);
   const m = st.currentMilestone;
   if ((role === 'todo' || role === 'ops' || role === 'test') && m?.todoFile) {
-    const todo = path.join(owned.abs, `TODO-${m.id}.md`);
+    const todo = path.join(owned.abs, ...wf.docPaths(owned.id).todoRel(m.id).split('/'));
     const todoDoc = parseTodoSafe(todo);
     if (todoDoc?.allowedFiles.length) {
       for (const f of files) {

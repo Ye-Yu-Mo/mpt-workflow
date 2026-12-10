@@ -16,6 +16,13 @@ import {
   saveConfig,
 } from './config.js';
 import {
+  type DocLayout,
+  type DocPaths,
+  docPaths,
+  repoDocPaths as resolveRepoDocPaths,
+  rootDocPaths as resolveRootDocPaths,
+} from './doc-layout.js';
+import {
   appendEvidenceFile,
   listTodoFiles,
   markAcceptanceDone,
@@ -134,7 +141,12 @@ import {
   startWorker,
   stopWorker,
 } from './orca.js';
-import { parseQuestionsFile, questionsFile, updateQuestion } from './questions.js';
+import {
+  appendRepoQuestion,
+  nextQuestionIdForRepo,
+  parseRepoQuestions,
+  updateRepoQuestion,
+} from './questions.js';
 import { readRoleLease, sessionDisplay } from './session.js';
 import {
   type Approval,
@@ -411,6 +423,24 @@ export class Workflow {
     const c = this.cfg.repos.find((r) => r.id === id);
     if (!c) throw new Error(`未知仓库 ${id}`);
     return c;
+  }
+
+  /** Effective document layout for a repo (override > program > flat). */
+  docLayout(repoId: string): DocLayout {
+    return resolveRepoDocPaths(this.cfg, repoId).layout;
+  }
+
+  docPaths(repoId: string): DocPaths {
+    return resolveRepoDocPaths(this.cfg, repoId);
+  }
+
+  /** The umbrella follows the program-level layout only. */
+  rootDocLayout(): DocLayout {
+    return resolveRootDocPaths(this.cfg).layout;
+  }
+
+  rootDocPaths(): DocPaths {
+    return resolveRootDocPaths(this.cfg);
   }
 
   /** Is this a dedicated ops repo? `role: ops` in config, or the conventional id. */
@@ -722,10 +752,11 @@ export class Workflow {
       '## 任务',
       input.objective ? `- 目标：${input.objective}` : '- 目标：按 PLAN/TODO 推进当前里程碑。',
     ];
+    const repoDocs = this.docPaths(input.repo);
     if (input.role === 'todo' && input.milestone) {
       lines.push(
-        `- 读 TODO-${input.milestone}.md：只改「影响文件」清单内的文件；验收标准是合同。`,
-        '- 不要手改 PLAN.md / TODO-*.md 的状态；状态只通过 milestone_* 工具变化。',
+        `- 读 ${repoDocs.todoRel(input.milestone)}：只改「影响文件」清单内的文件；验收标准是合同。`,
+        `- 不要手改 ${repoDocs.planRel} / TODO 的状态；状态只通过 milestone_* 工具变化。`,
         '- 不要 push、不要部署/重启/回滚；远端变更必须走 ops_request → main/user 批准。',
       );
       if (input.tddPhase === 'commit') {
@@ -768,8 +799,8 @@ export class Workflow {
       const phase = input.tddPhase ?? 'red';
       lines.push(
         `- TDD 阶段：${phase}（red=先写会失败的测试；verify=实现完成后跑验收测试）。`,
-        `- 读 TODO-${input.milestone ?? 'Mn'}.md；只写测试/测试数据（tests、spec、*_test、*.test 等），不写生产源码。`,
-        '- 不要改 PLAN.md / TODO-*.md 状态；不要调用 milestone_accept。',
+        `- 读 ${input.milestone ? repoDocs.todoRel(input.milestone) : repoDocs.layout === 'docs' ? 'docs/TODO-Mn.md' : 'TODO-Mn.md'}；只写测试/测试数据（tests、spec、*_test、*.test 等），不写生产源码。`,
+        `- 不要改 ${repoDocs.planRel} / TODO 状态；不要调用 milestone_accept。`,
       );
       if (phase === 'red') {
         lines.push(
@@ -790,7 +821,7 @@ export class Workflow {
       }
     } else if (input.role === 'plan') {
       lines.push(
-        '- 写/维护 PLAN.md 与 TODO-Mn.md；不写实现源码。',
+        `- 写/维护 ${repoDocs.planRel} 与 TODO（${repoDocs.todoRel('M1').replace('M1', 'Mn')}）；不写实现源码。`,
         '- 每个里程碑：scope_check → agent_spawn(todo, repo, milestone, worktree="lane") → 验收/打回 → 驱动 commit_request。',
         '- todo 完成后由你决定 accept/reject；提交必须经用户批准。',
         '- 持续负责本仓，直到 main 停止你；不要 push/deploy。',
@@ -956,17 +987,18 @@ export class Workflow {
         this.assertTddHandoff(input.repoId, milestone, input.caller, input.handoffNote, warnings);
       }
       if (useLane && !existingLane && tddPhase !== 'commit') {
-        const committed = gitCmd(repoAbs, ['cat-file', '-e', `HEAD:TODO-${milestone}.md`]);
+        const todoRel = this.docPaths(input.repoId).todoRel(milestone);
+        const committed = gitCmd(repoAbs, ['cat-file', '-e', `HEAD:${todoRel}`]);
         if (!committed.ok) {
           throw new Error(
-            `${input.repoId}: TODO-${milestone}.md 还没有提交到 canonical HEAD；先提交 PLAN/TODO 再开 lane`,
+            `${input.repoId}: ${todoRel} 还没有提交到 canonical HEAD；先提交 PLAN/TODO 再开 lane`,
           );
         }
         for (const other of this.lanes.open(input.repoId)) {
           if (other.milestone === milestone) continue;
           const otherAbs = this.validLaneWorktree(other);
           if (!otherAbs) continue;
-          const otherTodo = parseTodo(path.join(otherAbs, `TODO-${other.milestone}.md`));
+          const otherTodo = parseTodo(this.todoPath(input.repoId, other.milestone, other.lane_id));
           const overlap = impactOverlap(todo.doc.allowedFiles, [
             ...(otherTodo?.allowedFiles || []),
             ...allChangedFiles(otherAbs),
@@ -1638,29 +1670,77 @@ export class Workflow {
 
   /* --------------------------- questions ---------------------------- */
 
-  questionFiles(): { abs: string; repo?: string }[] {
-    const out: { abs: string; repo?: string }[] = [];
-    for (const r of this.repoRefs()) {
-      const f = questionsFile(r.abs);
-      if (exists(f)) out.push({ abs: f, repo: r.id });
-    }
-    const rootF = path.join(this.root, 'docs', 'agent-questions.md');
-    if (exists(rootF)) out.push({ abs: rootF });
-    return out;
+  /** Repo/root sources for question discovery, with their effective layout. */
+  questionSources(): { abs: string; repo?: string; layout: DocLayout }[] {
+    return [
+      ...this.repoRefs().map((r) => ({
+        abs: r.abs,
+        repo: r.id,
+        layout: this.docLayout(r.id),
+      })),
+      { abs: this.root, layout: this.rootDocLayout() },
+    ];
   }
 
   allQuestions(): Question[] {
-    return this.questionFiles().flatMap((f) => parseQuestionsFile(f.abs, f.repo));
+    return this.questionSources().flatMap((s) => parseRepoQuestions(s.abs, s.layout, s.repo));
+  }
+
+  repoQuestions(repoId: string): Question[] {
+    return parseRepoQuestions(this.repoRef(repoId).abs, this.docLayout(repoId), repoId);
+  }
+
+  rootQuestions(): Question[] {
+    return parseRepoQuestions(this.root, this.rootDocLayout());
   }
 
   findQuestion(id: string): Question | null {
     return this.allQuestions().find((q) => q.id === id) || null;
   }
 
-  /** Answer a question: update the file and clear the blocker. */
+  /** Append a question under the effective layout. Caller does not hold the lock. */
+  askQuestion(input: {
+    to: string;
+    from: Role | string;
+    repoId?: string;
+    lane?: string;
+    blocking: boolean;
+    blockingNote?: string;
+    context: string;
+    options?: { id: string; text: string }[];
+    recommendation?: string;
+  }): { id: string; file: string } {
+    return withLock(this.root, 'questions', () => {
+      const repoAbs = input.repoId ? this.repoRef(input.repoId).abs : this.root;
+      const layout = input.repoId ? this.docLayout(input.repoId) : this.rootDocLayout();
+      const scope =
+        input.lane && input.repoId ? `${input.repoId}-${input.lane}` : (input.repoId ?? 'root');
+      const id = nextQuestionIdForRepo(repoAbs, layout, this.allQuestions(), scope);
+      const file = appendRepoQuestion(repoAbs, layout, {
+        id,
+        to: input.to,
+        from: input.from,
+        lane: input.lane,
+        blocking: input.blocking,
+        blockingNote: input.blockingNote,
+        context: input.context,
+        options: input.options,
+        recommendation: input.recommendation,
+      });
+      return { id, file };
+    });
+  }
+
+  /** Answer a question: update its file/index and clear the blocker. */
   answerQuestion(q: Question, answer: string, resolution: string | undefined, by: Actor): void {
+    const repoAbs = q.repo ? this.repoRef(q.repo).abs : this.root;
+    const layout = q.repo ? this.docLayout(q.repo) : this.rootDocLayout();
     withLock(this.root, 'questions', () =>
-      updateQuestion(q.file, q.id, { status: 'answered', answer, resolution }),
+      updateRepoQuestion(repoAbs, layout, q.id, {
+        status: 'answered',
+        answer,
+        resolution,
+      }),
     );
     // Clear the blocker for whoever the question was addressed to, even when a
     // human answered on their behalf (e.g. the user answering a PLAN question).
@@ -1671,10 +1751,24 @@ export class Workflow {
     }
   }
 
-  /** Close a question: update the file and clear both sides. */
+  /** Patch a question by id (CLI/dashboard), regenerating the docs index. */
+  updateQuestionById(
+    id: string,
+    patch: { status?: Question['status']; answer?: string; resolution?: string },
+  ): boolean {
+    const q = this.findQuestion(id);
+    if (!q) return false;
+    const repoAbs = q.repo ? this.repoRef(q.repo).abs : this.root;
+    const layout = q.repo ? this.docLayout(q.repo) : this.rootDocLayout();
+    return withLock(this.root, 'questions', () => updateRepoQuestion(repoAbs, layout, id, patch));
+  }
+
+  /** Close a question: update its file/index and clear both sides. */
   closeQuestion(q: Question, resolution: string | undefined, by: Actor): void {
+    const repoAbs = q.repo ? this.repoRef(q.repo).abs : this.root;
+    const layout = q.repo ? this.docLayout(q.repo) : this.rootDocLayout();
     withLock(this.root, 'questions', () =>
-      updateQuestion(q.file, q.id, { status: 'closed', resolution }),
+      updateRepoQuestion(repoAbs, layout, q.id, { status: 'closed', resolution }),
     );
     const asker = actorFromRole(String(q.from), q.repo);
     const addressee = actorFromRole(String(q.to), q.repo);
@@ -1694,11 +1788,12 @@ export class Workflow {
   repoState(id: string): RepoState {
     const ref = this.repoRef(id);
     const conf = this.repoConfig(id);
-    const plan = parsePlan(ref.abs); // PlanDoc | null
-    const todoFiles = listTodoFiles(ref.abs);
+    const layout = this.docLayout(id);
+    const plan = parsePlan(ref.abs, layout); // PlanDoc | null
+    const todoFiles = listTodoFiles(ref.abs, layout);
     const todos = new Map<string, TodoDoc>();
     for (const f of todoFiles) {
-      const doc = parseTodo(path.join(ref.abs, f));
+      const doc = parseTodo(path.join(ref.abs, ...f.split('/')));
       if (doc) todos.set(doc.id, doc);
     }
 
@@ -1725,7 +1820,7 @@ export class Workflow {
         }
         const laneAbs = this.validLaneWorktree(lane);
         const todo = laneAbs
-          ? parseTodo(path.join(laneAbs, `TODO-${mid}.md`)) || canonicalTodo
+          ? parseTodo(this.todoPath(id, mid, lane?.lane_id)) || canonicalTodo
           : canonicalTodo;
         const laneGit = laneAbs ? this.gitInfo(laneAbs) : git;
         const evidence = todo ? this.evidenceFor(id, mid, todo) : [];
@@ -1776,13 +1871,14 @@ export class Workflow {
 
     const current = milestones.find((m) => !['accepted', 'committed'].includes(m.status)) || null;
 
-    const questions = exists(questionsFile(ref.abs))
-      ? parseQuestionsFile(questionsFile(ref.abs), id)
-      : [];
+    const questions = this.repoQuestions(id);
 
     const problems: string[] = [];
-    if (!plan) problems.push('缺少 PLAN.md');
-    if (milestones.length === 0) problems.push('PLAN 中未解析到任何 M，且无 TODO-Mn.md');
+    if (!plan) problems.push(`缺少 ${this.docPaths(id).planRel}`);
+    if (milestones.length === 0) {
+      const example = this.docPaths(id).layout === 'docs' ? 'docs/TODO-Mn.md' : 'TODO-Mn.md';
+      problems.push(`PLAN 中未解析到任何 M，且无 ${example}`);
+    }
     if (git.dirty)
       problems.push(`工作区有未提交改动: ${git.changed.length + git.untracked.length} 个文件`);
     const acceptedMilestones = milestones.filter((m) => m.status === 'accepted');
@@ -1801,7 +1897,9 @@ export class Workflow {
         problems.push(`lane ${lane.lane_id} 已停止，等待重试或释放（${lane.milestone}）`);
       }
       const canonicalTodo = todos.get(lane.milestone);
-      const laneTodo = parseTodo(path.join(lane.worktree_abs, `TODO-${lane.milestone}.md`));
+      const laneTodo = this.validLaneWorktree(lane)
+        ? parseTodo(this.todoPath(id, lane.milestone, lane.lane_id))
+        : null;
       if (canonicalTodo && laneTodo) {
         try {
           const changedAfter =
@@ -2444,7 +2542,7 @@ export class Workflow {
       if (repo.milestones.length === 0) {
         out.push({
           actor: 'plan',
-          action: '补 PLAN.md / 里程碑',
+          action: '补 PLAN / 里程碑',
           detail: `${repoId} 没有解析到任何 M；先写 PLAN 的里程碑总览和 TODO-M1`,
           repo: repoId,
           blocking: false,
@@ -2609,13 +2707,18 @@ export class Workflow {
     this.assertMilestoneId(milestone);
     const lane = laneId ? this.lanes.get(laneId) : this.laneFor(repoId, milestone);
     const abs = this.validLaneWorktree(lane) ?? this.repoRef(repoId).abs;
-    return path.join(abs, `TODO-${milestone}.md`);
+    const rel = this.docPaths(repoId).todoRel(milestone);
+    return path.join(abs, ...rel.split('/'));
   }
 
   requireTodo(repoId: string, milestone: string, laneId?: string): { abs: string; doc: TodoDoc } {
     const abs = this.todoPath(repoId, milestone, laneId);
     const doc = parseTodo(abs);
-    if (!doc) throw new Error(`${repoId} 缺少 TODO-${milestone}.md；先由 PLAN agent 生成`);
+    if (!doc) {
+      throw new Error(
+        `${repoId} 缺少 ${this.docPaths(repoId).todoRel(milestone)}；先由 PLAN agent 生成`,
+      );
+    }
     return { abs, doc };
   }
 
@@ -3292,8 +3395,9 @@ export class Workflow {
         ? this.laneFor(repoId, milestone)
         : null;
     const repoAbs = lane ? lane.worktree_abs : this.repoRef(repoId).abs;
+    const layout = this.docLayout(repoId);
     const changed = opts.files ?? allChangedFiles(repoAbs);
-    const todo = m ? parseTodo(path.join(repoAbs, `TODO-${m.id}.md`)) : null;
+    const todo = m ? parseTodo(this.todoPath(repoId, m.id, lane?.lane_id)) : null;
     const allowed = todo?.allowedFiles || [];
     const violations: { file: string; reason: string }[] = [];
     const outOfScope: string[] = [];
@@ -3302,7 +3406,7 @@ export class Workflow {
     const repos = this.pathRefs();
     if (enforceAcl) {
       for (const f of changed) {
-        if (isWorkflowManaged(f)) continue; // workflow tools maintain these by design
+        if (isWorkflowManaged(f, layout)) continue; // workflow tools maintain these by design
         const abs = path.join(repoAbs, f);
         const acl = checkAcl(
           role,
@@ -3312,6 +3416,7 @@ export class Workflow {
           repoAbs,
           repos,
           this.mainMarkdownAllow(),
+          { docLayout: layout },
         );
         if (!acl.allowed) violations.push({ file: f, reason: acl.reason });
       }
@@ -3319,7 +3424,7 @@ export class Workflow {
 
     if (allowed.length > 0) {
       for (const f of changed) {
-        if (isWorkflowManaged(f)) continue;
+        if (isWorkflowManaged(f, layout)) continue;
         const ok = allowed.some((a) => matchGlob(f, a.replace(/^\.\//, '')));
         if (!ok) {
           outOfScope.push(f);
@@ -3333,7 +3438,7 @@ export class Workflow {
     return {
       repo: repoId,
       milestone: m?.id,
-      changed: changed.filter((f) => !isWorkflowManaged(f)),
+      changed: changed.filter((f) => !isWorkflowManaged(f, layout)),
       allowedFiles: allowed,
       outOfScope,
       violations,
@@ -4475,15 +4580,31 @@ export class Workflow {
         }
       }
 
-      if (!exists(path.join(ref.abs, 'PLAN.md'))) {
-        push({ level: 'WARN', code: 'plan', repo: ref.id, message: '缺少 PLAN.md' });
+      const paths = this.docPaths(ref.id);
+      const planDoc = parsePlan(ref.abs, paths.layout);
+      if (!planDoc) {
+        push({
+          level: 'WARN',
+          code: 'plan',
+          repo: ref.id,
+          message: `缺少 ${paths.planRel}`,
+        });
+      } else if (planDoc.fallback) {
+        push({
+          level: 'WARN',
+          code: 'doc-layout-mixed',
+          repo: ref.id,
+          message: `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN；可能是迁移未完成`,
+          hint: '运行 mpt-workflow migrate --docs 预览，或修正 doc_layout',
+        });
       }
-      if (!exists(questionsFile(ref.abs))) {
+      const questionsIndexAbs = path.join(ref.abs, ...paths.questionsIndexRel.split('/'));
+      if (!exists(questionsIndexAbs)) {
         push({
           level: 'WARN',
           code: 'questions',
           repo: ref.id,
-          message: '缺少 docs/agent-questions.md（CLAUDE.md 要求 agent 写这里）',
+          message: `缺少 ${paths.questionsIndexRel}（CLAUDE.md 要求 agent 写这里）`,
           hint: 'mpt-workflow init --adopt 会创建',
         });
       }
@@ -4503,9 +4624,7 @@ export class Workflow {
         });
       }
       // questions parse health
-      const qs = exists(questionsFile(ref.abs))
-        ? parseQuestionsFile(questionsFile(ref.abs), ref.id)
-        : [];
+      const qs = this.repoQuestions(ref.id);
       const openBlocking = qs.filter((q) => q.blocking && q.status === 'open');
       if (openBlocking.length) {
         push({
@@ -4728,18 +4847,21 @@ export function validateRootCommitAllow(paths: string[]): string[] {
  * checks and from the pre-commit ACL backstop: the TODO status line and the
  * questions board change as a normal part of the workflow.
  */
-export function isMachineManagedFile(file: string): boolean {
+export function isMachineManagedFile(file: string, layout: DocLayout = 'flat'): boolean {
+  const p = file.replace(/\\/g, '/');
+  const todo = layout === 'docs' ? /^docs\/TODO-M\d+\.md$/.test(p) : /^TODO-M\d+\.md$/.test(p);
   return (
-    /^TODO-M\d+\.md$/.test(file) ||
-    file === 'docs/agent-questions.md' ||
-    /^docs\/evidence\/(?:M\d+|OPS)\.jsonl$/.test(file) ||
-    /^docs\/milestones\/M\d+\/handoff\.md$/.test(file)
+    todo ||
+    p === 'docs/agent-questions.md' ||
+    /^docs\/questions\/[^/]+\.md$/.test(p) ||
+    /^docs\/evidence\/(?:M\d+|OPS)\.jsonl$/.test(p) ||
+    /^docs\/milestones\/M\d+\/handoff\.md$/.test(p)
   );
 }
 
 /** Machine-managed files plus the plan itself (derived-scope checks only). */
-export function isWorkflowManaged(file: string): boolean {
-  return file === 'PLAN.md' || isMachineManagedFile(file);
+export function isWorkflowManaged(file: string, layout: DocLayout = 'flat'): boolean {
+  return docPaths(layout).isPlanRel(file) || isMachineManagedFile(file, layout);
 }
 
 /**

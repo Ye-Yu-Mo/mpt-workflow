@@ -196,6 +196,11 @@ Durable documents are few and typed. `plan`/`main` own the high-level set;
 | `docs/architecture.md`, `docs/contracts/**` | plan/main | high-level design and cross-repo contracts |
 | `docs/agent-questions.md`, `docs/evidence/**` | machine | question lifecycle and `evidence_run` output |
 
+`doc_layout: docs` (optional, per program or repo) moves PLAN/TODO under
+`docs/` and stores questions one file at a time under `docs/questions/`; the
+`docs/agent-questions.md` path then becomes a generated index. Formats and
+ownership are unchanged. See [document-hierarchy.md](document-hierarchy.md).
+
 Proposals reuse `ask`; there is no separate proposal tool. Pending and rejected
 proposals stay runtime notes and do not bind the loop. Templates live in
 [template/](template/) and are copied into a component repo as needed.

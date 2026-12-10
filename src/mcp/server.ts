@@ -16,14 +16,9 @@ import {
   sameActor,
 } from '../core/messages.js';
 import { opsApprovalState } from '../core/ops.js';
-import {
-  appendQuestion,
-  nextQuestionId,
-  QUESTION_STATUS_HELP,
-  questionsFile,
-} from '../core/questions.js';
+import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
-import { logEvent, withLock } from '../core/state.js';
+import { logEvent } from '../core/state.js';
 import type { Role } from '../core/types.js';
 import { isRole } from '../core/types.js';
 import { nextForRole, Workflow } from '../core/workflow.js';
@@ -466,7 +461,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ask',
       description:
-        '创建一个需要回答的问题并写入 docs/agent-questions.md；一次 ask 只问一个决策，多个决策可分多次 ask 或写入问答板。用户决策用 blocking=true。创建后若被问方是 agent，用 send_message(to=被问方, kind="alert") 通知；to=user 时看板会显示，不要发消息。',
+        '创建一个需要回答的问题并写入问答板（flat: docs/agent-questions.md；docs 布局: docs/questions/<id>.md）；一次 ask 只问一个决策，多个决策可分多次 ask。用户决策用 blocking=true。创建后若被问方是 agent，用 send_message(to=被问方, kind="alert") 通知；to=user 时看板会显示，不要发消息。',
       roles: READ_ROLES,
       schema: {
         to: z.enum(['main', 'PLAN', 'user']).describe('问谁'),
@@ -506,34 +501,25 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           blocking: Boolean(args.blocking),
         });
         if (!acl.ok) return err(`不能向 ${actorKey(toActor)} 提问：${acl.reason}`);
-        const file =
-          toUserFromMain && !repoId
-            ? path.join(ctx.wf.root, 'docs', 'agent-questions.md')
-            : questionsFile(ctx.wf.repoRef(repoId as string).abs);
         const rawOptions = (args.options as string[] | undefined) || [];
         const options = rawOptions.map((s, i) => {
           const m = /^([A-Za-z0-9]+)\s*[).、:：]\s*(.*)$/.exec(s);
           return m ? { id: m[1], text: m[2] } : { id: String.fromCharCode(65 + i), text: s };
         });
         const lane = ctx.lane ?? undefined;
-        const id = withLock(ctx.wf.root, 'questions', () => {
-          const qid = nextQuestionId(
-            ctx.wf.allQuestions(),
-            lane && repoId ? `${repoId}-${lane}` : (repoId ?? 'root'),
-          );
-          appendQuestion(file, {
-            id: qid,
-            to,
-            from: ctx.role,
-            lane,
-            blocking: Boolean(args.blocking),
-            blockingNote: args.blocking_note as string | undefined,
-            context: String(args.context),
-            options,
-            recommendation: args.recommendation as string | undefined,
-          });
-          return qid;
+        const asked = ctx.wf.askQuestion({
+          to,
+          from: ctx.role,
+          repoId: repoId || undefined,
+          lane,
+          blocking: Boolean(args.blocking),
+          blockingNote: args.blocking_note as string | undefined,
+          context: String(args.context),
+          options,
+          recommendation: args.recommendation as string | undefined,
         });
+        const id = asked.id;
+        const file = asked.file;
         logEvent(ctx.wf.root, {
           role: ctx.role,
           tool: 'question_ask',
@@ -1817,7 +1803,7 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
         '这是多 agent / 多仓开发的工作流状态机。开始任何工作前，先调用 bootstrap 声明本会话角色：',
         'bootstrap(role="main" | "plan" | "todo" | "ops" | "user", repo="<仓库 id>")。',
         '然后调用 status 看全局、next 看下一步。',
-        '规则：不要手改 PLAN.md / TODO-*.md 里的状态（由工具维护）；有歧义用 ask 提问；',
+        '规则：不要手改 PLAN/TODO 里的状态（由工具维护；路径由 doc_layout 决定）；有歧义用 ask 提问；',
         '问题状态：open → answered（提问方应用结论并回写 PLAN/TODO/decisions）→ closed；只 answer 不 close 会一直未闭合。',
         '实现完成必须用 evidence_run 记录证据；验收用 milestone_accept；提交必须先 commit_request，',
         '部署/重启/回滚用 ops_request 请求 main/user 批准，批准后再 ops_apply；main 可普通 push/merge，其他角色不要 push。',

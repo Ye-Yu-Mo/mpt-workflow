@@ -4,6 +4,7 @@ import process from 'node:process';
 import { describeAcl } from './core/acl.js';
 import { findRoot } from './core/config.js';
 import { createDemoWorkspace } from './core/demo.js';
+import { migrateDocs } from './core/doc-migrate.js';
 import { formatGcReport, runGc } from './core/gc.js';
 import {
   readRoleLease,
@@ -19,9 +20,8 @@ import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
 import { listWorkers } from './core/orca.js';
-import { updateQuestion } from './core/questions.js';
 import { sessionDisplay } from './core/session.js';
-import { resolveApproval, withLock } from './core/state.js';
+import { resolveApproval } from './core/state.js';
 import { type AgentBinding, isRole, type LaneState, type Role } from './core/types.js';
 import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
@@ -40,7 +40,7 @@ function usage(): string {
   mpt-workflow gc [--root DIR] [--max-messages N] [--older-than DAYS] [--evidence-days DAYS] [--apply] [--json]
   mpt-workflow next [--root DIR]
   mpt-workflow doctor [--root DIR]
-  mpt-workflow migrate [--root DIR] [--apply]
+  mpt-workflow migrate [--root DIR] [--apply] [--docs]
   mpt-workflow questions [--root DIR] [--json] [--all]
   mpt-workflow answer <Q-id> --answer TEXT [--resolution TEXT] [--root DIR]
   mpt-workflow inbox [--role R] [--repo NAME] [--unread] [--all] [--json]
@@ -395,18 +395,54 @@ async function main() {
       case 'migrate': {
         const wf = resolveWorkflow(flags);
         const apply = boolFlag(flags, 'apply');
+        const docs = boolFlag(flags, 'docs');
         const r = migrateConfig(wf.root, apply);
         if (r.changes.length === 0) {
           console.log(`配置已是最新（schema_version=${SCHEMA_VERSION}）。`);
+        } else {
+          console.log(`${apply ? '已迁移' : '迁移预览'} .workflow/program.yaml：`);
+          for (const c of r.changes) console.log(`  - ${c}`);
+          if (!apply) {
+            console.log('');
+            console.log(r.after.trimEnd());
+          }
+        }
+        if (!docs) {
+          if (!apply && r.changes.length) {
+            console.log('');
+            console.log('预览模式；加 --apply 写入。');
+          }
           return;
         }
-        console.log(`${apply ? '已迁移' : '迁移预览'} .workflow/program.yaml：`);
-        for (const c of r.changes) console.log(`  - ${c}`);
+        let d: ReturnType<typeof migrateDocs>;
+        try {
+          d = migrateDocs(wf.root, apply);
+        } catch (e) {
+          console.error((e as Error).message);
+          process.exitCode = 1;
+          return;
+        }
+        if (!d.actions.length && !d.conflicts.length && !d.warnings.length) {
+          console.log('docs 布局已是最新。');
+          return;
+        }
+        console.log('');
+        console.log(`${apply ? '已迁移' : 'docs 布局迁移预览'}：`);
+        for (const a of d.actions) {
+          const from = a.from ? `${a.from} → ` : '';
+          const to = a.to ?? '';
+          const detail = a.detail ? `（${a.detail}）` : '';
+          console.log(`  [${a.repo}] ${a.kind}: ${from}${to}${detail}`);
+        }
+        for (const w of d.warnings) console.log(`  WARN: ${w}`);
+        for (const c of d.conflicts) console.log(`  冲突: ${c}`);
+        if (d.conflicts.length) {
+          process.exitCode = 1;
+          return;
+        }
         if (!apply) {
           console.log('');
-          console.log(r.after.trimEnd());
-          console.log('');
-          console.log('预览模式；加 --apply 写入。');
+          console.log('预览模式；加 --apply 执行。');
         }
         return;
       }
@@ -455,15 +491,12 @@ async function main() {
         const id = positional[1];
         const answer = typeof flags.answer === 'string' ? flags.answer : '';
         if (!id || !answer) throw new Error('用法: mpt-workflow answer Q-001 --answer "..."');
-        const q = wf.findQuestion(id);
-        if (!q) throw new Error(`找不到 ${id}`);
-        withLock(wf.root, 'questions', () =>
-          updateQuestion(q.file, id, {
-            status: 'answered',
-            answer,
-            resolution: typeof flags.resolution === 'string' ? flags.resolution : undefined,
-          }),
-        );
+        const ok = wf.updateQuestionById(id, {
+          status: 'answered',
+          answer,
+          resolution: typeof flags.resolution === 'string' ? flags.resolution : undefined,
+        });
+        if (!ok) throw new Error(`找不到 ${id}`);
         console.log(`已回答 ${id}。记得回写 PLAN/TODO。`);
         return;
       }

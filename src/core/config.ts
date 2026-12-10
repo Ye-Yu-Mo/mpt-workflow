@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { normalizeDocLayout } from './doc-layout.js';
 import { ensureDir, exists, isDir, readText, realPath, writeAtomic } from './fsutil.js';
 import type { OrcaConfig, ProgramConfig, RepoConfig } from './types.js';
 
@@ -98,7 +99,13 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
     schema_version: Number.isFinite(version) && version > 0 ? version : SCHEMA_VERSION,
     program: cfg.program || path.basename(root),
     root,
-    repos: (cfg.repos || []).map((r) => ({ ...r })),
+    repos: (cfg.repos || []).map((r) => {
+      const out = { ...r };
+      const layout = normalizeDocLayout(out.doc_layout);
+      if (layout) out.doc_layout = layout;
+      else delete out.doc_layout;
+      return out;
+    }),
     phases: (cfg.phases || []).map((p) => ({
       ...p,
       id: p.id,
@@ -117,6 +124,7 @@ export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig
     governance:
       cfg.governance && typeof cfg.governance === 'object' ? { ...cfg.governance } : undefined,
     orca: normalizeOrca(cfg.orca),
+    doc_layout: normalizeDocLayout(cfg.doc_layout),
   };
 }
 
@@ -141,6 +149,7 @@ export function saveConfig(root: string, cfg: ProgramConfig): void {
       : {}),
     ...(cfg.governance !== undefined ? { governance: cfg.governance } : {}),
     ...(cfg.orca !== undefined ? { orca: cfg.orca } : {}),
+    ...(cfg.doc_layout !== undefined ? { doc_layout: cfg.doc_layout } : {}),
   };
 
   // Update only the keys that changed, so hand-written comments and unknown

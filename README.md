@@ -185,6 +185,20 @@ source checkout, `./scripts/demo.sh` does the same.
 | `.claude/settings.json` | only with `--install-hooks` |
 | `.git/hooks/pre-commit` | only with `--install-hooks` |
 
+### Document layout
+
+The default layout is **flat**: `PLAN.md` and `TODO-Mn.md` at the repo root,
+questions in `docs/agent-questions.md`. Set `doc_layout: docs` in
+`program.yaml` (program-wide, or on a single repo) to keep the same documents
+under `docs/` and to store one question per file in `docs/questions/`; the
+`docs/agent-questions.md` path then becomes a generated index. Formats, status
+labels and role ACLs do not change.
+
+```bash
+mpt-workflow migrate --docs            # preview (no writes)
+mpt-workflow migrate --docs --apply    # move files and set doc_layout
+```
+
 ## Roles
 
 | Role | Address | May write | Must not write |

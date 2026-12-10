@@ -66,7 +66,8 @@ agent_spawn(role="todo", repo="repo-a", milestone="M3",
 
 ## Lane lifecycle
 
-1. Plan writes and commits `PLAN.md` / `TODO-Mn.md` on canonical.
+1. Plan writes and commits `PLAN.md` / `TODO-Mn.md` on canonical (or
+   `docs/PLAN.md` / `docs/TODO-Mn.md` when `doc_layout: docs`).
 2. In TDD mode (the 1.14 default) plan spawns `test` red first, then `todo`
    green with `red_reviewed=true`; otherwise plan spawns `todo` directly.
 3. Worker `bootstrap` → `milestone_claim` → implement → `evidence_run` →

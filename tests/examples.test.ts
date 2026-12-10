@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from '../src/core/config.js';
+import { repoDocPaths } from '../src/core/doc-layout.js';
 import { listTodoFiles, parsePlan, parseTodo } from '../src/core/docs.js';
-import { parseQuestionsFile, questionsFile } from '../src/core/questions.js';
+import { parseRepoQuestions, questionsIndexFile } from '../src/core/questions.js';
 
 test('checked-in examples parse and point at real paths', () => {
   const examples = path.resolve('examples');
@@ -21,19 +22,20 @@ test('checked-in examples parse and point at real paths', () => {
 
     for (const repo of cfg!.repos) {
       const abs = path.join(root, repo.path);
+      const layout = repoDocPaths(cfg!, repo.id).layout;
       assert.ok(fs.existsSync(abs), `${repo.id}: path exists`);
-      assert.ok(parsePlan(abs), `${repo.id}: PLAN.md parses`);
+      assert.ok(parsePlan(abs, layout), `${repo.id}: PLAN parses (${layout})`);
 
-      for (const name of listTodoFiles(abs)) {
-        assert.ok(parseTodo(path.join(abs, name)), `${repo.id}/${name} parses`);
+      for (const name of listTodoFiles(abs, layout)) {
+        assert.ok(parseTodo(path.join(abs, ...name.split('/'))), `${repo.id}/${name} parses`);
       }
 
-      const qf = questionsFile(abs);
+      const qf = questionsIndexFile(abs, layout);
       if (fs.existsSync(qf)) {
-        const qs = parseQuestionsFile(qf, repo.id);
+        const qs = parseRepoQuestions(abs, layout, repo.id);
         assert.ok(
           qs.every((q) => q.id.startsWith('Q-')),
-          `${repo.id}: questions parse`,
+          `${repo.id}: questions parse (${layout})`,
         );
       }
     }

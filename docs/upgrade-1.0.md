@@ -42,6 +42,14 @@ No `PLAN.md`, `TODO-Mn.md` or `docs/agent-questions.md` rewrite is required.
 Running 1.0 on an unmigrated (0.x) workspace is supported too; the file gains
 `schema_version` on its next write.
 
+The optional `doc_layout: docs` layout is separate and never applied
+implicitly. To opt in later:
+
+```bash
+mpt-workflow migrate --docs            # preview
+mpt-workflow migrate --docs --apply    # move PLAN/TODO/questions, set doc_layout
+```
+
 ## 4. Verify
 
 ```bash

@@ -13,6 +13,7 @@ synthetic `infra` deployment repo.
 | [minimal](minimal/) | One repo, two milestones, a question board and evidence shape |
 | [multi-repo](multi-repo/) | Two repos advancing in parallel, umbrella contract docs |
 | [rust](rust/) | A Rust crate with `cargo test`, Cargo ACL entries and acceptance |
+| [docs-layout](docs-layout/) | `doc_layout: docs`: PLAN/TODO under `docs/`, one file per question plus a generated index |
 | [ops](ops/) | A dedicated ops repo: packaging, deploy, smoke, rollback, run summaries and decisions |
 
 Start with `minimal`:
