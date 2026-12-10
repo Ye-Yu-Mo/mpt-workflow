@@ -193,7 +193,7 @@ export class Workflow {
     if (!loaded) throw new Error(`未找到 ${path.join(this.root, '.workflow/program.yaml')}`);
     this.cfg = loaded;
     this.lanes = new LaneStore(this.root);
-    this.orcaAgents = new OrcaAgentRegistry(this.root);
+    this.orcaAgents = new OrcaAgentRegistry(this.root, this.cfg.orca);
     this.trackConfigState();
   }
 

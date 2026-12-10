@@ -263,7 +263,10 @@ export class OrcaAgentRegistry {
   root: string;
   file: string;
 
-  constructor(root: string) {
+  constructor(
+    root: string,
+    private cfg?: OrcaConfig,
+  ) {
     this.root = root;
     this.file = path.join(orcaRuntimeDir(root), 'agents.json');
   }
@@ -338,13 +341,30 @@ export class OrcaAgentRegistry {
     ) {
       return null;
     }
-    // A supervised worker owns its actor while it is alive; the binding is
-    // refreshed by tool activity, and a dead dispatch expires after a day so
-    // an orphaned binding does not block the actor forever.
-    const seen = new Date(existing.last_seen || existing.last_seen).getTime();
-    const ttl = existing.dispatch ? DISPATCH_CONFLICT_TTL_MS : CONFLICT_TTL_MS;
-    if (Number.isFinite(seen) && Date.now() - seen > ttl) return null;
+    const seen = new Date(existing.last_seen || '').getTime();
+    if (Number.isFinite(seen)) {
+      const age = Date.now() - seen;
+      if (existing.dispatch) {
+        // A supervised worker owns its actor while it is alive. It emits no
+        // tool chatter, so a long TTL avoids mistaking a busy worker for an
+        // orphan; past the ordinary TTL, ask Orca whether it still exists.
+        if (age > DISPATCH_CONFLICT_TTL_MS) return null;
+        if (age > CONFLICT_TTL_MS && !this.dispatchIsLive(existing.dispatch)) return null;
+      } else if (age > CONFLICT_TTL_MS) {
+        return null;
+      }
+    }
     return existing;
+  }
+
+  /** Fail safe: if Orca cannot answer, keep the binding. */
+  private dispatchIsLive(dispatch: string): boolean {
+    if (!orcaEnabled(this.cfg)) return true;
+    const info = showWorker(dispatch, this.cfg);
+    if (!info.ok) return true;
+    return /"state"\s*:\s*"(working|running|busy|needs_input|waiting|queued)"/i.test(
+      JSON.stringify(info.json ?? {}),
+    );
   }
 
   reserve(res: Omit<Reservation, 'id' | 'created_at'>): Reservation {

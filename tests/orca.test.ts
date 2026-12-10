@@ -14,6 +14,7 @@ import {
   writeRootPointer,
 } from '../src/core/config.js';
 import { excludeFromGit, init } from '../src/core/init.js';
+import { OrcaAgentRegistry } from '../src/core/orca.js';
 import type { OrcaConfig } from '../src/core/types.js';
 import { Workflow } from '../src/core/workflow.js';
 import { buildTools, invokeTool } from '../src/mcp/server.js';
@@ -83,6 +84,7 @@ if (args[0] === 'orchestration' && args[1] === 'worker-start') {
   out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term-fake-1' } } } });
 }
 if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
+if (args[0] === 'orchestration' && args[1] === 'worker-show') out({ ok: true, result: { worker: { state: process.env.FAKE_WORKER_STATE || 'stopped' } } });
 if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
 if (args[0] === 'worktree' && args[1] === 'create') {
   out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
@@ -1313,4 +1315,40 @@ test('lane_merge aborts when the regression stages content', async () => {
   );
   assert.throws(() => wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }), /暂存区/);
   assert.equal(git(repoAbs, ['status', '--porcelain']).trim(), '');
+});
+
+test('a stale dispatch binding is freed when Orca reports the worker dead', () => {
+  const { root } = repoFixture();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-orca-cli-'));
+  const bin = fakeOrca(dir);
+  const reg = new OrcaAgentRegistry(root, { enabled: true, cli: bin });
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  reg.bind({
+    actor: 'todo@repo-a/M1',
+    role: 'todo',
+    dispatch: 'd-old',
+    session: 's1',
+    last_seen: hourAgo,
+  });
+  const prevNoOrca = process.env.MPT_NO_ORCA;
+  const prevCli = process.env.ORCA_CLI_COMMAND;
+  const prevState = process.env.FAKE_WORKER_STATE;
+  delete process.env.MPT_NO_ORCA;
+  process.env.ORCA_CLI_COMMAND = bin;
+  try {
+    process.env.FAKE_WORKER_STATE = 'stopped';
+    assert.equal(reg.conflict('todo@repo-a/M1', 's2'), null);
+    process.env.FAKE_WORKER_STATE = 'working';
+    const live = reg.conflict('todo@repo-a/M1', 's2');
+    assert.ok(live);
+    assert.equal(live?.dispatch, 'd-old');
+  } finally {
+    if (prevNoOrca === undefined) delete process.env.MPT_NO_ORCA;
+    else process.env.MPT_NO_ORCA = prevNoOrca;
+    if (prevCli === undefined) delete process.env.ORCA_CLI_COMMAND;
+    else process.env.ORCA_CLI_COMMAND = prevCli;
+    if (prevState === undefined) delete process.env.FAKE_WORKER_STATE;
+    else process.env.FAKE_WORKER_STATE = prevState;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
