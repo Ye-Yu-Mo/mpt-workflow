@@ -70,6 +70,16 @@ output is human-facing and may be reworded; agents must not parse it.
 | `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha` |
 | `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
 
+**Orca and TDD.** `test` is a first-class role, but the TDD flow is a 1.14
+preview: with `orca.tdd: true` (1.13 default `false`), `plan` spawns `test` to
+write red tests, then `todo` to implement, then `test` again to verify; `test`
+writes only tests and never accepts its own work. With the default off, `todo`
+keeps the classic claim → complete → accept flow and `test` is only used when
+explicitly spawned. `agent_spawn` and `agent_stop` require Orca
+(`MPT_NO_ORCA=1` forces the disabled path); `agent_status` then reports the
+disabled state. `lane_merge` and `lane_release` operate on recorded lane state.
+Outside Orca, the queue + dashboard relay are unchanged.
+
 New optional inputs may be added in a minor release. New tools may be added.
 Renaming or removing a tool/field requires a major release and an alias period.
 
@@ -113,12 +123,18 @@ orca?:                     # optional; Orca control-plane integration
   lanes?: boolean
   lanes_for_ops?: boolean
   auto_add_repos?: boolean
-  tdd?: boolean
+  tdd?: boolean            # default false in 1.13; true enables the 1.14 preview
   spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
-            todo?: worker|lane; worktree?: current|lane; keep_open?: boolean }
-  mail?: { type?: question|handoff|status; priority_blocking?: high|urgent }
+            todo?: worker|lane; worktree?: current|lane; keep_open?: boolean;
+            timeout_ms?: number }
+  mail?: { type?: question|handoff|status; priority_blocking?: high|urgent;
+           timeout_ms?: number }
   timeout_ms?: number
 ```
+
+`orca.timeout_ms` bounds Orca CLI calls. `spawn.timeout_ms` and
+`mail.timeout_ms` are accepted by the normalizer but are not currently read;
+they are reserved for later use.
 
 - `root` is runtime state, not configuration; it is not written back.
 - Unknown keys and hand-written comments are preserved on mutation.
@@ -152,7 +168,8 @@ Commands, positional arguments and flags are frozen:
 `init`, `status`, `next`, `doctor`, `migrate`, `gc`, `questions`, `answer`,
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
 `approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
-`commit`, `role`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
+`commit`, `role`, `orca` (`orca status`, `orca stop`,
+`orca lane list|merge|release`), `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.
 
 Exit codes: `0` success, non-zero failure. `hook pretool` and
@@ -164,6 +181,11 @@ are additive; boolean flags accept `--flag`, `--flag=false` and `--flag false`.
 
 - Environment: `WF_ROLE`, `WF_REPO`; `WF_SESSION` optionally pins the session
   key; `WF_ALLOW_COMMIT=1` is the explicit pre-commit escape hatch.
+- Orca detection: with `orca.enabled: auto` (the default), `ORCA_CLI_COMMAND`,
+  `ORCA_TERMINAL_HANDLE`, `ORCA_AGENT_PANE` / `ORCA_PANE_KEY` or
+  `ORCA_WORKSPACE_ID` enables Orca; `MPT_NO_ORCA=1` disables it.
+  `orca.cli` / `ORCA_CLI_COMMAND` selects the CLI (`orca-ide` on Linux when
+  unset).
 - Session identity: each session's role/repo lease is stored under
   `.workflow/runtime/sessions/` keyed by `WF_SESSION`, Claude Code's
   `CLAUDE_CODE_SESSION_ID`, or a generated MCP connection key. There is no
@@ -173,7 +195,10 @@ are additive; boolean flags accept `--flag`, `--flag=false` and `--flag false`.
   allow / 1 block).
 - On-disk: `<root>/.workflow/program.yaml` and `<root>/.workflow/runtime/` (the
   runtime layout is internal and may change; only the directory boundary is
-  promised).
+  promised). Lane worktrees carry `.mpt-root` (umbrella root pointer) and
+  `.mpt-lane.json` (root/repo/milestone/lane id/actor/worktree id/branch);
+  lane records live under `.workflow/runtime/lanes/` and Orca bindings under
+  `.workflow/runtime/orca/`, all internal.
 - Dashboard and its HTTP API are **not** a public API; they may change with the
   UI.
 

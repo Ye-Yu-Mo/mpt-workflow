@@ -197,11 +197,17 @@ source checkout, `./scripts/demo.sh` does the same.
 | `user` | `user` | everything (final authority) | — |
 
 On Orca, the delegation ladder is enforced: `main` spawns only `plan`/`ops`;
-`plan` spawns `todo`/`test` in its own repo. A `test` worker writes red tests,
-`todo` implements to green, and `test` reruns acceptance tests; `plan` still
-signs off `milestone_accept`. Each milestone can run in its own worktree lane.
+`plan` spawns `todo`/`test` in its own repo. The `test` role and the TDD flow
+(red → green → verify) are a **1.14 preview**, behind `orca.tdd: true`; the 1.13
+default is the classic `todo` claim → implement → complete → accept path. The
+test role itself is available for explicit use, and `plan` still signs off
+`milestone_accept`. Each milestone can run in its own worktree lane.
 
-## Orca orchestration and TDD lanes
+## Orca orchestration and worktree lanes
+
+1.13 ships Orca orchestration, worktree lanes and documentation Phase 1
+(`docs/decisions`, `docs/proposals`, `docs/milestones`, ACL/owner rules). TDD is
+a 1.14 preview and is off by default (`orca.tdd: false`).
 
 When a session runs under [Orca](https://orca.stably.ai), mpt uses Orca as the
 control plane and keeps Markdown as the state plane:
@@ -221,20 +227,57 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 - `agent_spawn(role="todo"|"test", repo, milestone)` creates/reuses one git
   worktree lane per milestone. The lane carries its own branch, evidence,
   approval snapshot and commit; `status` overlays lane state on canonical.
-- TDD is the default when `orca.tdd: true`: test red → todo green → test verify
-  → plan accept → user-approved commit → `lane_merge` → `lane_release`.
+  The worktree gets `.mpt-root` (the umbrella root) and `.mpt-lane.json`
+  (root/repo/milestone/lane id/actor/worktree id/branch), so hooks, MCP and the
+  CLI resolve the umbrella and lane from inside it. Both files are excluded
+  from git. One open lane is allowed per `(repo, milestone)`; the status overlay
+  prefers the lane's TODO until the lane is merged.
+- TDD is a 1.14 preview behind `orca.tdd: true`: test red → todo green → test
+  verify → plan accept → user-approved commit → `lane_merge` → `lane_release`.
+  With the 1.13 default (`false`), `todo` keeps the classic claim → implement →
+  complete → accept flow and `test` is only used when explicitly spawned.
 - `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
-  a cross-Run refusal falls back to asking the parent plan.
+  a cross-Run refusal falls back to asking the parent plan. `agent_status`
+  lists bindings, lanes and Orca workers; `lane_merge` (main/user) merges the
+  lane branch into canonical; `lane_release` removes the worktree and branch.
 
 Enable/disable in `.workflow/program.yaml`:
 
 ```yaml
 orca:
-  enabled: auto        # auto | true | false
-  hierarchy: strict    # strict | legacy
-  lanes: true
-  tdd: true
+  enabled: auto          # auto | true | false; auto detects Orca env vars
+  cli: orca              # optional CLI override
+  environment: local     # Orca environment selector
+  hierarchy: strict      # strict | legacy
+  lanes: true            # per-milestone worktree lanes for todo/test
+  lanes_for_ops: false   # never lane the ops repo unless explicitly enabled
+  auto_add_repos: true   # run `orca repo add` for an unregistered canonical
+  tdd: false             # 1.14 preview; 1.13 default is the classic flow
+  spawn:                 # defaults for agent_spawn
+    agent: claude
+    worktree: lane       # current | lane
+    keep_open: true      # plan/ops; todo/test always release
+  mail:
+    type: question
+    priority_blocking: high
+  timeout_ms: 20000      # default Orca CLI timeout
 ```
+
+Set `MPT_NO_ORCA=1` to disable Orca detection entirely (tests and offline
+sessions): mail stays in the mpt queue and `agent_spawn` refuses. The
+project-level `orca.enabled: false` has the same effect; `enabled: true` skips
+environment detection.
+
+`scripts/orca-smoke.mjs` is a dependency-free disposable smoke for the Orca
+repo/worktree/worker primitives. It dry-runs by default and only mutates Orca
+state with `--live` (explicit approval; it starts one trivial worker):
+
+```bash
+node scripts/orca-smoke.mjs          # print the plan and commands, touch nothing
+node scripts/orca-smoke.mjs --live   # disposable temp repo/worktree/worker
+```
+
+See [docs/orca-smoke.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/orca-smoke.md).
 
 Outside Orca, nothing changes: the queue + dashboard relay remain the
 fallback.
@@ -634,6 +677,7 @@ npm run format      # Biome: write safe fixes
 npm test            # runs the node:test suites via tsx
 npm run bench       # synthetic multi-repo/message load test (docs/performance.md)
 npm run build       # tsc + copies the dashboard assets into dist/
+node scripts/orca-smoke.mjs  # Orca smoke: dry run by default (docs/orca-smoke.md)
 ```
 
 See [CONTRIBUTING.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/CONTRIBUTING.md) for the full workflow, and
