@@ -83,9 +83,9 @@ Three principles:
    `Edit`/`Write`, which never touches MCP. Real enforcement is a
    `PreToolUse` hook (blocks out-of-role writes and `git push`) plus a
    `pre-commit` hook (scope check).
-3. **main/user approve, the machine remembers.** Commits use a one-shot
-   approval bound to an immutable staged snapshot; alerts and status survive
-   restarts and new sessions.
+3. **main approves routinely, user is the exception, the machine remembers.**
+   Commits use a one-shot approval bound to an immutable staged snapshot;
+   alerts and status survive restarts and new sessions.
 
 ## Requirements
 
@@ -211,7 +211,14 @@ mpt-workflow migrate --docs --apply    # move files and set doc_layout
 | `user` | `user` | everything (final authority) | — |
 
 On Orca, the delegation ladder is enforced: `main` spawns only `plan`/`ops`;
-`plan` spawns `todo`/`test` in its own repo. In 1.14 the `test` role and the
+`plan` spawns `todo`/`test` in its own repo. Messages and questions follow the
+same **strict** ladder: `todo`/`test` only reach `plan@same-repo`, `plan`
+reaches `main` or `todo`/`test@same-repo`, `ops` reaches `main`, and cross-repo
+traffic goes through `main`. Only a blocking or incident escalation may go
+`todo`/`test -> main` directly. This is the default whenever Orca is enabled;
+set `orca.hierarchy: legacy` to opt out. `main` makes the vast majority of
+routine commit/ops approvals (including its own); `user` is the explicit
+exception path. In 1.14 the `test` role and the
 TDD flow (red → green → verify → commit) are the normal flow for non-ops
 milestones and are **on by default**; the classic `todo` claim → implement →
 complete → accept path is used when TDD is disabled. `orca.tdd: false` turns
@@ -298,6 +305,14 @@ sessions): mail stays in the mpt queue and `agent_spawn` refuses. The
 project-level `orca.enabled: false` has the same effect; `enabled: true` skips
 environment detection.
 
+When Orca is enabled, the message hierarchy defaults to **strict** even if the
+`orca:` block is absent; `hierarchy: legacy` is the explicit opt-out. Routine
+commit/ops approvals are `main`'s job (including self-approval); `user` is the
+exception path for production ops, protected paths and contract changes. Agents
+cannot use direct Orca CLI mutations—only `worker_done`, `orchestration
+reply/check` and read-only queries are allowed; everything else goes through the
+mpt tools.
+
 `scripts/orca-smoke.mjs` is a dependency-free disposable smoke for the Orca
 repo/worktree/worker primitives. It dry-runs by default and only mutates Orca
 state with `--live` (explicit approval; it starts one trivial worker):
@@ -336,7 +351,10 @@ session.
 
 `status` reports **当前会话** (this session's role/repo), every repo's state, and
 the loaded `program.yaml` version hash and timestamp. Repos advance in parallel;
-there is no global active-repo lock. `program.yaml` is reloaded when its
+there is no global active-repo lock. `status` defaults to active/unfinished
+milestones; pass `full=true` (MCP) or `--full` (CLI) for the complete history.
+`next` surfaces every active milestone and prefers `implementing`/`review` work
+over a TODO-less planned backlog row. `program.yaml` is reloaded when its
 mtime/size changes, so another agent's edit is visible without restarting the
 server.
 
@@ -348,8 +366,8 @@ todo   milestone_claim(M3)
 todo   ... code ...
 todo   evidence_run("cargo test --workspace --locked")
 todo   milestone_complete(M3)     → plan sees it in status/next
-plan   milestone_accept(M3)       → main/user see it in status/next
-main/user reviews the diff, clicks Approve or calls approve_commit
+plan   milestone_accept(M3)       → main sees it in status/next
+main   reviews the diff, clicks Approve or calls approve_commit (user: exception)
 agent  commit_request → commit    (local commit; main may push/merge)
 ```
 
@@ -363,7 +381,8 @@ based on derived state. Evidence is written to the tracked
 ```
 agent: commit_request(message="feat: ...")
    → builds a review snapshot in a temporary index, returns a one-shot approval id
-main/user: approve in the dashboard, `mpt-workflow approve ...`, or MCP `approve_commit`
+main: approve in the dashboard, `mpt-workflow approve ...`, or MCP `approve_commit`
+       (routine approvals are main's; `user` is the exception path)
        (or `mpt-workflow cancel ap-xxx --reason "..."` to retire it)
 agent: commit(approval="ap-xxx")   (MCP tool)
    → applies the snapshot; if HEAD moved, only disjoint files may proceed
@@ -529,7 +548,7 @@ milestone state live in the dashboard, `status`, `next` and `questions`.
 
 ```text
 todo → plan@same-repo   "API behavior is inconsistent; need a decision"
-todo → main             "build environment is broken; cannot continue"
+todo → main (blocking)  "build environment is broken; cannot continue"   # escalation only
 ops  → main             "deploy failed and rolled back"
 main → any agent        "pause this milestone and handle the incident"
 ```
@@ -554,9 +573,16 @@ mpt-workflow watch --role main
   question file.
 - **Expiry.** Blocking alerts expire after 45 minutes by default and escalate
   to `main`.
-- **Send ACL.** `plan → main` or `todo@same-repo`; `todo → plan@same-repo` or
-  `main`; `ops → main`; `main`/`user` may alert any agent. No role can message
-  `user`. Cross-repo traffic goes through `main`.
+- **Send ACL.** Strict when Orca is enabled: `plan → main` or
+  `todo`/`test@same-repo`; `todo`/`test → plan@same-repo`; `ops → main`;
+  `main`/`user` may alert any agent. A `todo`/`test -> main` message is allowed
+  only as a blocking or incident escalation. No role can message `user`.
+  Cross-repo traffic goes through `main`.
+- **Direct Orca CLI** is restricted for agents: only `worker_done`,
+  `orchestration reply/check` and read-only queries are allowed. Mutations
+  (`send` of other types, `worker-start/stop/release`, `worktree` changes,
+  `repo add`) must go through the mpt tools, so the strict ladder and approval
+  queue cannot be bypassed.
 - **Waking another agent.** An interactive Claude Code session cannot be
   injected with text from this process. Use the dashboard **relay station**: it
   groups pending alerts per recipient and generates a prompt with the bootstrap

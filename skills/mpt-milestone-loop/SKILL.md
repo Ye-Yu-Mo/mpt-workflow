@@ -181,6 +181,10 @@ send_message(to="main", kind="alert", subject="M8 ready to deploy",
 
 ## Questions and alerts
 
+- Strict ladder: `todo`/`test` only message or ask `plan@same-repo`; `plan`
+  reaches `main` or `todo`/`test@same-repo`; `ops` reaches `main`. A
+  `todo`/`test → main` message is allowed only as a blocking/incident
+  escalation. Direct `orca` CLI sends are refused; use `send_message`.
 - Receiving an alert: `read_message(id)` -> `ack_message(id)` first. A blocking
   alert remains a stop condition until acked.
 - A decision needs a user: `ask(to="user", blocking=true)`. The dashboard shows

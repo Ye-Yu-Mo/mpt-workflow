@@ -1237,6 +1237,10 @@
           "repo": {
             "description": "只看某个仓库",
             "type": "string"
+          },
+          "full": {
+            "description": "展开全部里程碑（默认只显示活跃/未完成）",
+            "type": "boolean"
           }
         }
       }

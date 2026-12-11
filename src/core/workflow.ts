@@ -5,7 +5,13 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { checkAcl } from './acl.js';
 import { type Actor, actorKey, sessionTitle } from './actors.js';
-import { gitMutationReason, opsMutationMessage, opsMutationReason } from './command-guard.js';
+import {
+  gitMutationReason,
+  opsMutationMessage,
+  opsMutationReason,
+  orcaMutationMessage,
+  orcaMutationReason,
+} from './command-guard.js';
 import {
   configPath,
   evidenceDir,
@@ -172,6 +178,7 @@ import type {
   LaneState,
   MilestoneLaneInfo,
   MilestoneState,
+  MilestoneStatus,
   NextAction,
   ProgramConfig,
   ProgramStatus,
@@ -188,6 +195,55 @@ export interface RepoRef {
 }
 
 const MS_ID_RE = /^M\d+$/;
+
+/**
+ * Work priority for an in-flight milestone. Active implementation is more
+ * urgent than review, then rework/ready; a planned milestone with a TODO is
+ * more actionable than a backlog row without one. PLAN order is the tie-break
+ * so an explicit plan order still wins inside the same status.
+ */
+const WORK_RANK: Record<MilestoneStatus, number> = {
+  implementing: 0,
+  review: 1,
+  rejected: 2,
+  todo_ready: 3,
+  planned: 4,
+  accepted: 6,
+  committed: 7,
+};
+
+export function milestoneWorkRank(m: Pick<MilestoneState, 'status' | 'todoFile'>): number {
+  if (m.status === 'planned') return m.todoFile ? 4 : 5;
+  return WORK_RANK[m.status];
+}
+
+function milestoneNumber(id: string): number {
+  return Number(/\d+/.exec(id)?.[0] ?? Number.MAX_SAFE_INTEGER);
+}
+
+export function sortMilestonesForWork<T extends MilestoneState>(
+  milestones: T[],
+  planOrder: string[] = [],
+): T[] {
+  const order = new Map(planOrder.map((id, i) => [id, i]));
+  return [...milestones].sort((a, b) => {
+    const ra = milestoneWorkRank(a);
+    const rb = milestoneWorkRank(b);
+    if (ra !== rb) return ra - rb;
+    const oa = order.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+    const ob = order.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
+    return milestoneNumber(a.id) - milestoneNumber(b.id);
+  });
+}
+
+export function pickCurrentMilestone<T extends MilestoneState>(
+  milestones: T[],
+  planOrder: string[] = [],
+): T | null {
+  const unfinished = milestones.filter((m) => !['accepted', 'committed'].includes(m.status));
+  return sortMilestonesForWork(unfinished, planOrder)[0] ?? null;
+}
 
 export class Workflow {
   root: string;
@@ -330,6 +386,16 @@ export class Workflow {
     };
   }
 
+  /**
+   * Effective message hierarchy. Orca enabled defaults to `strict` (the
+   * documented main -> plan -> todo ladder); `orca.hierarchy: legacy` is the
+   * explicit opt-out. Outside Orca the queue/relay keeps the legacy matrix.
+   */
+  hierarchyMode(): 'strict' | 'legacy' {
+    if (!this.orcaIsEnabled()) return 'legacy';
+    return this.cfg.orca?.hierarchy === 'legacy' ? 'legacy' : 'strict';
+  }
+
   /** Message store for this program (lazy). */
   get msgs(): MessageStore {
     if (!this._msgs) {
@@ -337,7 +403,7 @@ export class Workflow {
         root: this.root,
         project: this.cfg.program,
         repos: this.cfg.repos.map((r) => r.id),
-        strict: this.cfg.orca?.hierarchy === 'strict',
+        strict: this.hierarchyMode() === 'strict',
       });
     }
     return this._msgs;
@@ -1925,7 +1991,7 @@ export class Workflow {
         };
       });
 
-    const current = milestones.find((m) => !['accepted', 'committed'].includes(m.status)) || null;
+    const current = pickCurrentMilestone(milestones, plan?.milestoneIds ?? []);
 
     const questions = this.repoQuestions(id);
 
@@ -2522,9 +2588,9 @@ export class Workflow {
         if (tdd && lane.tdd_phase === 'commit' && m.status === 'accepted') {
           out.push({
             ...base,
-            actor: 'user',
+            actor: 'main',
             action: `评审并 commit ${m.id}`,
-            detail: `${repoId}/${m.id} lane ${lane.lane_id}：等待 todo commit_request 后批准`,
+            detail: `${repoId}/${m.id} lane ${lane.lane_id}：等待 todo commit_request 后批准；main 可自批，user 仅例外`,
           });
           continue;
         }
@@ -2585,14 +2651,13 @@ export class Workflow {
       );
       if (pendingCommit.length) {
         out.push({
-          actor: 'user',
+          actor: 'main',
           action: '评审并 commit',
-          detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交`,
+          detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交；main 可自批，user 仅例外`,
           repo: repoId,
           milestone: pendingCommit[pendingCommit.length - 1].id,
           blocking: false,
         });
-        continue;
       }
 
       if (repo.milestones.length === 0) {
@@ -2606,91 +2671,107 @@ export class Workflow {
         continue;
       }
 
-      const m = repo.currentMilestone;
-      if (!m) {
-        out.push({
-          actor: 'main',
-          action: '仓内里程碑收尾',
-          detail: `${repoId} 所有 M 已验收；确认后进入阶段验收`,
-          repo: repoId,
-          blocking: false,
-        });
+      // Surface every active milestone, not just the numerically first one.
+      // A planned row without a TODO is backlog: it gets an action only when it
+      // is the best available work, so it cannot hide an implementing/review M.
+      const work = sortMilestonesForWork(
+        repo.milestones.filter(
+          (x) => !['accepted', 'committed'].includes(x.status) && !laneMilestones.has(x.id),
+        ),
+        repo.plan?.milestoneIds ?? [],
+      );
+      const currentWork = work[0] ?? null;
+      if (!currentWork) {
+        if (!pendingCommit.length && laneMilestones.size === 0) {
+          out.push({
+            actor: 'main',
+            action: '仓内里程碑收尾',
+            detail: `${repoId} 所有 M 已验收；确认后进入阶段验收`,
+            repo: repoId,
+            blocking: false,
+          });
+        }
         continue;
       }
-      if (laneMilestones.has(m.id)) continue;
 
       const worker: Role = this.repoIsOps(repoId) ? 'ops' : 'todo';
       const planner: Role = this.repoIsOps(repoId) ? 'ops' : 'plan';
-      const base = { repo: repoId, milestone: m.id, blocking: false };
-      switch (m.status) {
-        case 'planned':
-          out.push({
-            ...base,
-            actor: planner,
-            action: `写 TODO-${m.id}.md`,
-            detail: `${repoId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
-          });
-          break;
-        case 'todo_ready':
-          if (this.tddEnabled(repoId, m.id)) {
-            out.push({
-              ...base,
-              actor: this.repoIsOps(repoId) ? 'user' : planner,
-              action: `spawn test（red）${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」TDD：先由 test 写 red tests，再 agent_spawn(todo, milestone="${m.id}")`,
-            });
-          } else {
+      const pushWork = (m: MilestoneState, isCurrent: boolean): void => {
+        const base = { repo: repoId, milestone: m.id, blocking: false };
+        switch (m.status) {
+          case 'planned':
+            if (!isCurrent) return;
+            if (m.todoFile) {
+              out.push({
+                ...base,
+                actor: worker,
+                action: `claim 并实现 ${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TODO 已存在；先 claim 再实现`,
+              });
+            } else {
+              out.push({
+                ...base,
+                actor: planner,
+                action: `写 TODO-${m.id}.md`,
+                detail: `${repoId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
+              });
+            }
+            break;
+          case 'todo_ready':
+            if (this.tddEnabled(repoId, m.id)) {
+              out.push({
+                ...base,
+                actor: this.repoIsOps(repoId) ? 'user' : planner,
+                action: `spawn test（red）${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TDD：先由 test 写 red tests，再 agent_spawn(todo, milestone="${m.id}")`,
+              });
+            } else {
+              out.push({
+                ...base,
+                actor: worker,
+                action: `claim 并实现 ${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TODO 已就绪`,
+              });
+            }
+            break;
+          case 'implementing':
             out.push({
               ...base,
               actor: worker,
-              action: `claim 并实现 ${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」TODO 已就绪`,
+              action: `实现并用 evidence_run 记录证据`,
+              detail: `${repoId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
             });
-          }
-          break;
-        case 'implementing':
-          out.push({
-            ...base,
-            actor: worker,
-            action: `实现并用 evidence_run 记录证据`,
-            detail: `${repoId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
-          });
-          break;
-        case 'review':
-          if (this.tddEnabled(repoId, m.id)) {
+            break;
+          case 'review':
+            if (this.tddEnabled(repoId, m.id)) {
+              out.push({
+                ...base,
+                actor: this.repoIsOps(repoId) ? 'user' : planner,
+                action: `spawn test（verify）${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TDD：todo 已 complete；先由 test 跑验收测试，再由 plan accept/reject`,
+              });
+            } else {
+              out.push({
+                ...base,
+                actor: this.repoIsOps(repoId) ? 'main' : 'plan',
+                action: `验收 ${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
+              });
+            }
+            break;
+          case 'rejected':
             out.push({
               ...base,
-              actor: this.repoIsOps(repoId) ? 'user' : planner,
-              action: `spawn test（verify）${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」TDD：todo 已 complete；先由 test 跑验收测试，再由 plan accept/reject`,
+              actor: worker,
+              action: `按打回意见返工 ${m.id}`,
+              detail: `${repoId} / ${m.id}「${m.title}」已被打回`,
             });
-          } else {
-            out.push({
-              ...base,
-              actor: this.repoIsOps(repoId) ? 'main' : 'plan',
-              action: `验收 ${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
-            });
-          }
-          break;
-        case 'rejected':
-          out.push({
-            ...base,
-            actor: worker,
-            action: `按打回意见返工 ${m.id}`,
-            detail: `${repoId} / ${m.id}「${m.title}」已被打回`,
-          });
-          break;
-        case 'accepted':
-        case 'committed':
-          out.push({
-            ...base,
-            actor: 'user',
-            action: '评审并通过 commit',
-            detail: `${repoId} / ${m.id} 已验收，等待用户 review diff 后提权提交`,
-          });
-          break;
-      }
+            break;
+          default:
+            return;
+        }
+      };
+      for (let i = 0; i < work.length; i++) pushWork(work[i], i === 0);
     }
 
     if (repos.length === 0) {
@@ -3300,6 +3381,8 @@ export class Workflow {
     if (role !== 'user') {
       const mutation = opsMutationReason(command);
       if (mutation) throw new Error(opsMutationMessage(mutation.reason));
+      const orcaMutation = orcaMutationReason(command);
+      if (orcaMutation) throw new Error(orcaMutationMessage(orcaMutation));
     }
     // evidence_run must never become an unapproved commit channel. The
     // pre-commit WF_EVIDENCE_RUN marker is the backstop for shell wrappers.
@@ -4822,6 +4905,17 @@ export class Workflow {
               hint: '在 Orca 终端/chat 内 bootstrap，或显式传 mailbox="term_..."',
             },
       );
+      const mode = this.hierarchyMode();
+      push({
+        level: mode === 'strict' ? 'OK' : 'WARN',
+        code: 'orca-hierarchy',
+        message:
+          mode === 'strict'
+            ? '消息层级 strict（main → plan → todo）'
+            : 'Orca 已启用但消息层级为 legacy',
+        hint:
+          mode === 'strict' ? undefined : '严格阶梯请设置 orca.hierarchy: strict（或删除 legacy）',
+      });
       for (const lane of this.lanes.open()) {
         if (!lane.worktree_abs || !exists(lane.worktree_abs)) {
           push({

@@ -141,9 +141,13 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 - **blocking**：未 ack 时接收方不能 `milestone_claim/complete/accept/reject`；`next` 会把它排在最前。
 - **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 main。
 - **幂等**：带 `idempotency_key` 的重复发送只产生一条。
-- **ACL**：`plan → main` 或 `todo@同仓`；`todo → plan@同仓` 或 `main`；
-  `ops → main`；`main`/`user` 可发给任意 agent。跨仓必须经 main。
-  任何角色都不能给 user 发消息。
+- **ACL（严格阶梯）**：Orca 启用时默认 strict：`plan → main` 或 `todo@同仓`；
+  `todo`/`test → plan@同仓`；`ops → main`；`main`/`user` 可发给任意 agent。
+  `todo`/`test → main` 只允许 blocking 或 incident 升级。跨仓必须经 main。
+  任何角色都不能给 user 发消息。`orca.hierarchy: legacy` 可显式退回旧行为。
+- **直接 Orca CLI 受限**：agent 只允许 `worker_done`、`orchestration reply/check`
+  和只读查询；其他 send、worker-start/stop/release、worktree 变更、repo add
+  必须走 mpt 工具，避免绕过阶梯和审批。
 - **唤醒另一个 agent**：交互式 Claude Code 会话无法被本进程注入文本。用看板
   **中转站**：它按收件人汇总未处理的 alert，并生成含 bootstrap、消息 ID、ack
   步骤的提示词，复制到对应会话即可。
@@ -177,11 +181,13 @@ claim/complete/accept/reject。
 
 ### 2. 主 agent（main）
 
-- `status` / `next` / `doctor` —— 全局视图。
+- `status` / `next` / `doctor` —— 全局视图。`status` 默认只展开活跃/未完成里程碑；MCP 用 `full=true`、CLI 用 `--full` 展开全部。`next` 会列出所有活跃里程碑，并优先 implementing/review，而不是没有 TODO 的 planned backlog。
 - `phase_update(phase="P2")` —— 更新阶段状态。阶段之间仍然串行，仓库之间不设锁；多个仓可以同时开发。
 - `ask(to="user", ...)` —— 需要用户拍板时提问。
 - 写伞仓 `docs/`、`CLAUDE.md`、`decisions` —— 直接用 Edit/Write，不需要经过工具。
-- 提交伞仓文档：`commit_request(repo="root")` → main/user 批准（可自批）→ `commit(repo="root")`。
+- 提交伞仓文档：`commit_request(repo="root")` → main 批准（可自批；user 为例外）→ `commit(repo="root")`。
+- **严格阶梯**：只接受 plan/ops 的汇报；todo/test 只能经 plan 中转，仅 blocking/incident 可直达 main。
+- **main 承担绝大多数批准**：routine commit/ops 可自批；user 只处理生产 ops、受保护路径、契约变更等显式例外。
 - 可批准 commit/ops（含自批）、普通 `git push`、`git merge` 和 `gh pr merge`；`--force` push 会被拒绝。
 - **不写源码**（hook 会拦）。
 
@@ -302,6 +308,10 @@ orca:
 `MPT_NO_ORCA=1` 会完全关闭 Orca 探测（测试/离线）：消息留在 mpt 队列，
 `agent_spawn` 直接拒绝。项目级 `orca.enabled: false` 效果相同；
 `orca.enabled: true` 跳过环境探测。
+
+Orca 启用时，消息层级默认 **strict**，即使没有写 `orca:` 块；`hierarchy: legacy`
+是显式退出。routine commit/ops 由 main 批准（含自批），user 只处理例外。agent
+不能直接调用 Orca 变更命令，只能 `worker_done`、`reply/check` 和只读查询。
 
 `scripts/orca-smoke.mjs` 是零依赖的一次性 Orca 冒烟脚本：默认 dry-run，只打印
 计划和命令；`--live` 才会创建临时伞仓/仓库/lane/worker 并清理。`--live` 会真正

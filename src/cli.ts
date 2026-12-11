@@ -36,7 +36,7 @@ function usage(): string {
                   [--no-adopt]
   mpt-workflow demo
   mpt-workflow --version
-  mpt-workflow status [--root DIR] [--json] [--lane LANE]
+  mpt-workflow status [--root DIR] [--json] [--lane LANE] [--full]
   mpt-workflow gc [--root DIR] [--max-messages N] [--older-than DAYS] [--evidence-days DAYS] [--apply] [--json]
   mpt-workflow next [--root DIR]
   mpt-workflow doctor [--root DIR]
@@ -170,7 +170,7 @@ function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddOn =
   if (lane.error) console.log(`      error ${safeText(lane.error)}`);
 }
 
-function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
+function printStatus(wf: Workflow, json: boolean, laneFilter?: string, full = false) {
   const st = wf.programStatus();
   const tddOn = wf.tddConfigured();
   if (json) {
@@ -218,8 +218,14 @@ function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
             ? '无 M（缺 PLAN）'
             : '全部完成'),
     );
+    const showAll = full || Boolean(laneFilter);
+    let hidden = 0;
     for (const mm of r.milestones) {
       if (laneFilter && mm.lane?.lane_id !== laneFilter) continue;
+      if (!showAll && ['accepted', 'committed'].includes(mm.status)) {
+        hidden++;
+        continue;
+      }
       console.log(
         `    ${mm.id}  ${mm.status.padEnd(12)} ${mm.title}` +
           (mm.evidence.length ? `  证据=${mm.evidence.length}` : '') +
@@ -227,6 +233,9 @@ function printStatus(wf: Workflow, json: boolean, laneFilter?: string) {
             ? `  [lane ${mm.lane.lane_id} ${mm.lane.state}${mm.lane.dispatch_id ? ` dispatch=${mm.lane.dispatch_id}` : ''}]`
             : ''),
       );
+    }
+    if (hidden > 0) {
+      console.log(`    … ${hidden} 个已验收/已提交（--full 查看）`);
     }
   }
   if (!laneState) {
@@ -359,6 +368,7 @@ async function main() {
           wf,
           boolFlag(flags, 'json'),
           typeof flags.lane === 'string' ? flags.lane : undefined,
+          boolFlag(flags, 'full'),
         );
         return;
       }

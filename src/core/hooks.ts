@@ -2,7 +2,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkAcl } from './acl.js';
-import { normalizeGuardText, opsMutationMessage, opsMutationReason } from './command-guard.js';
+import {
+  normalizeGuardText,
+  opsMutationMessage,
+  opsMutationReason,
+  orcaMutationMessage,
+  orcaMutationReason,
+} from './command-guard.js';
 import { findRootDetailed, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
 import { exists, realPath, within } from './fsutil.js';
@@ -13,7 +19,7 @@ import { QUESTION_STATUS_HELP } from './questions.js';
 import { type RoleLease, readRoleLease, sessionLabel } from './session.js';
 import { readApproval } from './state.js';
 import { isRole, type Role } from './types.js';
-import { isWorkflowManaged, Workflow } from './workflow.js';
+import { isWorkflowManaged, sortMilestonesForWork, Workflow } from './workflow.js';
 
 export { type RoleLease, readRoleLease, setRoleLease } from './session.js';
 
@@ -453,6 +459,8 @@ function guardBash(
     const opsMut = opsMutationReason(cmd);
     const mainNormalPush = mutation === 'push' && lease.role === 'main' && !forcePush(cmd);
     if (opsMut && !mainNormalPush) return `${opsMutationMessage(opsMut.reason)}\n`;
+    const orcaMut = orcaMutationReason(cmd);
+    if (orcaMut) return `${orcaMutationMessage(orcaMut)}\n`;
   }
   // Scan every token after the binary, not just the token next to it: global
   // flags (`--root DIR migrate`) must not smuggle a user-only command past the
@@ -862,17 +870,17 @@ export function runPreCommit(): number {
   }
 
   // TODO-declared file list only applies to the implementer, matching the MCP
-  // scope check (plan/main may add planning docs).
+  // scope check (plan/main may add planning docs). A repo may have several
+  // in-flight milestones; use the lane's milestone when bound, otherwise the
+  // active milestone whose list actually covers the staged files.
   const st = wf.repoState(owned.id);
-  const m = st.currentMilestone;
-  if ((role === 'todo' || role === 'ops' || role === 'test') && m?.todoFile) {
-    const todo = path.join(owned.abs, ...wf.docPaths(owned.id).todoRel(m.id).split('/'));
-    const todoDoc = parseTodoSafe(todo);
-    if (todoDoc?.allowedFiles.length) {
+  if (role === 'todo' || role === 'ops' || role === 'test') {
+    const scope = scopeMilestone(wf, st, owned.abs, lease, files, skipped);
+    if (scope?.doc.allowedFiles.length) {
       for (const f of files) {
         if (skipped(f)) continue;
-        if (!todoDoc.allowedFiles.some((a) => matchGlob(f, a.replace(/^\.\//, '')))) {
-          violations.push(`${f}: 不在 ${m.id} 的「影响文件」清单内`);
+        if (!scope.doc.allowedFiles.some((a) => matchGlob(f, a.replace(/^\.\//, '')))) {
+          violations.push(`${f}: 不在 ${scope.id} 的「影响文件」清单内`);
         }
       }
     }
@@ -907,4 +915,43 @@ function parseTodoSafe(p: string) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Pick the milestone whose TODO list governs this commit. A lane worker is
+ * bound to exactly its lane's milestone; a classic worker may have several
+ * in-flight milestones, so choose the active one whose list covers every
+ * staged file and fall back to the current milestone for violations.
+ */
+function scopeMilestone(
+  wf: Workflow,
+  st: ReturnType<Workflow['repoState']>,
+  ownedAbs: string,
+  lease: RoleLease | null,
+  files: string[],
+  skipped: (f: string) => boolean,
+): { id: string; doc: NonNullable<ReturnType<typeof parseTodoSafe>> } | null {
+  const candidates = sortMilestonesForWork(
+    st.milestones.filter((m) => m.todoFile && !['accepted', 'committed'].includes(m.status)),
+    st.plan?.milestoneIds ?? [],
+  );
+  const lane = lease?.lane;
+  const ordered = lane ? candidates.filter((m) => m.id === lane) : candidates;
+  for (const m of ordered) {
+    const doc = parseTodoSafe(path.join(ownedAbs, ...wf.docPaths(st.id).todoRel(m.id).split('/')));
+    if (!doc?.allowedFiles.length) continue;
+    if (
+      files.every(
+        (f) => skipped(f) || doc.allowedFiles.some((a) => matchGlob(f, a.replace(/^\.\//, ''))),
+      )
+    ) {
+      return { id: m.id, doc };
+    }
+  }
+  const fallback = lane ? st.milestones.find((m) => m.id === lane) : st.currentMilestone;
+  if (!fallback?.todoFile) return null;
+  const doc = parseTodoSafe(
+    path.join(ownedAbs, ...wf.docPaths(st.id).todoRel(fallback.id).split('/')),
+  );
+  return doc ? { id: fallback.id, doc } : null;
 }

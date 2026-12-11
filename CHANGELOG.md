@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Out-of-order plans are first-class: `currentMilestone` now prefers active work
+  (`implementing` > `review` > `rejected` > `todo_ready` > planned with a TODO >
+  backlog) with PLAN order as the tie-break, instead of the numerically lowest
+  unfinished milestone. `next` surfaces **all** active milestones, so a
+  TODO-less planned row or an accepted-but-uncommitted milestone no longer
+  hides implementing/review work.
+- Pre-commit scope uses the lane's milestone when bound, otherwise the active
+  milestone whose `影响文件` list covers the staged files; a milestone with no
+  TODO can no longer silently disable the file-list check.
+- MCP `status` defaults to active/unfinished milestones; pass `full=true` to
+  expand the complete history. CLI `status` gains `--full`.
+- Orca-enabled workspaces now default to the **strict** message hierarchy even
+  when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
+  `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via
+  `main`. Only blocking/incident escalations may go `todo`/`test -> main`.
+  `orca.hierarchy: legacy` is the explicit opt-out.
+- `next` recommends `main` for pending commit approval; `user` is the explicit
+  exception path (production ops, protected paths, contract changes).
+- When Orca is enabled, `status` and `doctor` report the effective hierarchy;
+  `doctor` warns when it is `legacy`.
+
+### Security
+
+- Agent Bash and `evidence_run` refuse direct Orca CLI mutations. Agents may
+  only use `worker_done`, `orchestration reply/check` and read-only queries;
+  `send` of other types, `worker-start/stop/release`, `worktree` mutations and
+  `repo add` must go through the mpt tools. This keeps the strict ladder and
+  approval queue from being bypassed.
+
 ## [1.15.1] - 2026-12-11
 
 ### 1.15.1 — fixes

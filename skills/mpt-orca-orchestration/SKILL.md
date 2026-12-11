@@ -144,6 +144,14 @@ plan:  milestone_accept or milestone_reject → drive commit_request
 
 ## Hard rules
 
+- Never drive Orca mutations from Bash. Only `worker_done`,
+  `orchestration reply/check` and read-only queries are allowed; `send` of
+  other types, `worker-start/stop/release`, `worktree` changes and `repo add`
+  go through the mpt tools. This keeps the strict main→plan→todo ladder and
+  the approval queue intact.
+- Strict ladder: `todo`/`test` only reach `plan@same-repo`; `plan` reaches
+  `main` or `todo`/`test@same-repo`; `ops` reaches `main`. Only a blocking or
+  incident escalation may go `todo`/`test → main` directly.
 - Never push, force-push, deploy, restart, rollback or edit remote hosts from a
   worker. Use `ops_request` → user approval → `ops_apply`.
 - Never edit `PLAN.md` / `TODO-*.md` status by hand; use `milestone_*`.
