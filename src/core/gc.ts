@@ -281,9 +281,11 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       orca.totalBindings = Object.keys(agents).length;
       orca.totalReservations = Object.keys(reservations).length;
       for (const [actor, a] of Object.entries(agents)) {
-        const terminal =
-          !a.dispatch ||
-          ['stopped', 'done', 'failed', 'handed_off', 'released'].includes(String(a.state));
+        // Keep manual terminal bindings: a missing dispatch is not proof that
+        // the terminal is dead. Only an explicit terminal state is retirable.
+        const terminal = ['stopped', 'done', 'failed', 'handed_off', 'released'].includes(
+          String(a.state),
+        );
         if (terminal && olderThan(a.last_seen, cutoffMs)) orca.bindings.push(actor);
       }
       for (const [id, r] of Object.entries(reservations)) {

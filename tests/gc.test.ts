@@ -122,6 +122,7 @@ test('gc retires old Orca bindings, reservations, outbox and released lanes', ()
     agents: {
       'todo@repo-a': { state: 'stopped', last_seen: OLD },
       'plan@repo-a': { state: 'working', last_seen: OLD, dispatch: 'd-live' },
+      'plan@repo-b': { state: 'bound', last_seen: OLD },
     },
     reservations: {
       'res-old': { created_at: OLD },
@@ -165,6 +166,7 @@ test('gc retires old Orca bindings, reservations, outbox and released lanes', ()
   };
   assert.ok(!doc.agents['todo@repo-a']);
   assert.ok(doc.agents['plan@repo-a']);
+  assert.ok(doc.agents['plan@repo-b'], 'a manual no-dispatch binding is kept');
   assert.ok(!doc.reservations['res-old']);
   assert.ok(doc.reservations['res-new']);
   assert.ok(!fs.existsSync(oldMail));
