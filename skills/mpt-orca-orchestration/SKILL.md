@@ -21,7 +21,9 @@ questions, audit). Do not rebuild Orca's transport inside mpt.
 - `main` never spawns `todo`; it spawns a `plan`, and the plan spawns todo.
 - `main` may stop a todo even if plan started it; if Orca refuses a cross-Run
   stop, the tool asks the parent plan to stop it.
-- `ops` is a long-lived agent; `todo` is disposable per milestone.
+- `ops` and `plan` are long-lived agents; `todo` stays open for its milestone
+  lane (green/classic through accept/reject and commit); `test` is disposable
+  per red/verify phase.
 - The user is outside Orca. Questions to `user` stay on the dashboard.
 
 ## First call

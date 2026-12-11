@@ -1616,10 +1616,15 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'agent_status',
-      description: '查看 Orca 绑定、lane、worker 状态；refresh=true 时额外读取 worker-list。',
+      description:
+        '查看 Orca 绑定、lane、worker 状态；refresh=true 读取 worker-list；reconcile=true 把 failed/stopped worker 写回 lane、告警 parent 并 release settled worker。',
       roles: READ_ROLES,
-      schema: { refresh: z.boolean().optional() },
-      handler: (args, ctx) => ctx.wf.agentStatus(Boolean(args.refresh)),
+      schema: {
+        refresh: z.boolean().optional(),
+        reconcile: z.boolean().optional().describe('把 worker 失败/停止对账进 lane 并 release'),
+      },
+      handler: (args, ctx) =>
+        ctx.wf.agentStatus(Boolean(args.refresh || args.reconcile), Boolean(args.reconcile)),
     },
     {
       name: 'lane_merge',

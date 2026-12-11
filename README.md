@@ -260,10 +260,12 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   from git. One open lane is allowed per `(repo, milestone)`; the status overlay
   prefers the lane's TODO until the lane is merged.
 - TDD is the 1.14 default for non-ops milestones: test red → todo green → test
-  verify → todo commit → plan accept → user-approved commit → `lane_merge` →
-  `lane_release`. `plan` reviews the red handoff and must pass
+  verify → plan accept → todo commit → lane_merge → lane_release. `plan`
+  reviews the red handoff and must pass
   `agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`;
-  without `red_reviewed=true` the core refuses the green spawn. Rejecting a
+  without `red_reviewed=true` the core refuses the green spawn. The todo worker
+  is long-lived for its lane: after accept, plan messages it to run
+  `commit_request` rather than spawning a commit-phase worker. Rejecting a
   milestone sends the same todo worker back to rework in the same lane, and its
   `tdd_phase` resets to `green`; a verify failure goes through the same
   plan-led reject/rework path. mpt never reruns verify until it turns green;
@@ -273,10 +275,13 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   explicitly spawned; ops repos are exempt.
 - `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
   a cross-Run refusal falls back to asking the parent plan. `agent_status`
-  lists bindings, lanes and Orca workers; `lane_merge` (main/user) merges the
-  lane branch into canonical after running the TODO's `回归命令`/`测试命令`
-  (`git merge --no-commit` → regression → commit; no command requires main
-  `force`); `lane_release` removes the worktree and branch.
+  lists bindings, lanes and Orca workers; `refresh=true` adds worker
+  state/liveness/attention, and `reconcile=true` writes failed/stopped workers
+  back into the lane, alerts the parent and releases the terminal. `lane_merge`
+  (main/user) merges the lane branch into canonical after running the TODO's
+  `回归命令`/`测试命令` (`git merge --no-commit` → regression → commit; no
+  command requires main `force`); `lane_release` releases the worker and removes
+  the worktree and branch.
 
 Enable/disable in `.workflow/program.yaml`:
 
@@ -293,7 +298,7 @@ orca:
   spawn:                 # defaults for agent_spawn
     agent: claude
     worktree: lane       # current | lane
-    keep_open: true      # plan/ops; todo/test always release
+    keep_open: true      # default; test workers release, todo/plan/ops stay open
   mail:
     type: question
     priority_blocking: high
@@ -659,7 +664,7 @@ logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 | `commit_request` / `commit` | main, plan, todo, ops, user (root: main/user) | request approval, commit with it |
 | `agent_spawn` | main, plan, user | start a supervised Orca worker; main→plan/ops, plan→todo/test |
 | `agent_stop` | main, plan, user | stop a registered subordinate (main any, plan its todo/test) |
-| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; merge and release worktree lanes |
+| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; `refresh`/`reconcile` worker health; merge and release worktree lanes |
 | `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |

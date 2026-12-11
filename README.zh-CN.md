@@ -263,15 +263,17 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 - `agent_spawn` 的授权阶梯：`main` 只能 spawn `plan`/`ops`，`plan` 只能在本仓
   spawn `todo`/`test`。`agent_spawn(dry_run=true)` 只返回 brief，不创建任何东西。
 - TDD 是 1.14 非 ops 里程碑的默认流程：test red → todo green → test verify →
-  todo commit → plan accept → 用户批准 commit → `lane_merge` → `lane_release`。
+  plan accept → todo commit → 用户批准 commit → `lane_merge` → `lane_release`。
   plan 先审阅 red handoff，再调用
   `agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`；
-  没有 `red_reviewed=true` 时核心会拒绝 green spawn。验收被打回时，同一个 todo
-  worker 在原 lane 返工，`tdd_phase` 重置为 green；verify 失败也走 plan 主导的
-  reject/rework。mpt 不会自动“重跑 verify 直到 green”；偶发失败测试只上报，
-  由 plan 决定是否隔离。设置 `orca.tdd: false` 或 TODO frontmatter
-  `tdd: false` 时，todo 仍走原来的 claim → implement → complete → accept 流程，
-  test 只在显式 spawn 时使用；ops 仓不受 TDD 约束。
+  没有 `red_reviewed=true` 时核心会拒绝 green spawn。todo worker 在 lane 内长驻：
+  accept 后由 plan 用 `send_message` 让它执行 `commit_request`，不再 spawn 新的
+  commit worker。验收被打回时，同一个 todo worker 在原 lane 返工，`tdd_phase`
+  重置为 green；verify 失败也走 plan 主导的 reject/rework。mpt 不会自动“重跑
+  verify 直到 green”；偶发失败测试只上报，由 plan 决定是否隔离。设置
+  `orca.tdd: false` 或 TODO frontmatter `tdd: false` 时，todo 仍走原来的
+  claim → implement → complete → accept 流程，test 只在显式 spawn 时使用；
+  ops 仓不受 TDD 约束。
 - 每个 `(repo, milestone)` 最多一个开放的 worktree lane。lane 有自己的分支、TODO
   状态、证据、审批快照和提交（commit message 带 `Mpt-Lane` / `Mpt-Milestone`
   trailer）。worktree 内的 `.mpt-root` 指向伞仓根，`.mpt-lane.json` 记录
@@ -280,7 +282,9 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   lane 状态叠加到 canonical：合并前 lane 的 TODO 优先，合并后 canonical 优先。
 - `agent_stop`（main/plan/user）从注册表解析 dispatch，从不接受任意 id；跨 Run
   停止被拒时回退为请父 plan 停止。`agent_status` 列出绑定、lane 和 Orca worker；
-  `lane_merge`（main/user）把 lane 分支合入 canonical；`lane_release` 删除
+  `refresh=true` 追加 worker state/liveness/attention，`reconcile=true` 把
+  failed/stopped worker 写回 lane、告警 parent 并 release terminal。`lane_merge`
+  （main/user）把 lane 分支合入 canonical；`lane_release` 先 release worker，再删除
   worktree 和分支，活动 worker、未提交改动、待处理审批或未合并 lane 都会被拒绝
   （main/user 可 `force`）。
 
@@ -299,7 +303,7 @@ orca:
   spawn:                 # agent_spawn 默认值
     agent: claude
     worktree: lane       # current | lane
-    keep_open: true      # plan/ops 默认保留；todo/test 总是释放
+    keep_open: true      # 默认保留；test 一次性释放，todo/plan/ops 长驻
   mail:
     type: question
     priority_blocking: high

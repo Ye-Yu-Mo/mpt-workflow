@@ -102,7 +102,10 @@ if (args[0] === 'orchestration' && args[1] === 'worker-show') {
 }
 if (args[0] === 'terminal' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
 if (args[0] === 'chat' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
-if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
+if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+  out({ ok: true, result: { workers: process.env.FAKE_WORKERS ? JSON.parse(process.env.FAKE_WORKERS) : [] } });
+}
+if (args[0] === 'orchestration' && args[1] === 'worker-release') out({ ok: true, result: { released: true } });
 if (args[0] === 'worktree' && args[1] === 'create') {
   out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
 }
@@ -715,7 +718,14 @@ test('test role writes tests but not source, and TDD hands the lane over', async
           .programStatus()
           .next.map((n) => n.action)
           .join('\n'),
-        /spawn todo（commit）/,
+        /请 todo 提交/,
+      );
+      assert.match(
+        wf
+          .programStatus()
+          .next.map((n) => n.action)
+          .join('\n'),
+        /评审并 commit/,
       );
       const commit = wf.spawnAgent({
         caller: { role: 'plan', repo: 'repo-a' },
@@ -1109,6 +1119,10 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       const rename = calls.find((c) => c.args[0] === 'terminal' && c.args[1] === 'rename');
       assert.ok(rename, 'spawn names the worker tab');
       assert.equal(rename?.args[rename.args.indexOf('--title') + 1], 'repo-a · todo · M1');
+      const start = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-start',
+      );
+      assert.ok(start?.args.includes('--keep-open'), 'todo is long-lived for its lane');
 
       const stopped = wf.agentStop({
         caller: { role: 'main' },
@@ -1117,6 +1131,78 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       });
       assert.equal(stopped.stopped, true);
       assert.equal(wf.lanes.get(res.lane!.lane_id)?.state, 'stopped');
+      const afterStop = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const release = afterStop.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-release',
+      );
+      assert.ok(release, 'agent_stop releases the settled worker');
+      assert.equal(release?.args[release.args.indexOf('--dispatch') + 1], 'd-fake-1');
+    },
+  );
+});
+
+test('agent_status(reconcile) marks a failed worker and releases it', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-calls.jsonl');
+  const laneAbs = path.join(root, 'fake-lane-reconcile');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'fake-lane-reconcile', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
+      FAKE_WORKERS: JSON.stringify([
+        {
+          dispatchId: 'd-fake-1',
+          state: 'failed',
+          liveness: 'exited',
+          attention: ['failure'],
+          lastError: 'The worker agent exited',
+          next: 'orca orchestration worker-release --dispatch d-fake-1',
+          terminalState: 'reclaimable',
+        },
+      ]),
+    },
+    () => {
+      const wf = new Workflow(root);
+      if (wf.cfg.orca) wf.cfg.orca.tdd = false;
+      const res = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+      });
+      assert.ok(res.lane);
+      const text = wf.agentStatus(true, true);
+      assert.match(text, /Reconciled: .*failed/);
+      assert.equal(wf.lanes.get(res.lane!.lane_id)?.state, 'failed');
+      assert.match(wf.lanes.get(res.lane!.lane_id)?.error ?? '', /agent exited/);
+      const alerts = wf.msgs.forActor({ role: 'plan', repo: 'repo-a' });
+      assert.ok(
+        alerts.some((m) => /d-fake-1/.test(m.body) && /failure/.test(m.body)),
+        'parent gets a failure alert',
+      );
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.args[0] === 'orchestration' &&
+            c.args[1] === 'worker-release' &&
+            c.args[c.args.indexOf('--dispatch') + 1] === 'd-fake-1',
+        ),
+        'failed worker is released',
+      );
     },
   );
 });

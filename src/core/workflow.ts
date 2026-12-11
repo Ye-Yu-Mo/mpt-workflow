@@ -123,6 +123,7 @@ import {
   type DeliveryRecord,
   type Message,
   MessageStore,
+  parseActor,
   relayPrompt,
 } from './messages.js';
 import {
@@ -143,6 +144,7 @@ import {
   type OrcaIdentity,
   orcaEnabled,
   type Reservation,
+  releaseWorker,
   removeWorktree,
   renameChat,
   renameTerminal,
@@ -893,6 +895,29 @@ export class Workflow {
 
   /* --------------------------- delegation ----------------------------- */
 
+  /** Release a settled worker's terminal; idempotent and best-effort. */
+  private releaseWorkerBestEffort(dispatch?: string): boolean {
+    if (!dispatch || !this.orcaIsEnabled()) return false;
+    try {
+      const res = releaseWorker(this.root, dispatch, this.cfg.orca);
+      logEvent(this.root, {
+        role: 'system',
+        tool: 'orca_worker_release',
+        ok: res.ok,
+        detail: { dispatch, error: res.error },
+      });
+      return res.ok;
+    } catch (e) {
+      logEvent(this.root, {
+        role: 'system',
+        tool: 'orca_worker_release',
+        ok: false,
+        detail: { dispatch, error: (e as Error).message },
+      });
+      return false;
+    }
+  }
+
   private assertSpawnAuthority(
     caller: Actor,
     target: 'plan' | 'todo' | 'ops' | 'test',
@@ -971,7 +996,7 @@ export class Workflow {
           '3. evidence_run 记录完整测试/构建证据（必须 exit 0）',
           '4. milestone_complete',
           '5. send_message(to="plan", kind="alert", subject="... ready (green)", body="证据/改动/风险")',
-          '6. worker_done；plan 会跑 test verify，accept 后可能再 spawn 你做 commit。',
+          '6. **停在这里等 plan**；不要 worker_done/退出。plan 会跑 test verify；accept 后会 send_message 让你 commit_request，reject 则返工。',
         );
       } else {
         lines.push(
@@ -1124,6 +1149,7 @@ export class Workflow {
             `lane ${existingLane.lane_id} 的上一 worker（${existingLane.dispatch_id}）仍在运行；先 agent_stop 再交接`,
           );
         }
+        this.releaseWorkerBestEffort(existingLane.dispatch_id);
       }
     }
     // TDD is the 1.14 default: with it on, todo starts at green and test at
@@ -1396,9 +1422,7 @@ export class Workflow {
       specFile,
       worktree: worktreeSelector,
       agent,
-      keepOpen:
-        input.keepOpen ??
-        (input.role === 'todo' || input.role === 'test' ? false : (cfg?.spawn?.keep_open ?? true)),
+      keepOpen: input.keepOpen ?? (input.role === 'test' ? false : (cfg?.spawn?.keep_open ?? true)),
       model: input.model,
       effort: input.effort,
       displayName:
@@ -1487,6 +1511,7 @@ export class Workflow {
     if (lane) this.lanes.update(lane.lane_id, { state: 'stopping' });
     const res = stopWorker(this.root, dispatch, this.cfg.orca);
     if (res.ok) {
+      this.releaseWorkerBestEffort(dispatch);
       if (lane) this.lanes.update(lane.lane_id, { state: 'stopped' });
       if (binding) this.orcaAgents.bind({ ...binding, state: 'stopped', last_seen: isoNow() });
       logEvent(this.root, {
@@ -1497,6 +1522,21 @@ export class Workflow {
         detail: { actor, dispatch, reason: input.reason ?? '' },
       });
       return { lane: lane ?? undefined, dispatch, stopped: true };
+    }
+    // A settled worker cannot be stopped; release its terminal and record it
+    // as stopped so the lane can be merged/released without a lingering worker.
+    if (/dispatch_inactive|already|settled|not running|completed/i.test(res.error || '')) {
+      this.releaseWorkerBestEffort(dispatch);
+      if (lane) this.lanes.update(lane.lane_id, { state: 'stopped', error: res.error });
+      if (binding) this.orcaAgents.bind({ ...binding, state: 'stopped', last_seen: isoNow() });
+      logEvent(this.root, {
+        role: input.caller.role as Role,
+        tool: 'agent_stop',
+        repo: repoId,
+        ok: true,
+        detail: { actor, dispatch, reason: input.reason ?? '', settled: true },
+      });
+      return { lane: lane ?? undefined, dispatch, stopped: true, error: res.error };
     }
     const parent = lane?.parent ?? binding?.parent;
     if (parent && /dispatch_inactive|owned|refus|not owner/i.test(res.error || '')) {
@@ -1780,6 +1820,9 @@ export class Workflow {
     if (lane.state !== 'merged' && !force) {
       throw new Error(`lane ${lane.lane_id} 尚未合并（${lane.state}）；先 lane_merge 或 force`);
     }
+    // Close the worker terminal before deleting its worktree. Release is
+    // idempotent and only touches coordinator-owned terminals.
+    if (lane.dispatch_id) this.releaseWorkerBestEffort(lane.dispatch_id);
     const selector = lane.worktree_id
       ? lane.worktree_id.includes('::')
         ? `id:${lane.worktree_id}`
@@ -1808,10 +1851,98 @@ export class Workflow {
     return released;
   }
 
-  agentStatus(refresh = false): string {
+  /** Alert the lane's parent when Orca reports a failed/stopped worker. */
+  private alertWorkerFailure(lane: LaneState, worker: Record<string, unknown>): void {
+    const parent = lane.parent
+      ? parseActor(lane.parent)
+      : { role: 'plan' as const, repo: lane.repo };
+    const attention = Array.isArray(worker.attention)
+      ? worker.attention.map((x) => String(x)).join(',')
+      : '';
+    try {
+      const { message } = this.msgs.send({
+        from: { role: 'system' },
+        to: parent,
+        kind: 'alert',
+        subject: `lane ${lane.lane_id} worker ${String(worker.state ?? 'failed')}`,
+        body:
+          `dispatch=${lane.dispatch_id ?? '-'} state=${String(worker.state ?? '?')} ` +
+          `liveness=${String(worker.liveness ?? '?')} attention=${attention || '-'} ` +
+          `lastError=${String(worker.lastError ?? '-')} next=${String(worker.next ?? '-')}`,
+        refs: {
+          repo: lane.repo,
+          lane: lane.lane_id,
+          milestone: lane.milestone,
+          dispatch: String(lane.dispatch_id ?? ''),
+        },
+        auto: true,
+        idempotency_key: `lane-worker:${lane.lane_id}:${lane.dispatch_id}:${String(worker.state)}`,
+      });
+      this.deliverMessage(message);
+    } catch {
+      /* the alert is best-effort; the lane state is already persisted */
+    }
+  }
+
+  agentStatus(refresh = false, reconcile = false): string {
+    if (reconcile) refresh = true;
     const agents = this.orcaAgents.list();
-    const lanes = this.lanes.open();
+    let lanes = this.lanes.open();
     const lines: string[] = [];
+    let workerList: Record<string, unknown>[] = [];
+    let workersError: string | undefined;
+    if (refresh) {
+      const res = listWorkers(this.cfg.orca);
+      if (!res.ok) {
+        workersError = res.error;
+      } else {
+        const list = (res.json as { result?: { workers?: unknown[] } } | undefined)?.result
+          ?.workers;
+        if (Array.isArray(list)) workerList = list as Record<string, unknown>[];
+      }
+    }
+    const byDispatch = new Map<string, Record<string, unknown>>();
+    for (const w of workerList) {
+      const id = String(w.dispatchId ?? w.dispatch ?? w.id ?? '');
+      if (id) byDispatch.set(id, w);
+    }
+    const health = (dispatch?: string): string => {
+      if (!dispatch) return '';
+      const w = byDispatch.get(dispatch);
+      if (!w) return refresh ? '  worker=not-found' : '';
+      const att =
+        Array.isArray(w.attention) && w.attention.length
+          ? ` attention=${w.attention.map((x) => String(x)).join(',')}`
+          : '';
+      return `  worker=${String(w.state ?? '?')}/${String(w.liveness ?? '?')}${att}`;
+    };
+    const reconciled: string[] = [];
+    if (reconcile) {
+      for (const l of lanes) {
+        if (!l.dispatch_id) continue;
+        const w = byDispatch.get(l.dispatch_id);
+        if (!w) continue;
+        const state = String(w.state ?? '');
+        const liveness = String(w.liveness ?? '');
+        const attention = Array.isArray(w.attention) ? w.attention.map((x) => String(x)) : [];
+        const failed =
+          state === 'failed' || (liveness === 'exited' && attention.includes('failure'));
+        const stopped = state === 'stopped';
+        if (!failed && !stopped) continue;
+        const nextState = failed ? 'failed' : 'stopped';
+        const err =
+          `${l.dispatch_id}: ${String(w.lastError ?? state)}` +
+          (attention.length ? ` (${attention.join(',')})` : '');
+        if (l.state !== nextState || l.error !== err) {
+          this.lanes.update(l.lane_id, { state: nextState, error: err });
+          reconciled.push(`${l.lane_id} → ${nextState}`);
+          this.alertWorkerFailure(l, w);
+        }
+        this.releaseWorkerBestEffort(l.dispatch_id);
+      }
+      if (reconciled.length) lanes = this.lanes.open();
+    }
+
     lines.push(
       `Orca: ${this.orcaIsEnabled() ? 'enabled' : 'disabled'}` +
         (this.cfg.orca ? ` · hierarchy=${this.cfg.orca.hierarchy ?? 'strict'}` : ''),
@@ -1824,7 +1955,8 @@ export class Workflow {
         lines.push(
           `  ${a.actor}  ${a.mailbox ?? '(no mailbox)'}` +
             `${a.dispatch ? `  dispatch=${a.dispatch}` : ''}` +
-            `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${a.last_seen}`,
+            `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${a.last_seen}` +
+            health(a.dispatch),
         );
       }
     }
@@ -1839,25 +1971,34 @@ export class Workflow {
           `  ${l.lane_id}  ${l.state}  ${l.repo}/${l.milestone}  ${l.branch}` +
             `  ${l.worktree_abs}` +
             `${l.dispatch_id ? `  dispatch=${l.dispatch_id}` : ''}` +
-            `${binding?.mailbox ? `  ${binding.mailbox}` : ''}`,
+            `${binding?.mailbox ? `  ${binding.mailbox}` : ''}` +
+            health(l.dispatch_id),
         );
       }
     }
     if (refresh) {
-      const workers = listWorkers(this.cfg.orca);
-      if (!workers.ok) {
-        lines.push('', `worker-list 失败：${workers.error}`);
+      if (workersError) {
+        lines.push('', `worker-list 失败：${workersError}`);
       } else {
-        const list = (workers.json as { result?: { workers?: unknown[] } })?.result?.workers;
-        if (Array.isArray(list)) {
-          lines.push('', `Orca workers: ${list.length}`);
-          for (const w of list.slice(0, 30) as Record<string, unknown>[]) {
-            lines.push(
-              `  ${w.dispatchId ?? w.dispatch ?? w.id ?? '?'}  ${w.state ?? w.liveness ?? '?'}  ${w.taskTitle ?? ''}`,
-            );
-          }
+        const attention = workerList.filter(
+          (w) => Array.isArray(w.attention) && w.attention.length > 0,
+        );
+        lines.push('', `Orca workers: ${workerList.length} · attention ${attention.length}`);
+        for (const w of attention.slice(0, 20)) {
+          lines.push(
+            `  ${String(w.dispatchId ?? w.dispatch ?? '?')}  ` +
+              `${String(w.state ?? '?')}/${String(w.liveness ?? '?')}  ` +
+              `${String(w.lastError ?? (Array.isArray(w.attention) ? w.attention.join(',') : ''))}` +
+              `${w.next ? `  next: ${String(w.next)}` : ''}`,
+          );
         }
       }
+    }
+    if (reconcile) {
+      lines.push(
+        '',
+        reconciled.length ? `Reconciled: ${reconciled.join('; ')}` : 'Reconciled: no lane changes',
+      );
     }
     return lines.join('\n');
   }
@@ -2555,6 +2696,7 @@ export class Workflow {
 
   nextActions(repos: RepoState[], blocking: Question[], questions: Question[]): NextAction[] {
     const out: NextAction[] = [];
+    const pendingApprovals = listApprovals(this.root);
 
     for (const q of blocking) {
       out.push({
@@ -2657,17 +2799,30 @@ export class Workflow {
           out.push({
             ...base,
             actor: 'plan',
-            action: `spawn todo（commit）${m.id}`,
-            detail: `${repoId}/${m.id} lane ${lane.lane_id}：已验收；agent_spawn(todo, milestone="${m.id}", tdd_phase="commit") 复用 lane 请求提交`,
+            action: `通知 todo 提交 ${m.id}`,
+            detail: `${repoId}/${m.id} lane ${lane.lane_id}：已验收；用 send_message 让现有 todo worker 执行 commit_request，不要再 spawn 新 worker`,
           });
           continue;
         }
         if (tdd && lane.tdd_phase === 'commit' && m.status === 'accepted') {
+          const waiting = pendingApprovals.some(
+            (a) => a.lane_id === lane.lane_id && !a.used_at && !a.canceled_at && !a.superseded_at,
+          );
+          if (!waiting) {
+            out.push({
+              ...base,
+              actor: 'plan',
+              action: `请 todo 提交 ${m.id}`,
+              detail: `${repoId}/${m.id} lane ${lane.lane_id}：已验收；用 send_message 让现有 todo worker 执行 commit_request（worker 已长驻，不要再 spawn）`,
+            });
+          }
           out.push({
             ...base,
             actor: 'main',
             action: `评审并 commit ${m.id}`,
-            detail: `${repoId}/${m.id} lane ${lane.lane_id}：等待 todo commit_request 后批准；main 可自批，user 仅例外`,
+            detail: `${repoId}/${m.id} lane ${lane.lane_id}：${
+              waiting ? '已有待批准 commit_request；' : '等待 todo commit_request 后'
+            }批准；main 可自批，user 仅例外`,
           });
           continue;
         }
@@ -3101,7 +3256,14 @@ export class Workflow {
     });
     writeAtomic(abs, text);
     const lane = this.laneFor(repoId, milestone);
-    if (lane) this.lanes.update(lane.lane_id, { state: 'accepted' });
+    if (lane) {
+      this.lanes.update(
+        lane.lane_id,
+        this.tddEnabled(repoId, milestone)
+          ? { state: 'accepted', tdd_phase: 'commit' }
+          : { state: 'accepted' },
+      );
+    }
     logEvent(this.root, {
       role,
       tool: 'milestone_accept',
@@ -4993,6 +5155,36 @@ export class Workflow {
         hint:
           mode === 'strict' ? undefined : '严格阶梯请设置 orca.hierarchy: strict（或删除 legacy）',
       });
+      const workers = listWorkers(this.cfg.orca);
+      if (!workers.ok) {
+        push({
+          level: 'WARN',
+          code: 'orca-workers',
+          message: `worker-list 失败：${workers.error ?? '未知错误'}`,
+          hint: 'Orca 可能正在重启；稍后重试 agent_status(refresh=true)',
+        });
+      } else {
+        const list = (workers.json as { result?: { workers?: unknown[] } } | undefined)?.result
+          ?.workers;
+        if (Array.isArray(list)) {
+          const rows = list as Record<string, unknown>[];
+          const attention = rows.filter(
+            (w) => Array.isArray(w.attention) && w.attention.length > 0,
+          ).length;
+          const failed = rows.filter((w) => String(w.state ?? '') === 'failed').length;
+          const reclaimable = rows.filter(
+            (w) => String(w.terminalState ?? '') === 'reclaimable',
+          ).length;
+          if (attention || failed || reclaimable) {
+            push({
+              level: 'WARN',
+              code: 'orca-workers',
+              message: `worker 需要处理：attention ${attention}、failed ${failed}、reclaimable ${reclaimable}`,
+              hint: '运行 agent_status(refresh=true, reconcile=true) 写回 lane、告警 parent 并 release',
+            });
+          }
+        }
+      }
       for (const lane of this.lanes.open()) {
         if (!lane.worktree_abs || !exists(lane.worktree_abs)) {
           push({

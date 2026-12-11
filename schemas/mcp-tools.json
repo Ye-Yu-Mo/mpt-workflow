@@ -126,6 +126,10 @@
         "properties": {
           "refresh": {
             "type": "boolean"
+          },
+          "reconcile": {
+            "description": "把 worker 失败/停止对账进 lane 并 release",
+            "type": "boolean"
           }
         }
       }

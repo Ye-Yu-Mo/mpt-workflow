@@ -122,8 +122,10 @@ outside Orca the queue + dashboard relay behave exactly as before.
   long-poll `wait_message` in Orca mode: Orca wakes idle sessions.
 - **Delegation.** `main` spawns `plan`/`ops`; `plan` spawns `todo`/`test`.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
-  falls back to asking the parent. Long-lived plan/ops use `--keep-open`;
-  todo/test workers are disposable.
+  falls back to asking the parent. Long-lived plan/ops/todo use `--keep-open`;
+  `test` workers are disposable per phase. `agent_status(reconcile=true)`
+  writes failed/stopped worker state back into the lane, alerts the parent and
+  releases the settled terminal.
 - **TDD (1.14 default; non-ops milestones).** TDD is on by default for non-ops
   milestones. `orca.tdd: false` disables it, a TODO frontmatter `tdd: false`
   opts one milestone out, and ops repos are exempt. Plan spawns `test` (red),

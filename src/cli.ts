@@ -69,7 +69,7 @@ function usage(): string {
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
   mpt-workflow mcp [--root DIR] [--role ROLE] [--repo NAME]
-  mpt-workflow orca status [--refresh] [--json]
+  mpt-workflow orca status [--refresh] [--reconcile] [--json]
   mpt-workflow orca stop <todo|test> [--lane LANE] [--repo NAME] [--milestone M] [--reason TEXT]
   mpt-workflow orca lane list [--json]
   mpt-workflow orca lane merge <lane-id|repo> [--milestone M] [--mode local|record] [--merged-sha SHA] [--force]
@@ -1012,6 +1012,10 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const sub = positional[1] || 'status';
         if (sub === 'status') {
+          if (boolFlag(flags, 'reconcile')) {
+            console.log(wf.agentStatus(true, true));
+            return;
+          }
           const agents = wf.orcaAgents
             .list()
             .slice()

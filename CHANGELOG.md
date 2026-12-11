@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   auto-replied on ack. This removes the question-to-finished-dispatch failures
   and the reply ceremony for routine alerts. The dashboard badge shows
   “已入队” for held mail and the fallback source.
+- Worker lifecycle is now hybrid: `plan`/`ops`/`todo` stay open by default
+  (`test` is disposable per red/verify). In TDD, accept flips the lane to
+  `commit` and `next` asks plan to message the existing todo worker instead of
+  spawning a new commit worker.
+- `agent_stop`, `lane_release` and lane reuse release the settled Orca worker
+  (`worker-release`). `agent_status(refresh=true)` shows worker
+  state/liveness/attention/next; `agent_status(reconcile=true)` writes
+  failed/stopped workers back into the lane, alerts the parent and releases the
+  terminal. `doctor` summarizes attention/failed/reclaimable workers.
 - Orca-enabled workspaces now default to the **strict** message hierarchy even
   when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
   `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via
