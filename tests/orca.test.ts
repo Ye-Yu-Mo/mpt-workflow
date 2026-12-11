@@ -1235,6 +1235,15 @@ test('agent_status(reconcile) marks a failed worker and releases it', () => {
           next: 'orca orchestration worker-release --dispatch d-fake-1',
           terminalState: 'reclaimable',
         },
+        {
+          dispatchId: 'd-orphan',
+          state: 'failed',
+          liveness: 'exited',
+          attention: ['failure'],
+          lastError: 'orphan worker exited',
+          next: 'orca orchestration worker-release --dispatch d-orphan',
+          terminalState: 'reclaimable',
+        },
       ]),
     },
     () => {
@@ -1270,6 +1279,16 @@ test('agent_status(reconcile) marks a failed worker and releases it', () => {
         ),
         'failed worker is released',
       );
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.args[0] === 'orchestration' &&
+            c.args[1] === 'worker-release' &&
+            c.args[c.args.indexOf('--dispatch') + 1] === 'd-orphan',
+        ),
+        'orphan reclaimable worker is released',
+      );
+      assert.match(text, /orphan workers released: 1/);
     },
   );
 });

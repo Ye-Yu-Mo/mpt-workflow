@@ -1967,7 +1967,11 @@ export class Workflow {
       return `  worker=${String(w.state ?? '?')}/${String(w.liveness ?? '?')}${att}`;
     };
     const reconciled: string[] = [];
+    const releasedOrphans: string[] = [];
     if (reconcile) {
+      const laneDispatches = new Set(
+        lanes.map((l) => l.dispatch_id).filter((d): d is string => Boolean(d)),
+      );
       for (const l of lanes) {
         if (!l.dispatch_id) continue;
         const w = byDispatch.get(l.dispatch_id);
@@ -1989,6 +1993,15 @@ export class Workflow {
           this.alertWorkerFailure(l, w);
         }
         this.releaseWorkerBestEffort(l.dispatch_id, l.environment);
+      }
+      // Settled workers whose lanes are already released are not reachable
+      // through lane state; release their reclaimable terminals directly.
+      for (const w of workerList) {
+        const dispatch = String(w.dispatchId ?? '');
+        if (!dispatch || laneDispatches.has(dispatch)) continue;
+        if (String(w.state ?? '') !== 'failed') continue;
+        if (String(w.terminalState ?? '') !== 'reclaimable') continue;
+        if (this.releaseWorkerBestEffort(dispatch)) releasedOrphans.push(dispatch);
       }
       if (reconciled.length) lanes = this.lanes.open();
     }
@@ -2049,7 +2062,14 @@ export class Workflow {
     if (reconcile) {
       lines.push(
         '',
-        reconciled.length ? `Reconciled: ${reconciled.join('; ')}` : 'Reconciled: no lane changes',
+        [
+          reconciled.length
+            ? `Reconciled: ${reconciled.join('; ')}`
+            : 'Reconciled: no lane changes',
+          releasedOrphans.length ? `orphan workers released: ${releasedOrphans.length}` : '',
+        ]
+          .filter(Boolean)
+          .join('; '),
       );
     }
     return lines.join('\n');
