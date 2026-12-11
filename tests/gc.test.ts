@@ -176,6 +176,23 @@ test('gc retires old Orca bindings, reservations, outbox and released lanes', ()
   assert.ok(fs.existsSync(path.join(lanes, 'repo-a-M1-active.json')));
 });
 
+test('gc retires stale session leases and keeps the new one', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-gc-sessions-'));
+  const dir = path.join(runtimeDir(root), 'sessions');
+  const oldLease = path.join(dir, 'aaaaaaaaaaaaaaaa.json');
+  const newLease = path.join(dir, 'bbbbbbbbbbbbbbbb.json');
+  writeJson(oldLease, { role: 'plan', repo: 'repo-a', at: OLD });
+  writeJson(newLease, { role: 'todo', repo: 'repo-a', at: NOW });
+
+  const dry = runGc(root, { olderThanDays: 30, apply: false });
+  assert.equal(dry.sessions.total, 2);
+  assert.deepEqual(dry.sessions.removable, [oldLease]);
+
+  runGc(root, { olderThanDays: 30, apply: true });
+  assert.ok(!fs.existsSync(oldLease));
+  assert.ok(fs.existsSync(newLease));
+});
+
 test('gc keeps processed messages while the store is under the count cap', () => {
   const { root, msgDir } = fixture();
   const r = runGc(root, { maxMessages: 10, olderThanDays: 30, apply: true });

@@ -58,6 +58,9 @@ that is already covered by a closed question and an existing TODO.
    `todo`/`test` report to `plan@same-repo`, only blocking/incident escalations
    reach `main` directly. Main must not spawn `todo`/`test` directly, and
    deployment handoffs still go main -> ops.
+   **Parallel-first:** split by repo and impact files, start every independent
+   lane now, and serialize only true file/host/manifest conflicts. Clean up
+   completed terminals and stale sessions at each milestone/phase boundary.
 9. **Main approves routinely; the user is the exception.** Main self-approves
    routine commit/ops requests. Escalate to the user only for production ops,
    protected paths, contract changes or an explicit user-owned decision.

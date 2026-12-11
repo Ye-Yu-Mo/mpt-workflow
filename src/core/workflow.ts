@@ -5200,6 +5200,32 @@ export class Workflow {
       });
     }
 
+    const sessionsDir = path.join(runtimeDir(this.root), 'sessions');
+    if (exists(sessionsDir)) {
+      let total = 0;
+      let stale = 0;
+      const cutoff = Date.now() - 7 * 86_400_000;
+      for (const name of fs.readdirSync(sessionsDir)) {
+        if (!name.endsWith('.json')) continue;
+        try {
+          const lease = JSON.parse(readText(path.join(sessionsDir, name))) as { at?: string };
+          total++;
+          const at = lease.at ? new Date(lease.at).getTime() : NaN;
+          if (Number.isFinite(at) && at < cutoff) stale++;
+        } catch {
+          /* a corrupt lease is reported by gc, not here */
+        }
+      }
+      if (stale > 0) {
+        push({
+          level: 'WARN',
+          code: 'sessions',
+          message: `session lease: ${stale}/${total} 超过 7 天`,
+          hint: 'mpt-workflow gc --apply 会清理旧 lease（保留当前会话）',
+        });
+      }
+    }
+
     if (this.orcaIsEnabled()) {
       const identity = this.orcaIdentity();
       push(

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { approvalsDir, eventsPath, evidenceDir, locksDir, runtimeDir } from './config.js';
 import { exists, writeAtomic } from './fsutil.js';
 import { opsApprovalsDir } from './ops.js';
+import { resolveSessionKey, sessionLeasePath } from './session.js';
 
 export interface GcOptions {
   /** Keep at most this many messages; oldest processed messages are retired. Default 1000. */
@@ -40,6 +41,7 @@ export interface GcReport {
   opsApprovals: GcGroup & { total: number };
   presence: GcGroup;
   locks: GcGroup;
+  sessions: GcGroup & { total: number };
   evidence: GcGroup & { files: number; removableBytes: number };
   events: { bytes: number };
   orca: GcOrca;
@@ -125,6 +127,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
   const opsApprovals: GcReport['opsApprovals'] = { total: 0, removable: [], bytes: 0 };
   const presence: GcGroup = { removable: [], bytes: 0 };
   const locks: GcGroup = { removable: [], bytes: 0 };
+  const sessions: GcReport['sessions'] = { total: 0, removable: [], bytes: 0 };
   const evidence: GcReport['evidence'] = { files: 0, removable: [], bytes: 0, removableBytes: 0 };
 
   const msgDir = path.join(runtime, 'messages');
@@ -239,6 +242,26 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     }
   }
 
+  // Session leases are per-session; keep the calling session's lease even if
+  // its file is old, since another live process may still own it.
+  const sessionsDir = path.join(runtime, 'sessions');
+  if (exists(sessionsDir)) {
+    const currentKey = resolveSessionKey();
+    const currentPath = currentKey ? sessionLeasePath(root, currentKey) : null;
+    for (const name of fs.readdirSync(sessionsDir)) {
+      if (!name.endsWith('.json')) continue;
+      const p = path.join(sessionsDir, name);
+      const s = readJson<{ at?: string }>(p);
+      if (!s) continue;
+      sessions.total++;
+      if (currentPath && p === currentPath) continue;
+      if (olderThan(s.at, cutoffMs)) {
+        sessions.removable.push(p);
+        sessions.bytes += fileSize(p);
+      }
+    }
+  }
+
   const evDir = evidenceDir(root);
   const evidenceFiles = walkFiles(evDir);
   evidence.files = evidenceFiles.length;
@@ -345,6 +368,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       ...opsApprovals.removable,
       ...presence.removable,
       ...locks.removable,
+      ...sessions.removable,
       ...evidence.removable,
       ...orca.removable,
     ]) {
@@ -381,6 +405,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     opsApprovals,
     presence,
     locks,
+    sessions,
     evidence,
     events: { bytes: exists(eventsPath(root)) ? fileSize(eventsPath(root)) : 0 },
     orca,
@@ -398,6 +423,7 @@ export function formatGcReport(r: GcReport): string {
     `运维审批: ${r.opsApprovals.removable.length}/${r.opsApprovals.total} 个可删除 (${formatBytes(r.opsApprovals.bytes)})`,
     `在线状态: ${r.presence.removable.length} 个 (${formatBytes(r.presence.bytes)})`,
     `锁: ${r.locks.removable.length} 个 (${formatBytes(r.locks.bytes)})`,
+    `Session lease: ${r.sessions.removable.length}/${r.sessions.total} 个可删除 (${formatBytes(r.sessions.bytes)})`,
     `证据: ${r.evidence.files} 个文件, ${formatBytes(r.evidence.bytes)}` +
       (r.evidence.removable.length
         ? `；可删除 ${r.evidence.removable.length} 个 (${formatBytes(r.evidence.removableBytes)})`

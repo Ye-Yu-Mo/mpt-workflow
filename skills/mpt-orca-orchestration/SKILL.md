@@ -144,6 +144,22 @@ plan:  milestone_accept or milestone_reject → drive commit_request
 - With TDD off, `todo` keeps the classic claim → implement → complete → accept
   flow and `test` is used only when explicitly spawned.
 
+## Parallel-first and session hygiene
+
+- Before delegating, write a lane table: task, repo, impact files, dependency,
+  can it run now? Spawn every non-overlapping lane immediately; do not wait for
+  one milestone to finish before starting the next.
+- Serialize only real conflicts: the same file, the same host/resource, or a
+  shared manifest such as the root `Cargo.toml`. Sequence just that change or
+  give the manifest one owner; do not serialize the whole milestone.
+- At each accept/merge, phase boundary, or about every 2 hours:
+  `agent_status(refresh=true, reconcile=true)` to release settled workers,
+  close completed/idle todo/test terminals, keep main/plan/ops plus active
+  lanes, and run `mpt-workflow gc --apply` for stale sessions, bindings,
+  outbox copies and released lanes.
+- Report active lane/terminal counts and the cleanup numbers in the status
+  card, not just prose.
+
 ## Hard rules
 
 - Never drive Orca mutations from Bash. Only `worker_done`,

@@ -542,7 +542,7 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 
 `gc` 默认不删除，`--apply` 才执行。未读消息和待批准审批永远不会被删除；
 消息按总量退役：活跃消息超过 `--max-messages`（默认 1000）时，从最旧的已处理消息开始删除，未读/未 ack 的不动。
-审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。同一个截止时间也会清理终态 Orca 绑定、未 claim 的 reservation、`orca/outbox` 邮件副本和已 released/failed 的 lane 记录。
+审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。同一个截止时间也会清理终态 Orca 绑定、未 claim 的 reservation、`orca/outbox` 邮件副本、已 released/failed 的 lane 记录，以及过期的 per-session 角色 lease（保留当前会话）。
 
 ## 语言与客户端
 

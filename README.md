@@ -659,7 +659,8 @@ pending approvals. Messages are retired by total count: above `--max-messages`
 are kept. Approvals and presence use `--older-than` (default 30 days); evidence
 logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 The same cutoff retires terminal Orca bindings, unclaimed reservations, `orca/outbox`
-mail copies and released/failed lane records.
+mail copies and released/failed lane records, plus stale per-session role
+leases (the current session is kept).
 
 ## MCP tools
 

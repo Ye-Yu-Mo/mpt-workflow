@@ -46,7 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a shared workspace at the same absolute path (no independent-clone federation).
 - `gc` now also retires terminal old Orca bindings, unclaimed reservations,
   `orca/outbox` copies and released/failed lane records under the same
-  `--older-than` cutoff (dry-run by default).
+  `--older-than` cutoff (dry-run by default). It also removes stale per-session
+  role leases, keeping the current session's lease.
+- `main` role rules and the Orca/main-intake skills now state **parallel-first**
+  (split by repo/impact files; serialize only real file/host/manifest
+  conflicts) and **session hygiene** (reconcile workers, close completed
+  terminals, run `gc --apply` at milestone/phase boundaries).
 - Orca-enabled workspaces now default to the **strict** message hierarchy even
   when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
   `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via

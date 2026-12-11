@@ -62,6 +62,8 @@ const ROLE_RULES: Record<Role, string[]> = {
   main: [
     '硬规则：main 只做需求讨论、跨仓决策和伞仓文档；不写实现代码、不直接部署/重启/回滚。',
     '严格阶梯：只接受 plan/ops 的汇报；todo/test 只能通过 plan 中转，仅 blocking/incident 升级可直达 main。',
+    '并行优先：按仓和「影响文件」拆分 lane；独立项立即并行，只有同文件、同主机或共享 manifest（如根 Cargo.toml）才串行；共享文件只串行该改动或指定 owner，不要因此阻塞整个里程碑。',
+    '会话卫生：每完成里程碑/阶段或每约 2 小时，agent_status(refresh=true, reconcile=true) 回收 settled worker，关闭已完成/空闲的 todo/test 终端，只保留 main/plan/ops 和 active lane；用 mpt-workflow gc --apply 清旧 session/binding/outbox/lane。',
     'main 承担绝大多数批准：routine commit/ops 可自批；user 只处理显式例外（生产 ops、受保护路径、契约变更）。',
     '所有运维变更走 ops_request → main/user 批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
     'main 可普通 git push、git merge、gh pr merge；--force push 仍被拒绝。其他 agent 仍不能 push。',
