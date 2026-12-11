@@ -236,6 +236,121 @@ export function orcaMutationMessage(reason: string): string {
   );
 }
 
+/**
+ * Best-effort shell redirect targets. Quoted strings and heredoc bodies are
+ * data, not redirections: a Rust `-> Runtime`, `=>`, `>=` or `>` inside a test
+ * file must not be mistaken for a write. Handles `>`, `>>`, `N>`, `&>`, `>|`.
+ */
+export function shellRedirectTargets(command: string): string[] {
+  const cmd = normalizeGuardText(command);
+  const out: string[] = [];
+  let i = 0;
+  let quote: "'" | '"' | null = null;
+  while (i < cmd.length) {
+    const c = cmd[i];
+    if (quote) {
+      if (c === '\\' && quote === '"') {
+        i += 2;
+        continue;
+      }
+      if (c === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      i++;
+      continue;
+    }
+    if (c === '<' && cmd[i + 1] === '<') {
+      let j = i + 2;
+      let stripTabs = false;
+      if (cmd[j] === '-') {
+        stripTabs = true;
+        j++;
+      }
+      while (j < cmd.length && (cmd[j] === ' ' || cmd[j] === '\t')) j++;
+      let q: "'" | '"' | null = null;
+      if (cmd[j] === "'" || cmd[j] === '"') {
+        q = cmd[j] as "'" | '"';
+        j++;
+      }
+      const start = j;
+      while (j < cmd.length && /[A-Za-z0-9_]/.test(cmd[j])) j++;
+      const delim = cmd.slice(start, j);
+      if (q && cmd[j] === q) j++;
+      // A numeric/shift operator is not a heredoc; only word delimiters are.
+      if (!delim || !/^[A-Za-z_]/.test(delim)) {
+        i += 2;
+        continue;
+      }
+      while (j < cmd.length && cmd[j] !== '\n') j++;
+      if (j < cmd.length) j++;
+      while (j <= cmd.length) {
+        const end = cmd.indexOf('\n', j);
+        const lineEnd = end < 0 ? cmd.length : end;
+        let line = cmd.slice(j, lineEnd);
+        if (stripTabs) line = line.replace(/^\t+/, '');
+        if (line.trimEnd() === delim) {
+          j = lineEnd;
+          break;
+        }
+        if (end < 0) {
+          j = cmd.length;
+          break;
+        }
+        j = end + 1;
+      }
+      i = j;
+      continue;
+    }
+    if (c === '>') {
+      let j = i + 1;
+      if (cmd[j] === '>') j++;
+      if (cmd[j] === '&' || cmd[j] === '(') {
+        i = j + 1;
+        continue;
+      }
+      if (cmd[j] === '|') j++;
+      const prev = cmd[i - 1] ?? '';
+      // `->`, `=>`, `<>`, `>=`, `~>` are code/operators, not redirects.
+      if (
+        prev === '-' ||
+        prev === '=' ||
+        prev === '<' ||
+        prev === '>' ||
+        prev === '~' ||
+        cmd[j] === '='
+      ) {
+        i = j;
+        continue;
+      }
+      while (j < cmd.length && (cmd[j] === ' ' || cmd[j] === '\t')) j++;
+      let target = '';
+      const tq = cmd[j] === "'" || cmd[j] === '"' ? cmd[j] : null;
+      if (tq) j++;
+      while (j < cmd.length) {
+        const ch = cmd[j];
+        if (tq) {
+          if (ch === tq) {
+            j++;
+            break;
+          }
+        } else if (/[\s;|&<>]/.test(ch)) {
+          break;
+        }
+        target += ch;
+        j++;
+      }
+      if (target && !target.startsWith('&')) out.push(target);
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
 const GIT_MUTATING = new Set([
   'add',
   'am',

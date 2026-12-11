@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gitMutationReason, orcaMutationReason } from '../src/core/command-guard.js';
+import {
+  gitMutationReason,
+  orcaMutationReason,
+  shellRedirectTargets,
+} from '../src/core/command-guard.js';
 
 test('gitMutationReason allows read-only diagnostics', () => {
   for (const command of [
@@ -52,6 +56,19 @@ test('gitMutationReason still refuses mutating git forms', () => {
   ]) {
     assert.ok(gitMutationReason(command), command);
   }
+});
+
+test('shellRedirectTargets ignores arrows, comparisons, quotes and heredocs', () => {
+  assert.deepEqual(
+    shellRedirectTargets(
+      `cat > tests/x.rs <<'EOF'\nfn f() -> Runtime {}\nfn g() => Result<BrokerAdapter, E> {}\nlet ok = a >= b && c << 2;\nEOF`,
+    ),
+    ['tests/x.rs'],
+  );
+  assert.deepEqual(shellRedirectTargets('echo x > out.txt 2> err.log'), ['out.txt', 'err.log']);
+  assert.deepEqual(shellRedirectTargets('a >> b &> c >| d'), ['b', 'c', 'd']);
+  assert.deepEqual(shellRedirectTargets("echo '> nope' \"=> no\" '-> x'"), []);
+  assert.deepEqual(shellRedirectTargets('x >= y; z -> q; a => b; p <> q'), []);
 });
 
 test('orcaMutationReason allows lifecycle, replies and read-only queries', () => {

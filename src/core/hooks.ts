@@ -8,6 +8,7 @@ import {
   opsMutationReason,
   orcaMutationMessage,
   orcaMutationReason,
+  shellRedirectTargets,
 } from './command-guard.js';
 import { findRootDetailed, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
@@ -483,9 +484,9 @@ function guardBash(
     return '[workflow] approve/commit/init/migrate/ops-* 是用户操作；agent 不能自己批准、提交、初始化或迁移工作区。\n';
   }
 
-  // Best-effort redirect target check.
+  // Best-effort redirect target check. Quoted text and heredoc bodies are data.
   const bound = leaseBoundRepo(wf, lease);
-  const redirects = [...cmd.matchAll(/(?:^|[^0-9&])>{1,2}\s*([^\s;|&]+)/g)].map((m) => m[1]);
+  const redirects = shellRedirectTargets(cmd);
   for (const target of redirects) {
     if (!target || target.startsWith('/dev/') || target.startsWith('&')) continue;
     const abs = path.isAbsolute(target) ? target : path.resolve(cwd, target);

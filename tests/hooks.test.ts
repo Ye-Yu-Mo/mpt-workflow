@@ -375,6 +375,26 @@ test('pretool blocks direct Orca mutations but allows worker_done/read', {
   }
 });
 
+test('pretool checks real redirects but ignores heredoc code', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { a } = twoRepoFixture();
+  const heredoc = `cat > tests/generated.rs <<'EOF'
+fn f() -> Runtime {}
+fn g() => Result<BrokerAdapter, ThsMirrorOrder> {}
+let ok = filled > 0 && n >= 2;
+EOF`;
+  assert.equal(hookStatus('test', 'repo-a', a, 'Bash', { command: heredoc }).status, 0, heredoc);
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', { command: 'echo x 2> src/lib.rs' }).status,
+    0,
+  );
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', { command: 'echo x > ../outside.txt' }).status,
+    2,
+  );
+});
+
 test('main may push and merge normally but not force-push', { skip: !fs.existsSync(CLI) }, () => {
   const { root, a } = twoRepoFixture();
   assert.equal(
