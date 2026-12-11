@@ -53,6 +53,189 @@ export function opsMutationMessage(reason: string): string {
   );
 }
 
+/* ------------------------------- Orca CLI ------------------------------- */
+
+const ORCA_BINARIES = new Set(['orca', 'orca-ide', 'orca-dev']);
+/** Flags that consume the following token. Used to find the real verb. */
+const ORCA_VALUE_FLAGS = new Set([
+  '--environment',
+  '--pairing-code',
+  '--on',
+  '--on-client',
+  '--run',
+  '--from',
+  '--retry-request',
+  '--type',
+  '-t',
+  '--to',
+  '--subject',
+  '--body',
+  '--body-file',
+  '--payload',
+  '--priority',
+  '--thread-id',
+  '--task-id',
+  '--dispatch-id',
+  '--outcome',
+  '--phase',
+  '--for',
+  '--item',
+  '--file',
+  '--chat',
+  '--task',
+  '--task-title',
+  '--deps',
+  '--parent',
+  '--worktree',
+  '--name',
+  '--repo',
+  '--base-branch',
+  '--display-name',
+  '--comment',
+  '--setup',
+  '--agent',
+  '--model',
+  '--effort',
+  '--terminal',
+  '--retry-of',
+  '--timeout-ms',
+]);
+/** Mutating verbs that must go through the mpt tools, never agent Bash. */
+const ORCA_MUTATING_VERBS: Record<string, string[]> = {
+  orchestration: [
+    'worker-start',
+    'worker-stop',
+    'worker-release',
+    'worker-keep-open',
+    'task-create',
+    'task-update',
+    'dispatch',
+  ],
+  worktree: [
+    'create',
+    'rm',
+    'remove',
+    'set',
+    'activate',
+    'lock',
+    'unlock',
+    'move',
+    'prune',
+    'repair',
+  ],
+  repo: ['add', 'remove', 'rm'],
+};
+
+function cleanToken(token: string): string {
+  return token.replace(/^['"]|['"]$/g, '');
+}
+
+function isOrcaBinary(token: string): boolean {
+  const t = cleanToken(token);
+  // `ORCA_CLI_COMMAND=/path/orca` is an assignment, not the executable.
+  if (!t || t.includes('=')) return false;
+  const base = t.split('/').pop() || t;
+  return ORCA_BINARIES.has(base);
+}
+
+/** First non-flag token after `start`, skipping flags and their values. */
+function nextOrcaVerb(tokens: string[], start: number): { verb: string; index: number } | null {
+  let i = start;
+  while (i < tokens.length) {
+    const t = cleanToken(tokens[i]);
+    if (!t) {
+      i++;
+      continue;
+    }
+    if (t.startsWith('-')) {
+      i += ORCA_VALUE_FLAGS.has(t) ? 2 : 1;
+      continue;
+    }
+    return { verb: t, index: i };
+  }
+  return null;
+}
+
+/** All `--type` values must be worker_done; an absent type defaults to status. */
+function isWorkerDone(tokens: string[]): boolean {
+  let seen = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = cleanToken(tokens[i]);
+    if (t === '--type' || t === '-t') {
+      seen = true;
+      if (cleanToken(tokens[i + 1] || '') !== 'worker_done') return false;
+    } else if (t.startsWith('--type=')) {
+      seen = true;
+      if (t.slice('--type='.length) !== 'worker_done') return false;
+    }
+  }
+  return seen;
+}
+
+/**
+ * Agents may only use the mpt tools for Orca mutations. Direct CLI is limited
+ * to lifecycle `worker_done`, replies/reads and read-only queries; otherwise
+ * the strict main -> plan -> todo ladder and the approval queue are bypassed.
+ */
+export function orcaMutationReason(command: string): string | null {
+  const cmd = normalizeGuardText(command).trim();
+  if (!cmd) return null;
+  // A shell wrapper hides the real argv; inspect the payload too.
+  const shell = /\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(['"])([\s\S]*?)\1/.exec(cmd);
+  if (shell) {
+    const nested = orcaMutationReason(shell[2]);
+    if (nested) return nested;
+  }
+  if (/\b(?:eval|xargs)\b[\s\S]*\borca\b/i.test(cmd)) return 'orca via eval/xargs';
+  const tokens = cmd.match(/(?:[^\s"'`;&|()]+|"[^"]*"|'[^']*')/g) ?? [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isOrcaBinary(tokens[i])) continue;
+    const top = nextOrcaVerb(tokens, i + 1);
+    if (!top) return null;
+    if (top.verb === 'orchestration') {
+      const sub = nextOrcaVerb(tokens, top.index + 1);
+      if (!sub) return null;
+      if (sub.verb === 'send') {
+        return isWorkerDone(tokens)
+          ? null
+          : 'orca orchestration send（仅允许 --type worker_done；其它消息走 mpt send_message）';
+      }
+      if (ORCA_MUTATING_VERBS.orchestration.includes(sub.verb)) {
+        return `orca orchestration ${sub.verb}`;
+      }
+      // reply / check / worker-show / worker-list / worker-read / task-show …
+      return null;
+    }
+    const blocked = ORCA_MUTATING_VERBS[top.verb];
+    if (blocked) {
+      const sub = nextOrcaVerb(tokens, top.index + 1);
+      if (!sub) return null;
+      if (blocked.includes(sub.verb)) return `orca ${top.verb} ${sub.verb}`;
+      return null;
+    }
+    if (
+      top.verb === 'agent' ||
+      top.verb === 'terminal' ||
+      top.verb === 'bot' ||
+      top.verb === 'chat'
+    ) {
+      const sub = nextOrcaVerb(tokens, top.index + 1);
+      if (sub?.verb === 'send') return `orca ${top.verb} send`;
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+export function orcaMutationMessage(reason: string): string {
+  return (
+    `[workflow] 检测到 direct Orca 变更（${reason}）。` +
+    'agent 只能通过 mpt 工具操作：send_message、agent_spawn/agent_stop、lane_merge/lane_release；' +
+    'Orca CLI 仅允许 worker_done、reply/check 和只读查询。'
+  );
+}
+
 const GIT_MUTATING = new Set([
   'add',
   'am',

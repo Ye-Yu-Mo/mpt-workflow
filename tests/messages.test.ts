@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { loadConfig, saveConfig } from '../src/core/config.js';
 import { init } from '../src/core/init.js';
-import { actorKey, canSend } from '../src/core/messages.js';
+import { actorKey, canAsk, canSend } from '../src/core/messages.js';
 import { Workflow } from '../src/core/workflow.js';
 
 const CLI = path.resolve(process.cwd(), 'dist/cli.js');
@@ -59,6 +60,91 @@ test('message ACL matches the alert-only role matrix', () => {
   assert.equal(canSend({ role: 'user' }, { role: 'main' }, 'alert').ok, true);
   assert.equal(canSend({ role: 'system' }, { role: 'main' }, 'alert').ok, true);
   assert.equal(canSend({ role: 'system' }, { role: 'user' }, 'alert').ok, false);
+});
+
+test('strict hierarchy keeps todo/test behind plan', () => {
+  const strict = { strict: true };
+  const plan = { role: 'plan' as const, repo: 'a' };
+  const todo = { role: 'todo' as const, repo: 'a' };
+  const test = { role: 'test' as const, repo: 'a' };
+
+  assert.equal(canSend(todo, plan, 'alert', strict).ok, true);
+  assert.equal(canSend(test, plan, 'alert', strict).ok, true);
+  assert.equal(canSend(todo, { role: 'main' }, 'alert', strict).ok, false);
+  assert.equal(canSend(test, { role: 'main' }, 'alert', strict).ok, false);
+  assert.equal(canSend(todo, { role: 'main' }, 'alert', { ...strict, blocking: true }).ok, true);
+  assert.equal(
+    canSend(todo, { role: 'main' }, 'alert', { ...strict, refs: { incident: 'INC-1' } }).ok,
+    true,
+  );
+  assert.equal(canSend(todo, { role: 'todo', repo: 'b' }, 'alert', strict).ok, false);
+
+  assert.equal(canSend(plan, { role: 'main' }, 'alert', strict).ok, true);
+  assert.equal(canSend(plan, todo, 'alert', strict).ok, true);
+  assert.equal(canSend(plan, { role: 'todo', repo: 'b' }, 'alert', strict).ok, false);
+  assert.equal(canSend({ role: 'main' }, todo, 'alert', strict).ok, true);
+
+  assert.equal(canAsk(todo, { role: 'main' }, strict).ok, false);
+  assert.equal(canAsk(todo, plan, strict).ok, true);
+  assert.equal(canAsk(plan, { role: 'main' }, strict).ok, true);
+  assert.equal(canAsk({ role: 'main' }, todo, strict).ok, true);
+});
+
+test('Workflow makes strict the default when Orca is enabled', () => {
+  const { root } = fixture();
+  const savedNoOrca = process.env.MPT_NO_ORCA;
+  const savedHandle = process.env.ORCA_TERMINAL_HANDLE;
+  delete process.env.MPT_NO_ORCA;
+  process.env.ORCA_TERMINAL_HANDLE = 'term_test';
+  try {
+    const wf = new Workflow(root);
+    assert.equal(wf.hierarchyMode(), 'strict');
+    assert.equal(wf.msgs.strict, true);
+    assert.throws(
+      () =>
+        wf.msgs.send({
+          from: { role: 'todo', repo: 'repo-a' },
+          to: { role: 'main' },
+          kind: 'alert',
+          subject: 'status',
+        }),
+      /ACL/,
+    );
+    assert.doesNotThrow(() =>
+      wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      }),
+    );
+  } finally {
+    if (savedNoOrca === undefined) delete process.env.MPT_NO_ORCA;
+    else process.env.MPT_NO_ORCA = savedNoOrca;
+    if (savedHandle === undefined) delete process.env.ORCA_TERMINAL_HANDLE;
+    else process.env.ORCA_TERMINAL_HANDLE = savedHandle;
+  }
+});
+
+test('Workflow honors the explicit legacy hierarchy opt-out', () => {
+  const { root } = fixture();
+  const savedNoOrca = process.env.MPT_NO_ORCA;
+  const savedHandle = process.env.ORCA_TERMINAL_HANDLE;
+  delete process.env.MPT_NO_ORCA;
+  process.env.ORCA_TERMINAL_HANDLE = 'term_test';
+  try {
+    const cfg = loadConfig(root)!;
+    cfg.orca = { enabled: true, hierarchy: 'legacy' };
+    saveConfig(root, cfg);
+    const wf = new Workflow(root);
+    assert.equal(wf.hierarchyMode(), 'legacy');
+    assert.equal(wf.msgs.strict, false);
+  } finally {
+    if (savedNoOrca === undefined) delete process.env.MPT_NO_ORCA;
+    else process.env.MPT_NO_ORCA = savedNoOrca;
+    if (savedHandle === undefined) delete process.env.ORCA_TERMINAL_HANDLE;
+    else process.env.ORCA_TERMINAL_HANDLE = savedHandle;
+  }
 });
 
 test('send enforces alert-only, ACL and body size', () => {

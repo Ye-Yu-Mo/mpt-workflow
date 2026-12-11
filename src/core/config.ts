@@ -60,6 +60,12 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
   const mail = cfg.mail && typeof cfg.mail === 'object' ? cfg.mail : {};
   const enabled = cfg.enabled === false ? false : cfg.enabled === true ? true : 'auto';
   const hierarchy = cfg.hierarchy === 'legacy' ? 'legacy' : 'strict';
+  const hosts: Record<string, string> = {};
+  if (cfg.hosts && typeof cfg.hosts === 'object' && !Array.isArray(cfg.hosts)) {
+    for (const [repo, env] of Object.entries(cfg.hosts)) {
+      if (typeof env === 'string' && env.trim()) hosts[repo] = env.trim();
+    }
+  }
   return {
     enabled,
     cli: typeof cfg.cli === 'string' && cfg.cli.trim() ? cfg.cli.trim() : undefined,
@@ -67,6 +73,7 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
       typeof cfg.environment === 'string' && cfg.environment.trim()
         ? cfg.environment.trim()
         : 'local',
+    hosts: Object.keys(hosts).length ? hosts : undefined,
     hierarchy,
     lanes: typeof cfg.lanes === 'boolean' ? cfg.lanes : true,
     lanes_for_ops: typeof cfg.lanes_for_ops === 'boolean' ? cfg.lanes_for_ops : false,
@@ -215,6 +222,7 @@ export interface LanePointer {
   actor: string;
   worktree_id?: string;
   branch?: string;
+  environment?: string;
 }
 
 /**

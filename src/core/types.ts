@@ -69,6 +69,8 @@ export interface OrcaConfig {
   enabled?: boolean | 'auto';
   cli?: string;
   environment?: string;
+  /** Per-repo Orca environment/host override, e.g. `{ repo-a: vps-1 }`. */
+  hosts?: Record<string, string>;
   hierarchy?: 'strict' | 'legacy';
   lanes?: boolean;
   lanes_for_ops?: boolean;
@@ -109,6 +111,8 @@ export interface LaneState {
   branch: string;
   base_head: string;
   state: LanePhase;
+  /** Orca environment/host this lane runs on (default: local). */
+  environment?: string;
   dispatch_id?: string;
   run_id?: string;
   parent?: string;
@@ -156,6 +160,8 @@ export interface AgentBinding {
   takeover?: boolean;
   /** Reservation token this binding claimed. */
   reservation?: string;
+  /** Orca environment/host this binding belongs to. */
+  environment?: string;
 }
 
 export interface PhaseConfig {

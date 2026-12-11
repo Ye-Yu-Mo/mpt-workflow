@@ -194,6 +194,40 @@ test('a blocking message blocks the recipient through the tool layer', async () 
   assert.ok(!ok.isError, ok.text);
 });
 
+test('status defaults to active milestones and full expands history', async () => {
+  const { wf, abs } = fixture();
+  fs.writeFileSync(
+    path.join(abs, 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n| M2 | second |\n',
+  );
+  const todo1 = fs.readFileSync(path.join(abs, 'TODO-M1.md'), 'utf8').replace('待实现', '已验收');
+  fs.writeFileSync(path.join(abs, 'TODO-M1.md'), todo1);
+  fs.writeFileSync(
+    path.join(abs, 'TODO-M2.md'),
+    `# TODO-M2: second
+
+> 状态：实现中
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [ ] ok
+`,
+  );
+
+  const plan = caller(wf, 'plan');
+  const summary = await plan('status');
+  assert.match(summary.text, /M2\s+implementing/);
+  assert.doesNotMatch(summary.text, /M1\s+accepted/);
+  assert.match(summary.text, /1 个已验收\/已提交/);
+
+  const full = await plan('status', { full: true });
+  assert.match(full.text, /M1\s+accepted/);
+  assert.match(full.text, /M2\s+implementing/);
+});
+
 test('full lifecycle through the MCP tool layer', async () => {
   const { root, abs, wf } = fixture();
   const plan = caller(wf, 'plan');

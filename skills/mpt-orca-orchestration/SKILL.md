@@ -21,7 +21,9 @@ questions, audit). Do not rebuild Orca's transport inside mpt.
 - `main` never spawns `todo`; it spawns a `plan`, and the plan spawns todo.
 - `main` may stop a todo even if plan started it; if Orca refuses a cross-Run
   stop, the tool asks the parent plan to stop it.
-- `ops` is a long-lived agent; `todo` is disposable per milestone.
+- `ops` and `plan` are long-lived agents; `todo` stays open for its milestone
+  lane (green/classic through accept/reject and commit); `test` is disposable
+  per red/verify phase.
 - The user is outside Orca. Questions to `user` stay on the dashboard.
 
 ## First call
@@ -144,6 +146,14 @@ plan:  milestone_accept or milestone_reject → drive commit_request
 
 ## Hard rules
 
+- Never drive Orca mutations from Bash. Only `worker_done`,
+  `orchestration reply/check` and read-only queries are allowed; `send` of
+  other types, `worker-start/stop/release`, `worktree` changes and `repo add`
+  go through the mpt tools. This keeps the strict main→plan→todo ladder and
+  the approval queue intact.
+- Strict ladder: `todo`/`test` only reach `plan@same-repo`; `plan` reaches
+  `main` or `todo`/`test@same-repo`; `ops` reaches `main`. Only a blocking or
+  incident escalation may go `todo`/`test → main` directly.
 - Never push, force-push, deploy, restart, rollback or edit remote hosts from a
   worker. Use `ops_request` → user approval → `ops_apply`.
 - Never edit `PLAN.md` / `TODO-*.md` status by hand; use `milestone_*`.

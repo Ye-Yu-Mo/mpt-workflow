@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { approvalsDir, eventsPath, evidenceDir, locksDir, runtimeDir } from './config.js';
-import { exists } from './fsutil.js';
+import { exists, writeAtomic } from './fsutil.js';
 import { opsApprovalsDir } from './ops.js';
 
 export interface GcOptions {
@@ -20,6 +20,15 @@ export interface GcGroup {
   bytes: number;
 }
 
+export interface GcOrca extends GcGroup {
+  totalBindings: number;
+  totalReservations: number;
+  bindings: string[];
+  reservations: string[];
+  outbox: string[];
+  lanes: string[];
+}
+
 export interface GcReport {
   root: string;
   cutoff: string;
@@ -33,6 +42,7 @@ export interface GcReport {
   locks: GcGroup;
   evidence: GcGroup & { files: number; removableBytes: number };
   events: { bytes: number };
+  orca: GcOrca;
   failed: string[];
 }
 
@@ -247,6 +257,86 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     }
   }
 
+  const orca: GcOrca = {
+    removable: [],
+    bytes: 0,
+    totalBindings: 0,
+    totalReservations: 0,
+    bindings: [],
+    reservations: [],
+    outbox: [],
+    lanes: [],
+  };
+  const orcaDir = path.join(runtime, 'orca');
+  const agentsFile = path.join(orcaDir, 'agents.json');
+  let agentsDoc: {
+    agents?: Record<string, { last_seen?: string; dispatch?: string; state?: string }>;
+    reservations?: Record<string, { created_at?: string; claimed_at?: string }>;
+  } | null = null;
+  if (exists(agentsFile)) {
+    agentsDoc = readJson(agentsFile);
+    if (agentsDoc) {
+      const agents = agentsDoc.agents || {};
+      const reservations = agentsDoc.reservations || {};
+      orca.totalBindings = Object.keys(agents).length;
+      orca.totalReservations = Object.keys(reservations).length;
+      for (const [actor, a] of Object.entries(agents)) {
+        // Keep manual terminal bindings: a missing dispatch is not proof that
+        // the terminal is dead. Only an explicit terminal state is retirable.
+        const terminal = ['stopped', 'done', 'failed', 'handed_off', 'released'].includes(
+          String(a.state),
+        );
+        if (terminal && olderThan(a.last_seen, cutoffMs)) orca.bindings.push(actor);
+      }
+      for (const [id, r] of Object.entries(reservations)) {
+        if (!r.claimed_at && olderThan(r.created_at, cutoffMs)) orca.reservations.push(id);
+      }
+      if (orca.bindings.length || orca.reservations.length) {
+        // The file is rewritten on apply; account for its current size once.
+        orca.bytes += fileSize(agentsFile);
+      }
+    }
+  }
+  const outboxDir = path.join(orcaDir, 'outbox');
+  if (exists(outboxDir)) {
+    for (const name of fs.readdirSync(outboxDir)) {
+      const p = path.join(outboxDir, name);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoffMs) {
+          orca.outbox.push(p);
+          orca.removable.push(p);
+          orca.bytes += fileSize(p);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  const lanesDir = path.join(runtime, 'lanes');
+  if (exists(lanesDir)) {
+    for (const name of fs.readdirSync(lanesDir)) {
+      if (!name.endsWith('.json')) continue;
+      const p = path.join(lanesDir, name);
+      const l = readJson<{
+        lane_id?: string;
+        state?: string;
+        updated_at?: string;
+        created_at?: string;
+      }>(p);
+      if (!l) continue;
+      if (!['released', 'failed'].includes(String(l.state))) continue;
+      if (!olderThan(l.updated_at || l.created_at, cutoffMs)) continue;
+      orca.lanes.push(p);
+      orca.removable.push(p);
+      orca.bytes += fileSize(p);
+      const specDir = path.join(lanesDir, String(l.lane_id || name.replace(/\.json$/, '')));
+      if (exists(specDir)) {
+        orca.removable.push(specDir);
+        orca.bytes += dirSize(specDir);
+      }
+    }
+  }
+
   const failed: string[] = [];
   if (apply) {
     for (const p of [
@@ -256,11 +346,26 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       ...presence.removable,
       ...locks.removable,
       ...evidence.removable,
+      ...orca.removable,
     ]) {
       try {
         fs.rmSync(p, { recursive: true, force: true });
       } catch (e) {
         failed.push(`${p}: ${(e as Error).message}`);
+      }
+    }
+    if (agentsDoc && (orca.bindings.length || orca.reservations.length)) {
+      try {
+        const agents = { ...(agentsDoc.agents || {}) };
+        const reservations = { ...(agentsDoc.reservations || {}) };
+        for (const actor of orca.bindings) delete agents[actor];
+        for (const id of orca.reservations) delete reservations[id];
+        writeAtomic(
+          agentsFile,
+          `${JSON.stringify({ ...agentsDoc, agents, reservations }, null, 2)}\n`,
+        );
+      } catch (e) {
+        failed.push(`${agentsFile}: ${(e as Error).message}`);
       }
     }
   }
@@ -278,6 +383,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     locks,
     evidence,
     events: { bytes: exists(eventsPath(root)) ? fileSize(eventsPath(root)) : 0 },
+    orca,
     failed,
   };
 }
@@ -297,6 +403,7 @@ export function formatGcReport(r: GcReport): string {
         ? `；可删除 ${r.evidence.removable.length} 个 (${formatBytes(r.evidence.removableBytes)})`
         : ''),
     `事件日志: ${formatBytes(r.events.bytes)}（不自动清理）`,
+    `Orca: 绑定 ${r.orca.bindings.length}/${r.orca.totalBindings}、reservation ${r.orca.reservations.length}/${r.orca.totalReservations}、outbox ${r.orca.outbox.length}、lane ${r.orca.lanes.length} (${formatBytes(r.orca.bytes)})`,
     '',
     r.failed.length ? `删除失败 ${r.failed.length} 个：\n  ${r.failed.join('\n  ')}` : '',
     r.apply
