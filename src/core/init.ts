@@ -474,6 +474,7 @@ export function prepareWorktree(input: {
   actor: string;
   worktreeId?: string;
   branch?: string;
+  environment?: string;
 }): { created: string[]; existing: string[]; warnings: string[] } {
   const created: string[] = [];
   const existing: string[] = [];
@@ -491,6 +492,7 @@ export function prepareWorktree(input: {
     actor: input.actor,
     worktree_id: input.worktreeId,
     branch: input.branch,
+    environment: input.environment,
   });
   created.push(path.relative(input.root, path.join(abs, LANE_POINTER_FILE)));
 

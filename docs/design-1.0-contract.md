@@ -27,7 +27,7 @@ output is human-facing and may be reworded; agents must not parse it.
 
 | Tool | Roles | Input fields |
 |---|---|---|
-| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `takeover`, `reservation` |
+| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `environment`, `takeover`, `reservation` |
 | `status` | all | `repo`, `full` |
 | `next` | all | — |
 | `doctor` | all | — |
@@ -64,7 +64,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
-| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note` |
+| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note`, `environment` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
 | `agent_status` | all | `refresh`, `reconcile` |
 | `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force` |
@@ -127,6 +127,7 @@ orca?:                     # optional; Orca control-plane integration
   enabled?: auto | true | false
   cli?: string
   environment?: string     # default local
+  hosts?: Record<string, string>  # per-repo environment/host override
   hierarchy?: strict | legacy
   lanes?: boolean
   lanes_for_ops?: boolean

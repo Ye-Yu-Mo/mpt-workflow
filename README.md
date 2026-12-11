@@ -290,6 +290,8 @@ orca:
   enabled: auto          # auto | true | false; auto detects Orca env vars
   cli: orca              # optional CLI override
   environment: local     # Orca environment selector
+  hosts:                 # optional per-repo environment/host override
+    repo-a: vps-1
   hierarchy: strict      # strict | legacy
   lanes: true            # per-milestone worktree lanes for todo/test
   lanes_for_ops: false   # never lane the ops repo unless explicitly enabled
@@ -317,6 +319,13 @@ exception path for production ops, protected paths and contract changes. Agents
 cannot use direct Orca CLI mutations—only `worker_done`, `orchestration
 reply/check` and read-only queries are allowed; everything else goes through the
 mpt tools.
+
+**Multi-machine.** `orca.hosts` maps a repo to a paired Orca environment; a lane
+records its `environment`. Mail uses `--on <environment>`; worktree commands use
+`--environment`. The supported model is **one control host plus a shared
+workspace at the same absolute path**: canonical state, approvals and evidence
+stay on the control host, remote hosts only run lane workers. Independent
+clones/federated workspaces are not supported yet.
 
 `scripts/orca-smoke.mjs` is a dependency-free disposable smoke for the Orca
 repo/worktree/worker primitives. It dry-runs by default and only mutates Orca
@@ -638,7 +647,8 @@ mpt-workflow migrate                         # preview the 1.0 config migration
 mpt-workflow migrate --apply                 # add schema_version, drop machine-specific root
 mpt-workflow gc                              # dry run: list eligible state
 mpt-workflow gc --apply                      # retire processed messages above 1,000;
-                                             # clean old approvals/presence/locks
+                                             # clean old approvals/presence/locks and
+                                             # stale Orca bindings/reservations/outbox/lanes
 mpt-workflow gc --apply --max-messages 5000  # raise the message-count cap
 mpt-workflow gc --apply --evidence-days 90   # also delete full evidence logs older than 90 days
 ```
@@ -648,6 +658,8 @@ pending approvals. Messages are retired by total count: above `--max-messages`
 (default 1000), the oldest processed messages go first and unread/unacked ones
 are kept. Approvals and presence use `--older-than` (default 30 days); evidence
 logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
+The same cutoff retires terminal Orca bindings, unclaimed reservations, `orca/outbox`
+mail copies and released/failed lane records.
 
 ## MCP tools
 

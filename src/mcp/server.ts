@@ -42,6 +42,7 @@ interface Ctx {
   lane?: string | null;
   mailbox?: string;
   kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  environment?: string;
   dispatch?: string;
   reservation?: string;
   session?: string;
@@ -233,6 +234,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         repo: z.string().optional().describe('绑定的仓库 id（plan/todo 必填）'),
         milestone: z.string().optional().describe('lane 的里程碑 id（如 M3）'),
         mailbox: z.string().optional().describe('Orca 邮箱（默认自动探测）'),
+        environment: z
+          .string()
+          .optional()
+          .describe('Orca environment/host（默认取 reservation/lane 或 orca.hosts[repo]）'),
         takeover: z.boolean().optional().describe('接管同 actor 的旧会话'),
         reservation: z.string().optional().describe('agent_spawn 生成的角色预留令牌'),
       },
@@ -286,6 +291,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const mailbox = (args.mailbox as string | undefined) || identity?.mailbox;
         const laneState = lane && repo ? ctx.wf.laneFor(repo, lane) : null;
         const me: Actor = { role, repo: repo ?? undefined, lane: lane ?? undefined };
+        const environment =
+          (args.environment as string | undefined)?.trim() ||
+          reservation?.environment ||
+          laneState?.environment ||
+          (repo ? ctx.wf.cfg.orca?.hosts?.[repo] : undefined) ||
+          ctx.wf.cfg.orca?.environment ||
+          'local';
         const binding = ctx.wf.registerBinding({
           actor: me,
           mailbox,
@@ -294,6 +306,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           parent: laneState?.parent ?? reservation?.parent,
           session,
           reservation: reservationId,
+          environment,
           takeover: Boolean(args.takeover),
         });
         const lease = setRoleLease(
@@ -315,6 +328,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         ctx.repo = repo;
         ctx.lane = lane ?? null;
         ctx.mailbox = binding.mailbox;
+        ctx.environment = binding.environment;
         ctx.kind = binding.kind;
         ctx.dispatch = binding.dispatch;
         ctx.reservation = reservationId;
@@ -344,6 +358,9 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           binding.mailbox
             ? `Orca 邮箱：${binding.mailbox}${binding.dispatch ? `（dispatch ${binding.dispatch}）` : ''}${delivered ? `；补投递 ${delivered} 条` : ''}`
             : 'Orca 邮箱：未探测到（消息会留在 mpt 队列/看板 relay）',
+          binding.environment && binding.environment !== 'local'
+            ? `Orca 环境：${binding.environment}`
+            : '',
           laneState
             ? `lane ${laneState.lane_id}：${laneState.worktree_abs}（${laneState.branch}）`
             : '',
@@ -1541,6 +1558,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .describe(
             'plan/main 已审阅 red handoff；TDD 模式下 agent_spawn(todo, tdd_phase="green") 必须为 true',
           ),
+        environment: z
+          .string()
+          .optional()
+          .describe('Orca environment/host；默认 orca.hosts[repo] 或 orca.environment'),
       },
       handler: (args, ctx) => {
         const res = ctx.wf.spawnAgent({
@@ -1557,6 +1578,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           model: args.model as string | undefined,
           effort: args.effort as string | undefined,
           keepOpen: args.keep_open as boolean | undefined,
+          environment: args.environment as string | undefined,
           dryRun: Boolean(args.dry_run),
           allowOverlap: Boolean(args.allow_overlap),
         });
@@ -1825,6 +1847,7 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
     repo,
     lane: initialLane?.milestone ?? null,
     session: process.env.WF_SESSION,
+    environment: wf.cfg.orca?.environment || 'local',
     declared: Boolean(requested),
   };
   // Do not write the machine-wide role lease at startup: several role sessions

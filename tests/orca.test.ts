@@ -1145,6 +1145,73 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
   );
 });
 
+test('multi-machine environment flows to worktree, worker and mail commands', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-calls.jsonl');
+  const laneAbs = path.join(root, 'remote-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'remote-lane', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
+    },
+    () => {
+      const wf = new Workflow(root);
+      if (wf.cfg.orca) wf.cfg.orca.tdd = false;
+      const res = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        environment: 'vps-1',
+      });
+      assert.equal(res.lane?.environment, 'vps-1');
+      assert.equal(res.reservation.environment, 'vps-1');
+
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_plan',
+        environment: 'vps-1',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'remote',
+      });
+      assert.equal(wf.deliverMessage(message)?.state, 'delivered');
+
+      wf.agentStop({ caller: { role: 'main' }, laneId: res.lane!.lane_id });
+
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const worktree = calls.find((c) => c.args[0] === 'worktree' && c.args[1] === 'create');
+      assert.equal(worktree?.args[worktree.args.indexOf('--environment') + 1], 'vps-1');
+      const start = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-start',
+      );
+      assert.equal(start?.args[start.args.indexOf('--on') + 1], 'vps-1');
+      const send = calls.find((c) => c.args[0] === 'orchestration' && c.args[1] === 'send');
+      assert.equal(send?.args[send.args.indexOf('--on') + 1], 'vps-1');
+      assert.equal(send?.args.includes('--environment'), false);
+      const stop = calls.find((c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-stop');
+      assert.equal(stop?.args[stop.args.indexOf('--on') + 1], 'vps-1');
+      const release = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-release',
+      );
+      assert.equal(release?.args[release.args.indexOf('--on') + 1], 'vps-1');
+    },
+  );
+});
+
 test('agent_status(reconcile) marks a failed worker and releases it', () => {
   const { root, repoAbs } = repoFixture();
   const cli = fakeOrca(root);

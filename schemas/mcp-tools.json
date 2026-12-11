@@ -104,6 +104,10 @@
           "red_reviewed": {
             "description": "plan/main 已审阅 red handoff；TDD 模式下 agent_spawn(todo, tdd_phase=\"green\") 必须为 true",
             "type": "boolean"
+          },
+          "environment": {
+            "description": "Orca environment/host；默认 orca.hosts[repo] 或 orca.environment",
+            "type": "string"
           }
         },
         "required": [
@@ -306,6 +310,10 @@
           },
           "mailbox": {
             "description": "Orca 邮箱（默认自动探测）",
+            "type": "string"
+          },
+          "environment": {
+            "description": "Orca environment/host（默认取 reservation/lane 或 orca.hosts[repo]）",
             "type": "string"
           },
           "takeover": {

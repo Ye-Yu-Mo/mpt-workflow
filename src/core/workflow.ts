@@ -658,6 +658,7 @@ export class Workflow {
     parent?: string;
     session?: string;
     reservation?: string;
+    environment?: string;
     takeover?: boolean;
   }): AgentBinding {
     const key = actorKey(input.actor);
@@ -681,6 +682,7 @@ export class Workflow {
       parent: input.parent,
       session: input.session,
       reservation: input.reservation,
+      environment: input.environment,
       last_seen: isoNow(),
       takeover: Boolean(input.takeover),
     });
@@ -713,11 +715,11 @@ export class Workflow {
    * Live/​dead/unknown liveness for a supervised dispatch. Unknown is kept
    * distinct so delivery can try the dispatch first and fall back on failure.
    */
-  private dispatchLiveness(dispatch: string): boolean | null {
+  private dispatchLiveness(dispatch: string, environment?: string): boolean | null {
     if (!this.orcaIsEnabled()) return false;
     const cached = this.workerLiveCache.get(dispatch);
     if (cached && Date.now() - cached.at < 5_000) return cached.live;
-    const info = showWorker(dispatch, this.cfg.orca);
+    const info = showWorker(dispatch, this.cfg.orca, environment);
     let live: boolean | null = null;
     if (info.ok) {
       const text = JSON.stringify(info.json ?? {});
@@ -736,20 +738,33 @@ export class Workflow {
    * Orca mailbox for an actor. Prefer a live supervised dispatch, then the
    * terminal/chat mailbox; a dead dispatch must not shadow a retained terminal.
    */
-  private mailboxFor(
-    actor: Actor,
-  ): { to: string; kind: 'dispatch' | 'terminal' | 'chat'; mailbox?: string } | null {
+  private mailboxFor(actor: Actor): {
+    to: string;
+    kind: 'dispatch' | 'terminal' | 'chat';
+    mailbox?: string;
+    environment?: string;
+  } | null {
     const binding = this.orcaAgents.get(actorKey(actor));
     if (!binding) return null;
     if (binding.dispatch) {
-      const live = this.dispatchLiveness(binding.dispatch);
+      const live = this.dispatchLiveness(binding.dispatch, binding.environment);
       if (live !== false) {
-        return { to: `dispatch:${binding.dispatch}`, kind: 'dispatch', mailbox: binding.mailbox };
+        return {
+          to: `dispatch:${binding.dispatch}`,
+          kind: 'dispatch',
+          mailbox: binding.mailbox,
+          environment: binding.environment,
+        };
       }
     }
     if (binding.mailbox) {
       const kind = binding.mailbox.startsWith('term_') ? 'terminal' : 'chat';
-      return { to: binding.mailbox, kind, mailbox: binding.mailbox };
+      return {
+        to: binding.mailbox,
+        kind,
+        mailbox: binding.mailbox,
+        environment: binding.environment,
+      };
     }
     return null;
   }
@@ -812,6 +827,7 @@ export class Workflow {
         priority,
         threadId: message.id,
         dispatchId: this.orcaAgents.get(actorKey(recipient))?.dispatch,
+        environment: target.environment,
         cfg: this.cfg.orca,
       });
     let sent = send(target.to);
@@ -896,10 +912,10 @@ export class Workflow {
   /* --------------------------- delegation ----------------------------- */
 
   /** Release a settled worker's terminal; idempotent and best-effort. */
-  private releaseWorkerBestEffort(dispatch?: string): boolean {
+  private releaseWorkerBestEffort(dispatch?: string, environment?: string): boolean {
     if (!dispatch || !this.orcaIsEnabled()) return false;
     try {
-      const res = releaseWorker(this.root, dispatch, this.cfg.orca);
+      const res = releaseWorker(this.root, dispatch, this.cfg.orca, environment);
       logEvent(this.root, {
         role: 'system',
         tool: 'orca_worker_release',
@@ -960,6 +976,9 @@ export class Workflow {
       `你是 ${who}，由 ${actorKey(input.caller)} 通过 mpt agent_spawn 启动的受管 worker。`,
       `工作目录：${input.worktreePath}`,
       input.lane ? `Lane：${input.lane.lane_id}（分支 ${input.lane.branch}）` : '工作区：canonical',
+      ...(input.lane?.environment && input.lane.environment !== 'local'
+        ? [`Orca 环境：${input.lane.environment}`]
+        : []),
       '',
       '## 第一步',
       `1. cd ${input.worktreePath}`,
@@ -1084,6 +1103,8 @@ export class Workflow {
     model?: string;
     effort?: string;
     keepOpen?: boolean;
+    /** Orca environment/host; defaults to orca.hosts[repo] or orca.environment. */
+    environment?: string;
     dryRun?: boolean;
     allowOverlap?: boolean;
   }): {
@@ -1107,6 +1128,8 @@ export class Workflow {
       throw new Error('Orca 未启用（orca.enabled=auto 且未检测到 Orca 环境）；无法 spawn');
     }
     const cfg = this.cfg.orca;
+    const environment =
+      input.environment?.trim() || cfg?.hosts?.[input.repoId] || cfg?.environment || 'local';
     const requestedWt = input.worktree ?? cfg?.spawn?.worktree ?? 'lane';
     const useLane =
       (input.role === 'todo' || input.role === 'test') &&
@@ -1149,7 +1172,7 @@ export class Workflow {
             `lane ${existingLane.lane_id} 的上一 worker（${existingLane.dispatch_id}）仍在运行；先 agent_stop 再交接`,
           );
         }
-        this.releaseWorkerBestEffort(existingLane.dispatch_id);
+        this.releaseWorkerBestEffort(existingLane.dispatch_id, existingLane.environment);
       }
     }
     // TDD is the 1.14 default: with it on, todo starts at green and test at
@@ -1235,11 +1258,13 @@ export class Workflow {
     }
     const baseHead = existingLane?.base_head ?? this.gitInfo(repoAbs).head;
     if (useLane && !baseHead) throw new Error(`${input.repoId} 没有 HEAD，不能创建 lane`);
+    const laneEnvironment = existingLane?.environment || environment;
     const reservation = this.orcaAgents.reserve({
       role: input.role,
       repo: input.repoId,
       milestone,
       parent: actorKey(input.caller),
+      environment: laneEnvironment,
     });
     const laneId =
       existingLane?.lane_id ??
@@ -1265,6 +1290,7 @@ export class Workflow {
             base_head: baseHead,
             state: 'preparing',
             tdd_phase: tddPhase,
+            environment: laneEnvironment,
             created_at: isoNow(),
             updated_at: isoNow(),
           }
@@ -1306,6 +1332,7 @@ export class Workflow {
               actor,
               worktreeId: existingLane.worktree_id,
               branch: existingLane.branch,
+              environment: laneEnvironment,
             });
             warnings.push(...repaired.warnings);
           } catch (e) {
@@ -1329,6 +1356,7 @@ export class Workflow {
             tdd_phase: tddPhase,
             state: 'active',
             owner: actorKey(input.caller),
+            environment: laneEnvironment,
           }) ?? existingLane;
         worktreePath = lane.worktree_abs;
         worktreeSelector = lane.worktree_id
@@ -1359,6 +1387,7 @@ export class Workflow {
           name: `mpt-${input.repoId}-${milestone}-${laneId.split('-').pop()}`,
           baseBranch: baseHead,
           branch,
+          environment: laneEnvironment,
           cfg,
         });
         if (!created.worktree) {
@@ -1375,6 +1404,7 @@ export class Workflow {
             worktree_abs: created.worktree.path,
             worktree_id: created.worktree.id,
             state: 'preparing',
+            environment: laneEnvironment,
           }) ?? lane;
         worktreeSelector = `id:${created.worktree.id}`;
         try {
@@ -1390,6 +1420,7 @@ export class Workflow {
                 : laneActorKey(input.repoId, milestone),
             worktreeId: created.worktree.id,
             branch,
+            environment: laneEnvironment,
           });
           warnings.push(...prepared.warnings);
         } catch (e) {
@@ -1429,6 +1460,7 @@ export class Workflow {
         cfg?.session_names === false
           ? undefined
           : sessionTitle({ role: input.role, repo: input.repoId, lane: milestone }, spawnProgress),
+      environment: laneEnvironment,
       cfg,
     });
     if (!worker.worker) {
@@ -1508,10 +1540,11 @@ export class Workflow {
     if (!dispatch) {
       throw new Error(`${actor} 没有 supervised dispatch（手工终端请由用户关闭）`);
     }
+    const environment = lane?.environment ?? binding?.environment;
     if (lane) this.lanes.update(lane.lane_id, { state: 'stopping' });
-    const res = stopWorker(this.root, dispatch, this.cfg.orca);
+    const res = stopWorker(this.root, dispatch, this.cfg.orca, environment);
     if (res.ok) {
-      this.releaseWorkerBestEffort(dispatch);
+      this.releaseWorkerBestEffort(dispatch, environment);
       if (lane) this.lanes.update(lane.lane_id, { state: 'stopped' });
       if (binding) this.orcaAgents.bind({ ...binding, state: 'stopped', last_seen: isoNow() });
       logEvent(this.root, {
@@ -1526,7 +1559,7 @@ export class Workflow {
     // A settled worker cannot be stopped; release its terminal and record it
     // as stopped so the lane can be merged/released without a lingering worker.
     if (/dispatch_inactive|already|settled|not running|completed/i.test(res.error || '')) {
-      this.releaseWorkerBestEffort(dispatch);
+      this.releaseWorkerBestEffort(dispatch, environment);
       if (lane) this.lanes.update(lane.lane_id, { state: 'stopped', error: res.error });
       if (binding) this.orcaAgents.bind({ ...binding, state: 'stopped', last_seen: isoNow() });
       logEvent(this.root, {
@@ -1822,7 +1855,7 @@ export class Workflow {
     }
     // Close the worker terminal before deleting its worktree. Release is
     // idempotent and only touches coordinator-owned terminals.
-    if (lane.dispatch_id) this.releaseWorkerBestEffort(lane.dispatch_id);
+    if (lane.dispatch_id) this.releaseWorkerBestEffort(lane.dispatch_id, lane.environment);
     const selector = lane.worktree_id
       ? lane.worktree_id.includes('::')
         ? `id:${lane.worktree_id}`
@@ -1906,6 +1939,23 @@ export class Workflow {
       const id = String(w.dispatchId ?? w.dispatch ?? w.id ?? '');
       if (id) byDispatch.set(id, w);
     }
+    // Remote lanes are not in the local worker-list; query them explicitly.
+    if (refresh) {
+      for (const l of lanes) {
+        if (!l.dispatch_id || !l.environment || l.environment === 'local') continue;
+        if (byDispatch.has(l.dispatch_id)) continue;
+        const info = showWorker(l.dispatch_id, this.cfg.orca, l.environment);
+        if (!info.ok) continue;
+        const w =
+          (info.json as { result?: { worker?: unknown } } | undefined)?.result?.worker ??
+          (info.json as { worker?: unknown } | undefined)?.worker;
+        if (w && typeof w === 'object') {
+          const row = { ...(w as Record<string, unknown>), dispatchId: l.dispatch_id };
+          byDispatch.set(l.dispatch_id, row);
+          workerList.push(row);
+        }
+      }
+    }
     const health = (dispatch?: string): string => {
       if (!dispatch) return '';
       const w = byDispatch.get(dispatch);
@@ -1938,7 +1988,7 @@ export class Workflow {
           reconciled.push(`${l.lane_id} → ${nextState}`);
           this.alertWorkerFailure(l, w);
         }
-        this.releaseWorkerBestEffort(l.dispatch_id);
+        this.releaseWorkerBestEffort(l.dispatch_id, l.environment);
       }
       if (reconciled.length) lanes = this.lanes.open();
     }
@@ -1956,6 +2006,7 @@ export class Workflow {
           `  ${a.actor}  ${a.mailbox ?? '(no mailbox)'}` +
             `${a.dispatch ? `  dispatch=${a.dispatch}` : ''}` +
             `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${a.last_seen}` +
+            `${a.environment ? `  env=${a.environment}` : ''}` +
             health(a.dispatch),
         );
       }
@@ -1972,6 +2023,7 @@ export class Workflow {
             `  ${l.worktree_abs}` +
             `${l.dispatch_id ? `  dispatch=${l.dispatch_id}` : ''}` +
             `${binding?.mailbox ? `  ${binding.mailbox}` : ''}` +
+            `${l.environment ? `  env=${l.environment}` : ''}` +
             health(l.dispatch_id),
         );
       }

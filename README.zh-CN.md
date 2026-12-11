@@ -295,6 +295,8 @@ orca:
   enabled: auto          # auto | true | false；auto 依赖 Orca 环境变量
   cli: orca              # 可选 CLI 覆盖
   environment: local     # Orca environment
+  hosts:                 # 可选：按仓库覆盖 environment/host
+    repo-a: vps-1
   hierarchy: strict      # strict | legacy
   lanes: true            # todo/test 使用每里程碑 worktree lane
   lanes_for_ops: false   # 除非显式开启，ops 仓不走 lane
@@ -317,6 +319,11 @@ orca:
 Orca 启用时，消息层级默认 **strict**，即使没有写 `orca:` 块；`hierarchy: legacy`
 是显式退出。routine commit/ops 由 main 批准（含自批），user 只处理例外。agent
 不能直接调用 Orca 变更命令，只能 `worker_done`、`reply/check` 和只读查询。
+
+**多机器。** `orca.hosts` 把仓库映射到配对的 Orca environment；lane 记录自己的
+`environment`。邮件用 `--on <environment>`，worktree 命令用 `--environment`。
+支持的模式是**单控制主机 + 同一绝对路径的共享工作区**：canonical 状态、审批和
+证据留在控制主机，远程主机只跑 lane worker。独立 clone 的联邦工作区暂不支持。
 
 `scripts/orca-smoke.mjs` 是零依赖的一次性 Orca 冒烟脚本：默认 dry-run，只打印
 计划和命令；`--live` 才会创建临时伞仓/仓库/lane/worker 并清理。`--live` 会真正
@@ -528,14 +535,14 @@ mpt-workflow doctor                          # 运行时体积 + 失效 CLI 路�
 mpt-workflow migrate                         # 预览 1.0 配置迁移
 mpt-workflow migrate --apply                 # 写入 schema_version，删除机器相关的 root
 mpt-workflow gc                              # dry-run，只报告
-mpt-workflow gc --apply                      # 消息超过 1000 条时退役最旧的已处理消息；清理旧审批/presence/lock
+mpt-workflow gc --apply                      # 消息超过 1000 条时退役最旧的已处理消息；清理旧审批/presence/lock、过期 Orca 绑定/reservation/outbox/lane
 mpt-workflow gc --apply --max-messages 5000  # 提高消息总量上限
 mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整证据日志
 ```
 
 `gc` 默认不删除，`--apply` 才执行。未读消息和待批准审批永远不会被删除；
 消息按总量退役：活跃消息超过 `--max-messages`（默认 1000）时，从最旧的已处理消息开始删除，未读/未 ack 的不动。
-审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。
+审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。同一个截止时间也会清理终态 Orca 绑定、未 claim 的 reservation、`orca/outbox` 邮件副本和已 released/failed 的 lane 记录。
 
 ## 语言与客户端
 

@@ -152,6 +152,15 @@ outside Orca the queue + dashboard relay behave exactly as before.
   Approvals store the lane/worktree/branch and fail closed if the worktree or
   branch changed.
 
+**Multi-machine.** `orca.hosts` maps a repo to a paired Orca environment and
+each lane records its `environment`. Mail to a remote binding uses
+`--on <environment>`; worktree/worker commands use the server selector, and
+remote lane liveness is read with `worker-show --on`. The supported topology is
+one control host plus a shared workspace at the same absolute path: canonical
+state and `.workflow` stay on the control host, remote hosts run lane workers
+only. Independent clones/federated workspaces are out of scope until a remote
+state API exists.
+
 Lane runtime state lives under `.workflow/runtime/orca/` and
 `.workflow/runtime/lanes/`; it is not a second source of truth.
 

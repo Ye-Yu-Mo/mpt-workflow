@@ -39,6 +39,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state/liveness/attention/next; `agent_status(reconcile=true)` writes
   failed/stopped workers back into the lane, alerts the parent and releases the
   terminal. `doctor` summarizes attention/failed/reclaimable workers.
+- Multi-machine support: `orca.hosts` maps a repo to a paired Orca environment;
+  lanes/bindings/reservations record `environment`. Mail to a remote binding
+  uses `--on`, worktree/repo commands use `--environment`, and remote lane
+  liveness uses `worker-show --on`. The supported model is one control host plus
+  a shared workspace at the same absolute path (no independent-clone federation).
+- `gc` now also retires terminal old Orca bindings, unclaimed reservations,
+  `orca/outbox` copies and released/failed lane records under the same
+  `--older-than` cutoff (dry-run by default).
 - Orca-enabled workspaces now default to the **strict** message hierarchy even
   when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
   `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via
