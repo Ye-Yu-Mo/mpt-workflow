@@ -383,8 +383,17 @@ test('pretool checks real redirects but ignores heredoc code', {
 fn f() -> Runtime {}
 fn g() => Result<BrokerAdapter, ThsMirrorOrder> {}
 let ok = filled > 0 && n >= 2;
+systemctl restart x
+git commit -m x
+orca orchestration send --type question
 EOF`;
   assert.equal(hookStatus('test', 'repo-a', a, 'Bash', { command: heredoc }).status, 0, heredoc);
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', {
+      command: "bash <<'EOF'\ngit commit -m x\nEOF",
+    }).status,
+    2,
+  );
   assert.equal(
     hookStatus('todo', 'repo-a', a, 'Bash', { command: 'echo x 2> src/lib.rs' }).status,
     0,

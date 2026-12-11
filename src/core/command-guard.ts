@@ -38,7 +38,7 @@ export function normalizeGuardText(command: string): string {
 
 /** A remote shell command that also contains a mutation verb is refused. */
 export function opsMutationReason(command: string): OpsMutationMatch | null {
-  const cmd = normalizeGuardText(command).trim();
+  const cmd = shellGuardText(command).trim();
   if (!cmd) return null;
   for (const [re, reason] of MUTATION_RULES) {
     if (re.test(cmd)) return { reason };
@@ -178,7 +178,7 @@ function isWorkerDone(tokens: string[]): boolean {
  * the strict main -> plan -> todo ladder and the approval queue are bypassed.
  */
 export function orcaMutationReason(command: string): string | null {
-  const cmd = normalizeGuardText(command).trim();
+  const cmd = shellGuardText(command).trim();
   if (!cmd) return null;
   // A shell wrapper hides the real argv; inspect the payload too.
   const shell = /\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(['"])([\s\S]*?)\1/.exec(cmd);
@@ -228,12 +228,231 @@ export function orcaMutationReason(command: string): string | null {
   return null;
 }
 
+const STRIP_LITERALS = new Set([
+  'awk',
+  'biome',
+  'cargo',
+  'cat',
+  'comm',
+  'curl',
+  'cut',
+  'df',
+  'diff',
+  'du',
+  'echo',
+  'egrep',
+  'eslint',
+  'fgrep',
+  'file',
+  'find',
+  'git',
+  'go',
+  'grep',
+  'head',
+  'jest',
+  'jq',
+  'ls',
+  'make',
+  'mocha',
+  'npm',
+  'npx',
+  'pip',
+  'pip3',
+  'pnpm',
+  'prettier',
+  'printf',
+  'pytest',
+  'rg',
+  'rustc',
+  'sed',
+  'sort',
+  'stat',
+  'tail',
+  'tee',
+  'tr',
+  'tsc',
+  'uniq',
+  'uv',
+  'vitest',
+  'wc',
+  'wget',
+  'yarn',
+  'yq',
+]);
+
+function commandWord(token: string): string {
+  return (
+    token
+      .replace(/^['"]|['"]$/g, '')
+      .split('/')
+      .pop() || ''
+  ).toLowerCase();
+}
+
+function firstWordOf(segment: string): string | null {
+  const tokens = segment.match(/(?:[^\s"'`;&|()]+|"[^"]*"|'[^']*')/g) ?? [];
+  for (const raw of tokens) {
+    const t = raw.replace(/^['"]|['"]$/g, '');
+    if (!t) continue;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue;
+    return commandWord(t);
+  }
+  return null;
+}
+
 export function orcaMutationMessage(reason: string): string {
   return (
     `[workflow] 检测到 direct Orca 变更（${reason}）。` +
     'agent 只能通过 mpt 工具操作：send_message、agent_spawn/agent_stop、lane_merge/lane_release；' +
     'Orca CLI 仅允许 worker_done、reply/check 和只读查询。'
   );
+}
+
+/**
+ * Text that the mutation guards should scan. Quoted arguments and heredoc
+ * bodies are data for local commands such as echo/grep/cat/git; keeping them
+ * would make a test file that merely mentions `git commit` or `systemctl`
+ * look like a mutation. Shells, remote exec and interpreters keep their
+ * literals, and anything piped into one is left untouched.
+ */
+export function shellGuardText(command: string): string {
+  const cmd = normalizeGuardText(command);
+  if (
+    /(?:\||&&|\|\|)\s*(?:bash|sh|zsh|dash|ksh|fish|python|python3|node|perl|ruby|php)\b/i.test(cmd)
+  ) {
+    return cmd;
+  }
+  let out = '';
+  let i = 0;
+  let firstWord: string | null = null;
+  let segStart = 0;
+  const reset = (at: number) => {
+    firstWord = null;
+    segStart = at;
+  };
+  while (i < cmd.length) {
+    const c = cmd[i];
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < cmd.length) {
+        if (c === '"' && cmd[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (cmd[j] === c) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      const raw = cmd.slice(i, j);
+      out += firstWord && STRIP_LITERALS.has(firstWord) ? ' '.repeat(raw.length) : raw;
+      i = j;
+      continue;
+    }
+    if (c === '#' && (i === 0 || /\s/.test(cmd[i - 1]))) {
+      let j = cmd.indexOf('\n', i);
+      if (j < 0) j = cmd.length;
+      out += ' '.repeat(j - i);
+      i = j;
+      continue;
+    }
+    if (c === '<' && cmd[i + 1] === '<') {
+      const fw = firstWord || firstWordOf(cmd.slice(segStart, i));
+      let j = i + 2;
+      let stripTabs = false;
+      if (cmd[j] === '-') {
+        stripTabs = true;
+        j++;
+      }
+      while (j < cmd.length && (cmd[j] === ' ' || cmd[j] === '\t')) j++;
+      let q: "'" | '"' | null = null;
+      if (cmd[j] === "'" || cmd[j] === '"') {
+        q = cmd[j] as "'" | '"';
+        j++;
+      }
+      const start = j;
+      while (j < cmd.length && /[A-Za-z0-9_]/.test(cmd[j])) j++;
+      const delim = cmd.slice(start, j);
+      if (q && cmd[j] === q) j++;
+      if (!delim || !/^[A-Za-z_]/.test(delim)) {
+        out += cmd.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      let headerEnd = cmd.indexOf('\n', j);
+      if (headerEnd < 0) headerEnd = cmd.length;
+      out += cmd.slice(i, headerEnd);
+      let terminatorEnd = headerEnd;
+      let k = headerEnd < cmd.length ? headerEnd + 1 : cmd.length;
+      while (k <= cmd.length) {
+        const end = cmd.indexOf('\n', k);
+        const lineEnd = end < 0 ? cmd.length : end;
+        let line = cmd.slice(k, lineEnd);
+        if (stripTabs) line = line.replace(/^\t+/, '');
+        if (line.trimEnd() === delim) {
+          terminatorEnd = lineEnd;
+          break;
+        }
+        if (end < 0) {
+          terminatorEnd = cmd.length;
+          break;
+        }
+        k = end + 1;
+      }
+      if (fw && STRIP_LITERALS.has(fw)) {
+        // Keep line separators so the rest of the command still tokenizes.
+        out += '\n';
+      } else {
+        out += cmd.slice(headerEnd, terminatorEnd);
+      }
+      i = terminatorEnd;
+      if (i < cmd.length && cmd[i] === '\n') i++;
+      reset(i);
+      continue;
+    }
+    if (c === ';' || c === '\n') {
+      out += c;
+      i++;
+      reset(i);
+      continue;
+    }
+    if (c === '&' && cmd[i + 1] === '&') {
+      out += '&&';
+      i += 2;
+      reset(i);
+      continue;
+    }
+    if (c === '|' && cmd[i + 1] === '|') {
+      out += '||';
+      i += 2;
+      reset(i);
+      continue;
+    }
+    if (c === '|' || c === '&') {
+      out += c;
+      i++;
+      reset(i);
+      continue;
+    }
+    if (/\s/.test(c)) {
+      out += c;
+      i++;
+      continue;
+    }
+    if (!firstWord) {
+      let j = i;
+      while (j < cmd.length && !/[\s;&|<>()]/.test(cmd[j])) j++;
+      const token = cmd.slice(i, j);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) firstWord = commandWord(token);
+      out += token;
+      i = j;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
 }
 
 /**
@@ -523,7 +742,7 @@ function gitSubReadOnly(sub: string, rest: string[]): boolean {
  * for shell wrappers.
  */
 export function gitMutationReason(command: string): string | null {
-  command = normalizeGuardText(command);
+  command = shellGuardText(command);
   if (/\b--no-verify\b/i.test(command) || /\bcore\.hooksPath\b/i.test(command)) {
     return 'git --no-verify/core.hooksPath';
   }

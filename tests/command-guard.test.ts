@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   gitMutationReason,
+  opsMutationReason,
   orcaMutationReason,
   shellRedirectTargets,
 } from '../src/core/command-guard.js';
@@ -56,6 +57,25 @@ test('gitMutationReason still refuses mutating git forms', () => {
   ]) {
     assert.ok(gitMutationReason(command), command);
   }
+});
+
+test('guards ignore heredoc/test data and local quoted arguments', () => {
+  assert.equal(gitMutationReason("cat > docs/x.md <<'EOF'\ngit commit -m x\nEOF"), null);
+  assert.equal(opsMutationReason("cat > tests/x.rs <<'EOF'\nsystemctl restart x\nEOF"), null);
+  assert.equal(
+    orcaMutationReason(
+      "cat > tests/x.rs <<'EOF'\norca orchestration send --type question --subject x\nEOF",
+    ),
+    null,
+  );
+  assert.equal(opsMutationReason('echo "kill the cache"'), null);
+  assert.equal(opsMutationReason("grep 'systemctl restart' docs/x.md"), null);
+  assert.equal(gitMutationReason('git commit -m "kill the cache"') !== null, true);
+  // Shell/remote execution and pipes into a shell still keep the payload.
+  assert.ok(opsMutationReason("ssh leaf 'systemctl restart x'"));
+  assert.ok(gitMutationReason("bash <<'EOF'\ngit commit -m x\nEOF"));
+  assert.ok(opsMutationReason("echo 'systemctl restart' | bash"));
+  assert.ok(gitMutationReason('git push "+refs/heads/*"'));
 });
 
 test('shellRedirectTargets ignores arrows, comparisons, quotes and heredocs', () => {

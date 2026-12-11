@@ -8,6 +8,7 @@ import {
   opsMutationReason,
   orcaMutationMessage,
   orcaMutationReason,
+  shellGuardText,
   shellRedirectTargets,
 } from './command-guard.js';
 import { findRootDetailed, ROOT_REPO_ID } from './config.js';
@@ -430,8 +431,11 @@ function guardBash(
   repos: { id: string; abs: string }[],
 ): string | null {
   // The shell joins `\` + newline; scan the joined form so both the git and
-  // CLI guards cannot be split across lines.
-  const cmd = normalizeGuardText(rawCmd);
+  // CLI guards cannot be split across lines. `shellGuardText` removes heredoc
+  // data and quoted arguments of local data commands (echo/grep/cat/git) so a
+  // test file that merely mentions `git commit` is not treated as a command.
+  const raw = normalizeGuardText(rawCmd);
+  const cmd = shellGuardText(rawCmd);
   let mutation = gitMutation(cmd);
   if (!mutation) {
     // `bash -c 'git commit ...'` hides the real command behind a shell wrapper.
@@ -447,7 +451,7 @@ function guardBash(
   }
   if (mutation && lease.role !== 'user') {
     if (mutation === 'push' && lease.role === 'main') {
-      if (forcePush(cmd)) {
+      if (forcePush(raw)) {
         return '[workflow] main 只能普通 git push；--force / --force-with-lease / +refspec 仍被拒绝。\n';
       }
     } else {
@@ -457,10 +461,10 @@ function guardBash(
     }
   }
   if (lease.role !== 'user') {
-    const opsMut = opsMutationReason(cmd);
-    const mainNormalPush = mutation === 'push' && lease.role === 'main' && !forcePush(cmd);
+    const opsMut = opsMutationReason(rawCmd);
+    const mainNormalPush = mutation === 'push' && lease.role === 'main' && !forcePush(raw);
     if (opsMut && !mainNormalPush) return `${opsMutationMessage(opsMut.reason)}\n`;
-    const orcaMut = orcaMutationReason(cmd);
+    const orcaMut = orcaMutationReason(rawCmd);
     if (orcaMut) return `${orcaMutationMessage(orcaMut)}\n`;
   }
   // Scan every token after the binary, not just the token next to it: global
@@ -486,7 +490,7 @@ function guardBash(
 
   // Best-effort redirect target check. Quoted text and heredoc bodies are data.
   const bound = leaseBoundRepo(wf, lease);
-  const redirects = shellRedirectTargets(cmd);
+  const redirects = shellRedirectTargets(raw);
   for (const target of redirects) {
     if (!target || target.startsWith('/dev/') || target.startsWith('&')) continue;
     const abs = path.isAbsolute(target) ? target : path.resolve(cwd, target);
