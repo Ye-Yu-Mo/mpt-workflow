@@ -23,6 +23,7 @@ import {
   saveConfig,
 } from './config.js';
 import {
+  alternateDocPaths,
   type DocLayout,
   type DocPaths,
   docPaths,
@@ -3016,8 +3017,8 @@ export class Workflow {
               out.push({
                 ...base,
                 actor: planner,
-                action: `写 TODO-${m.id}.md`,
-                detail: `${repoId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
+                action: `确认/补 TODO-${m.id}.md`,
+                detail: `${repoId} / ${m.id}「${m.title}」没有解析到 TODO；如果文件被移动/迁移，先恢复到 ${planner} 布局或运行 migrate --docs；确认确实缺失后再写`,
               });
             }
             break;
@@ -3148,8 +3149,12 @@ export class Workflow {
     this.assertMilestoneId(milestone);
     const lane = laneId ? this.lanes.get(laneId) : this.laneFor(repoId, milestone);
     const abs = this.validLaneWorktree(lane) ?? this.repoRef(repoId).abs;
-    const rel = this.docPaths(repoId).todoRel(milestone);
-    return path.join(abs, ...rel.split('/'));
+    const layout = this.docLayout(repoId);
+    const configured = path.join(abs, ...this.docPaths(repoId).todoRel(milestone).split('/'));
+    if (exists(configured)) return configured;
+    const altRel = alternateDocPaths(layout).todoRel(milestone);
+    const alt = path.join(abs, ...altRel.split('/'));
+    return exists(alt) ? alt : configured;
   }
 
   requireTodo(repoId: string, milestone: string, laneId?: string): { abs: string; doc: TodoDoc } {
@@ -5068,12 +5073,15 @@ export class Workflow {
           message: `缺少 ${paths.planRel}`,
         });
       }
-      if (planDoc?.fallback || todoInfo.fallback) {
+      if (planDoc?.fallback || todoInfo.fallback || todoInfo.mixed) {
         push({
           level: 'WARN',
           code: 'doc-layout-mixed',
           repo: ref.id,
-          message: `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN/TODO；可能是迁移未完成`,
+          message:
+            planDoc?.fallback || todoInfo.fallback
+              ? `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN/TODO；可能是迁移未完成`
+              : `doc_layout=${paths.layout}，但两种布局都有 TODO；可能是迁移未完成`,
           hint: '运行 mpt-workflow migrate --docs 预览，或修正 doc_layout',
         });
       }

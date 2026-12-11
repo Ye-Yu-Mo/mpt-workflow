@@ -222,6 +222,23 @@ test('a leftover root TODO in docs layout is reported as mixed', () => {
   assert.ok(findings.some((f) => f.code === 'doc-layout-mixed'));
 });
 
+test('a partially moved TODO stays readable in flat layout', () => {
+  const { root, repoAbs } = fixture('flat');
+  fs.mkdirSync(path.join(repoAbs, 'docs'), { recursive: true });
+  fs.renameSync(path.join(repoAbs, 'TODO-M1.md'), path.join(repoAbs, 'docs', 'TODO-M1.md'));
+  const wf = new Workflow(root);
+  const st = wf.repoState('repo-a');
+  assert.equal(st.milestones.length, 1);
+  assert.equal(st.milestones[0].status, 'todo_ready');
+  assert.equal(st.milestones[0].todoFile, 'repo-a/docs/TODO-M1.md');
+  assert.equal(wf.todoPath('repo-a', 'M1'), path.join(repoAbs, 'docs', 'TODO-M1.md'));
+  const actions = wf.programStatus().next.map((n) => n.action);
+  assert.ok(!actions.some((a) => /写 TODO-M1/.test(a)));
+  assert.ok(wf.doctor().some((f) => f.code === 'doc-layout-mixed'));
+  wf.claim('repo-a', 'M1', 'todo');
+  assert.equal(wf.milestone('repo-a', 'M1').status, 'implementing');
+});
+
 test('doctor reports question index drift in docs layout', () => {
   const { root, repoAbs } = fixture('docs');
   const wf = new Workflow(root);

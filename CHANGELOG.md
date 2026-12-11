@@ -44,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses `--on`, worktree/repo commands use `--environment`, and remote lane
   liveness uses `worker-show --on`. The supported model is one control host plus
   a shared workspace at the same absolute path (no independent-clone federation).
+- A half-migrated `doc_layout` is now readable: `status`/`next` merge TODO
+  files from both the configured and alternate layout (configured wins on a
+  duplicate milestone id), `todoPath` falls back to the alternate file when the
+  configured path is missing, and `doctor` reports `doc-layout-mixed`. This
+  fixes a moved TODO being shown as `planned` with a "rewrite TODO-M1"
+  suggestion.
 - `gc` now also retires terminal old Orca bindings, unclaimed reservations,
   `orca/outbox` copies and released/failed lane records under the same
   `--older-than` cutoff (dry-run by default). It also removes stale per-session

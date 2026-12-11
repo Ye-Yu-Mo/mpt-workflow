@@ -33,7 +33,11 @@ documents move under `docs/`:
   previews the conversion; `--apply` moves the files and sets the config.
 
 A per-repo `doc_layout` overrides the program value, so a workspace can mix
-layouts while it migrates.
+layouts while it migrates. A half-migrated repo stays readable: `status`/`next`
+merge TODO files from both layouts (the configured layout wins on a duplicate
+milestone id), `todoPath` falls back to the alternate file when the configured
+path is missing, and `doctor` reports `doc-layout-mixed`. Finish with
+`mpt-workflow migrate --docs --apply`.
 
 ## Ownership and ACL
 

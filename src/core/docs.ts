@@ -116,17 +116,33 @@ function todoRelsIn(dir: string, prefix: string): string[] | null {
 export function listTodoFilesDetailed(
   repoAbs: string,
   layout: DocLayout = 'flat',
-): { files: string[]; fallback: boolean } {
+): { files: string[]; fallback: boolean; mixed: boolean } {
   const primary = docPaths(layout);
   const primaryDir = primary.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
   const primaryPrefix = primary.layout === 'docs' ? 'docs/' : '';
-  const found = todoRelsIn(primaryDir, primaryPrefix);
-  if (found?.length) return { files: found, fallback: false };
+  const primaryFiles = todoRelsIn(primaryDir, primaryPrefix) ?? [];
   const alt = alternateDocPaths(layout);
   const altDir = alt.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
   const altPrefix = alt.layout === 'docs' ? 'docs/' : '';
-  const altFiles = todoRelsIn(altDir, altPrefix) ?? found ?? [];
-  return { files: altFiles, fallback: altFiles.length > 0 };
+  const altFiles = todoRelsIn(altDir, altPrefix) ?? [];
+  // A repo can be half-migrated or have a single TODO moved by hand. Merge
+  // both layouts, letting the configured layout win on duplicate milestone ids.
+  const byBase = new Map<string, string>();
+  for (const f of primaryFiles) byBase.set(path.posix.basename(f).toLowerCase(), f);
+  for (const f of altFiles) {
+    const base = path.posix.basename(f).toLowerCase();
+    if (!byBase.has(base)) byBase.set(base, f);
+  }
+  const files = [...byBase.values()].sort((a, b) => {
+    const na = Number(/M(\d+)/.exec(a)?.[1] || 0);
+    const nb = Number(/M(\d+)/.exec(b)?.[1] || 0);
+    return na - nb;
+  });
+  return {
+    files,
+    fallback: primaryFiles.length === 0 && altFiles.length > 0,
+    mixed: primaryFiles.length > 0 && altFiles.length > 0,
+  };
 }
 
 export function listTodoFiles(repoAbs: string, layout: DocLayout = 'flat'): string[] {

@@ -880,7 +880,7 @@ export function runPreCommit(): number {
   // active milestone whose list actually covers the staged files.
   const st = wf.repoState(owned.id);
   if (role === 'todo' || role === 'ops' || role === 'test') {
-    const scope = scopeMilestone(wf, st, owned.abs, lease, files, skipped);
+    const scope = scopeMilestone(wf, st, lease, files, skipped);
     if (scope?.doc.allowedFiles.length) {
       for (const f of files) {
         if (skipped(f)) continue;
@@ -931,7 +931,6 @@ function parseTodoSafe(p: string) {
 function scopeMilestone(
   wf: Workflow,
   st: ReturnType<Workflow['repoState']>,
-  ownedAbs: string,
   lease: RoleLease | null,
   files: string[],
   skipped: (f: string) => boolean,
@@ -943,7 +942,7 @@ function scopeMilestone(
   const lane = lease?.lane;
   const ordered = lane ? candidates.filter((m) => m.id === lane) : candidates;
   for (const m of ordered) {
-    const doc = parseTodoSafe(path.join(ownedAbs, ...wf.docPaths(st.id).todoRel(m.id).split('/')));
+    const doc = parseTodoSafe(wf.todoPath(st.id, m.id));
     if (!doc?.allowedFiles.length) continue;
     if (
       files.every(
@@ -955,8 +954,6 @@ function scopeMilestone(
   }
   const fallback = lane ? st.milestones.find((m) => m.id === lane) : st.currentMilestone;
   if (!fallback?.todoFile) return null;
-  const doc = parseTodoSafe(
-    path.join(ownedAbs, ...wf.docPaths(st.id).todoRel(fallback.id).split('/')),
-  );
+  const doc = parseTodoSafe(wf.todoPath(st.id, fallback.id));
   return doc ? { id: fallback.id, doc } : null;
 }
