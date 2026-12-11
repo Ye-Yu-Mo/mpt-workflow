@@ -138,6 +138,7 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 - **只有 alert**：其他消息类型会被直接拒绝；审批请求不再生成消息，看板直接列待批准项。
 - **问答后通知**：`ask` 创建问题后、`answer` 回答后，用 alert 通知对方 agent；发给 `user` 的问题只看看板，不发消息。
 - **不丢**：offline 时 `queued`，下一次 `bootstrap`/`inbox` 变 `unread`；消息只增不删。
+- **Orca-first 投递**：发送前检查 dispatch 是否 live；dead dispatch 回退 terminal/chat 邮箱，dispatch 发送失败会再试一次 terminal。非 blocking 用 Orca `status`（只存储、不要求回复），blocking 用 `question`，只有 question/handoff 在 ack 时自动 reply。receipt 记录 `stored`/`held`；看板对 held 显示“已入队”和回退来源。
 - **blocking**：未 ack 时接收方不能 `milestone_claim/complete/accept/reject`；`next` 会把它排在最前。
 - **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 main。
 - **幂等**：带 `idempotency_key` 的重复发送只产生一条。

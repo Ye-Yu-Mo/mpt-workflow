@@ -568,6 +568,13 @@ mpt-workflow watch --role main
 - **At-least-once.** A message is a file on disk; a failed wake-up never loses it.
   Offline recipients see `queued`, promoted to `unread` on their next
   `bootstrap`/`inbox`.
+- **Orca-first delivery.** Before sending, the live dispatch is checked and a
+  dead one falls back to the terminal/chat mailbox; a failed dispatch send is
+  retried once on the terminal. Non-blocking alerts use Orca `status`
+  (stored, no reply), blocking alerts use `question`, and only
+  question/handoff deliveries are auto-replied on ack. Receipts record
+  `stored`/`held`; the dashboard shows “已入队” for held mail and the fallback
+  source.
 - **Blocking** alerts prevent `milestone_claim/complete/accept/reject` until
   acknowledged. Blocking questions gate the same operations from the Markdown
   question file.

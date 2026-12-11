@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TODO can no longer silently disable the file-list check.
 - MCP `status` defaults to active/unfinished milestones; pass `full=true` to
   expand the complete history. CLI `status` gains `--full`.
+- Orca mail is now liveness-aware: a dead/absent dispatch falls back to the
+  binding's terminal/chat mailbox, and a failed dispatch send retries the
+  terminal once. The delivery record keeps `fallback_from`, `held` and
+  `receipt` (stored/held), and `deliverPending` re-resolves the mailbox on each
+  retry instead of hammering a dead dispatch.
+- Non-blocking alerts are sent as Orca `status` (stored, no reply expected);
+  blocking alerts stay `question`, and only question/handoff deliveries are
+  auto-replied on ack. This removes the question-to-finished-dispatch failures
+  and the reply ceremony for routine alerts. The dashboard badge shows
+  “已入队” for held mail and the fallback source.
 - Orca-enabled workspaces now default to the **strict** message hierarchy even
   when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
   `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via

@@ -323,6 +323,13 @@ if the volume ever justifies it.
   transitions independently of messages.
 - **Expiry** is lazy: evaluated on `status`/`inbox`/`next`/`bootstrap`/`wait`.
   Expired blockers produce an escalation alert to `main`.
+- **Orca delivery is liveness-aware.** The mailbox is resolved before each send:
+  a live supervised dispatch wins; a dead/absent dispatch falls back to the
+  binding's terminal or chat mailbox, and a failed dispatch send retries the
+  terminal once. The delivery record keeps `fallback_from`, `held` and
+  `receipt` (stored/held). Non-blocking alerts use Orca `status` (stored, no
+  reply); blocking alerts use `question`; only question/handoff deliveries are
+  auto-replied on ack. `deliverPending` re-resolves the mailbox on each retry.
 - **Wake-up** is best-effort: a SessionStart hook injects unread/blocking
   summaries, and agents can long-poll with `wait_message`. Message delivery
   never depends on a wake-up succeeding.

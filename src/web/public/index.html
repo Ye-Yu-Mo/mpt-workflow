@@ -1258,12 +1258,14 @@ function relayTargetCard(t, i) {
     let delivery = '';
     if (orca) {
       const state = String(orca.state || 'pending');
-      const label = state === 'delivered' ? '已送达'
+      const held = Boolean(orca.held) || orca.receipt === 'held';
+      const label = state === 'delivered' ? (held ? '已入队' : '已送达')
         : state === 'replied' ? '已回复'
           : state === 'failed' ? '发送失败'
             : '待送达';
       const cls = state === 'delivered' || state === 'replied' ? 'ok' : state === 'failed' ? 'bad' : '';
-      delivery = `<span class="tag ${cls} delivery-badge" data-delivery="${esc(state)}" title="${esc(orca.mailbox || '')}${orca.error ? ' · ' + esc(orca.error) : ''}">Orca ${label}</span>`;
+      const fallback = orca.fallback_from ? ' · 回退自 ' + esc(orca.fallback_from) : '';
+      delivery = `<span class="tag ${cls} delivery-badge" data-delivery="${esc(state)}" title="${esc(orca.mailbox || '')}${orca.error ? ' · ' + esc(orca.error) : ''}${fallback}">Orca ${label}</span>`;
     }
     const canCancel = !['question', 'approval_request', 'acked', 'canceled', 'expired', 'failed'].includes(m.kind) &&
       !['acked', 'canceled', 'expired', 'failed'].includes(m.status);

@@ -739,7 +739,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             status: duplicate ? '幂等命中' : message.status,
             delivery: delivery
               ? delivery.state === 'delivered'
-                ? `Orca 已送达 ${delivery.mailbox}`
+                ? `${delivery.held ? 'Orca 已入队（held）' : 'Orca 已送达（stored）'} ${delivery.mailbox}` +
+                  (delivery.fallback_from ? `（${delivery.fallback_from} 失败，已回退）` : '')
                 : `Orca 发送失败: ${delivery.error ?? '未知'}`
               : '未绑定 Orca 邮箱（保留 relay）',
           });

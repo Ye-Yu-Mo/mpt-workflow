@@ -77,14 +77,29 @@ if (args[0] === 'repo' && args[1] === 'list') {
   out({ ok: true, result: { repos: [{ id: 'orca-repo-1', path: process.env.FAKE_REPO_PATH }] } });
 }
 if (args[0] === 'orchestration' && args[1] === 'send') {
-  out({ ok: true, result: { messageId: 'orca-msg-1' } });
+  const to = after('--to') || '';
+  if (process.env.FAKE_FAIL_DISPATCH === '1' && to.startsWith('dispatch:')) {
+    process.stderr.write('error: dispatch_inactive: Dispatch is completed');
+    process.exit(1);
+  }
+  if (process.env.FAKE_SEND_FAIL) {
+    process.stderr.write(process.env.FAKE_SEND_FAIL);
+    process.exit(1);
+  }
+  const result = { messageId: 'orca-msg-1' };
+  if (process.env.FAKE_SEND_HELD) result.warnings = [{ code: 'recipient_delivery_held' }];
+  out({ ok: true, result });
 }
 if (args[0] === 'orchestration' && args[1] === 'reply') out({ ok: true });
 if (args[0] === 'orchestration' && args[1] === 'worker-start') {
   out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term_fake_1' } } } });
 }
 if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
-if (args[0] === 'orchestration' && args[1] === 'worker-show') out({ ok: true, result: { worker: { state: process.env.FAKE_WORKER_STATE || 'stopped' } } });
+if (args[0] === 'orchestration' && args[1] === 'worker-show') {
+  const d = after('--dispatch');
+  const live = (process.env.FAKE_LIVE_DISPATCH || '').split(',').filter(Boolean).includes(d);
+  out({ ok: true, result: { worker: { state: live ? 'working' : (process.env.FAKE_WORKER_STATE || 'stopped'), liveness: live ? 'live' : 'unverifiable' } } });
+}
 if (args[0] === 'terminal' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
 if (args[0] === 'chat' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
 if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
@@ -362,6 +377,175 @@ test('Orca identity and mail use the fake CLI without shell interpolation', asyn
       assert.ok(send.includes('--body-file'));
       assert.ok(send.includes('--environment'));
       assert.equal(send[send.indexOf('--to') + 1], 'orca_session_id:sess-1');
+    },
+  );
+});
+
+test('mail falls back to the terminal when the dispatch is dead', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_LIVE_DISPATCH: 'other-live',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        dispatch: 'd-dead',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.mailbox, 'term_live');
+      const calls = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      const send = calls.find((a) => a[0] === 'orchestration' && a[1] === 'send');
+      assert.equal(send?.[send.indexOf('--to') + 1], 'term_live');
+      assert.equal(send?.[send.indexOf('--type') + 1], 'status');
+    },
+  );
+});
+
+test('mail prefers a live dispatch and uses question for blocking alerts', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_LIVE_DISPATCH: 'd-live',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        dispatch: 'd-live',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'blocked',
+        blocking: true,
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.mailbox, 'dispatch:d-live');
+      const calls = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      const send = calls.find((a) => a[0] === 'orchestration' && a[1] === 'send');
+      assert.equal(send?.[send.indexOf('--to') + 1], 'dispatch:d-live');
+      assert.equal(send?.[send.indexOf('--type') + 1], 'question');
+    },
+  );
+});
+
+test('a failed dispatch send falls back to the terminal mailbox', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_LIVE_DISPATCH: 'd-live',
+      FAKE_FAIL_DISPATCH: '1',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        dispatch: 'd-live',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.mailbox, 'term_live');
+      assert.equal(delivery?.fallback_from, 'dispatch:d-live');
+      assert.match(delivery?.error ?? '', /dispatch_inactive/);
+    },
+  );
+});
+
+test('held receipts are recorded and status mail is not auto-replied', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_SEND_HELD: '1',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.held, true);
+      assert.equal(delivery?.receipt, 'held');
+      const stored = wf.msgs.get(message.id);
+      assert.ok(stored);
+      stored.ack_note = 'handled';
+      assert.equal(wf.replyDelivery(stored), false);
+      const calls = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      assert.equal(
+        calls.some((a) => a[0] === 'orchestration' && a[1] === 'reply'),
+        false,
+      );
     },
   );
 });

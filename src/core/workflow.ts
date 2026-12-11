@@ -260,6 +260,8 @@ export class Workflow {
   private cfgError?: string;
   /** Request-scoped cache used by the web overview endpoint. */
   private gitCache?: Map<string, GitInfo>;
+  /** Short-lived Orca dispatch liveness cache (mail resolution). */
+  private workerLiveCache = new Map<string, { live: boolean | null; at: number }>();
 
   constructor(root: string, cfg?: ProgramConfig) {
     this.root = path.resolve(root);
@@ -705,18 +707,65 @@ export class Workflow {
     return [actor];
   }
 
-  /** Orca mailbox for an actor, preferring a supervised dispatch. */
-  private mailboxFor(actor: Actor): string | null {
+  /**
+   * Live/​dead/unknown liveness for a supervised dispatch. Unknown is kept
+   * distinct so delivery can try the dispatch first and fall back on failure.
+   */
+  private dispatchLiveness(dispatch: string): boolean | null {
+    if (!this.orcaIsEnabled()) return false;
+    const cached = this.workerLiveCache.get(dispatch);
+    if (cached && Date.now() - cached.at < 5_000) return cached.live;
+    const info = showWorker(dispatch, this.cfg.orca);
+    let live: boolean | null = null;
+    if (info.ok) {
+      const text = JSON.stringify(info.json ?? {});
+      if (/"liveness"\s*:\s*"live"/i.test(text)) live = true;
+      else if (/"liveness"\s*:\s*"(?:exited|released|unverifiable)"/i.test(text)) live = false;
+      else {
+        const state = /"state"\s*:\s*"([^"]+)"/i.exec(text)?.[1] ?? '';
+        live = /^(working|running|busy|needs_input|waiting|queued|ready)$/i.test(state);
+      }
+    }
+    this.workerLiveCache.set(dispatch, { live, at: Date.now() });
+    return live;
+  }
+
+  /**
+   * Orca mailbox for an actor. Prefer a live supervised dispatch, then the
+   * terminal/chat mailbox; a dead dispatch must not shadow a retained terminal.
+   */
+  private mailboxFor(
+    actor: Actor,
+  ): { to: string; kind: 'dispatch' | 'terminal' | 'chat'; mailbox?: string } | null {
     const binding = this.orcaAgents.get(actorKey(actor));
     if (!binding) return null;
-    return binding.dispatch ? `dispatch:${binding.dispatch}` : (binding.mailbox ?? null);
+    if (binding.dispatch) {
+      const live = this.dispatchLiveness(binding.dispatch);
+      if (live !== false) {
+        return { to: `dispatch:${binding.dispatch}`, kind: 'dispatch', mailbox: binding.mailbox };
+      }
+    }
+    if (binding.mailbox) {
+      const kind = binding.mailbox.startsWith('term_') ? 'terminal' : 'chat';
+      return { to: binding.mailbox, kind, mailbox: binding.mailbox };
+    }
+    return null;
+  }
+
+  private static heldReceipt(raw: unknown): boolean {
+    const text = JSON.stringify(raw ?? '').toLowerCase();
+    return (
+      text.includes('recipient_delivery_held') ||
+      /"held"\s*:\s*true/.test(text) ||
+      /"receipt"\s*:\s*"held"/.test(text)
+    );
   }
 
   /** Best-effort Orca delivery; the mpt message is already persisted. */
   deliverMessage(message: Message): DeliveryRecord | null {
     if (!this.orcaIsEnabled()) return null;
-    const to = this.mailboxFor(message.to);
-    if (!to) return null;
+    const target = this.mailboxFor(message.to);
+    if (!target) return null;
     const recipient = message.to;
     let repoAbs = this.root;
     try {
@@ -735,38 +784,61 @@ export class Workflow {
       messages: [message],
       channel: 'orca',
     });
+    // Only blocking/actionable mail wakes an agent with a question; routine
+    // alerts are status, which Orca stores without expecting a reply.
     const type: 'question' | 'handoff' | 'status' | 'escalation' =
       message.refs.escalated_by || message.from.role === 'system'
         ? 'escalation'
         : message.blocking
           ? (this.cfg.orca?.mail?.type ?? 'question')
-          : 'question';
+          : message.refs.handoff
+            ? 'handoff'
+            : 'status';
     const priority: 'normal' | 'high' | 'urgent' =
       type === 'escalation'
         ? 'urgent'
         : message.blocking
           ? (this.cfg.orca?.mail?.priority_blocking ?? 'high')
           : 'normal';
-    const sent = sendOrcaMail({
-      root: this.root,
-      to,
-      type,
-      subject: `[mpt ${message.id}] ${message.subject}`,
-      body,
-      priority,
-      threadId: message.id,
-      dispatchId: this.orcaAgents.get(actorKey(recipient))?.dispatch,
-      cfg: this.cfg.orca,
-    });
+    const send = (to: string) =>
+      sendOrcaMail({
+        root: this.root,
+        to,
+        type,
+        subject: `[mpt ${message.id}] ${message.subject}`,
+        body,
+        priority,
+        threadId: message.id,
+        dispatchId: this.orcaAgents.get(actorKey(recipient))?.dispatch,
+        cfg: this.cfg.orca,
+      });
+    let sent = send(target.to);
+    const firstError = sent.error;
+    let used = target.to;
+    let fallbackFrom: string | undefined;
+    if (!sent.ok && target.kind === 'dispatch' && target.mailbox) {
+      fallbackFrom = target.to;
+      used = target.mailbox;
+      sent = send(used);
+    }
+    const held = sent.ok && Workflow.heldReceipt(sent.raw);
+    const deliveryError = fallbackFrom
+      ? sent.ok
+        ? firstError
+        : [firstError, sent.error].filter(Boolean).join('; ')
+      : sent.error;
     const record: DeliveryRecord = {
       transport: 'orca',
-      mailbox: to,
+      mailbox: used,
       message_id: sent.messageId,
       type,
       state: sent.ok ? 'delivered' : 'failed',
       at: isoNow(),
       attempts: (message.deliveries?.orca?.attempts ?? 0) + 1,
-      error: sent.error,
+      error: deliveryError,
+      held: held || undefined,
+      receipt: sent.ok ? (held ? 'held' : 'stored') : undefined,
+      fallback_from: fallbackFrom,
     };
     this.msgs.recordDelivery(message.id, 'orca', record);
     logEvent(this.root, {
@@ -776,9 +848,12 @@ export class Workflow {
       ok: sent.ok,
       detail: {
         message: message.id,
-        to,
+        to: used,
+        type,
         orca_message: sent.messageId,
         error: sent.error,
+        held,
+        fallback_from: fallbackFrom,
       },
     });
     return record;
@@ -788,6 +863,8 @@ export class Workflow {
   replyDelivery(message: Message): boolean {
     const delivery = message.deliveries?.orca;
     if (!delivery?.message_id || delivery.state === 'replied') return false;
+    // Status mail is one-way; only question/handoff expect a reply.
+    if (delivery.type && delivery.type !== 'question' && delivery.type !== 'handoff') return false;
     const note = message.ack_note ? `：${message.ack_note}` : '';
     const reply = replyOrcaMail({
       root: this.root,

@@ -42,6 +42,12 @@ export interface DeliveryRecord {
   /** Number of delivery attempts (failed deliveries may be retried). */
   attempts?: number;
   error?: string;
+  /** True when Orca stored the mail but held it until the recipient is idle. */
+  held?: boolean;
+  /** Orca receipt semantics: accepted-and-stored vs held-unread. */
+  receipt?: 'stored' | 'held';
+  /** Dispatch that failed before the terminal mailbox fallback succeeded. */
+  fallback_from?: string;
   replied_at?: string;
 }
 
