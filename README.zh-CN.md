@@ -59,6 +59,8 @@ mpt-workflow web --root /path/to/workspace --port 7788
 | `.workflow/program.yaml` | 程序、仓库、阶段、契约（**进 git，可 review**） |
 | `.workflow/.gitignore` | `runtime/` 本地状态不进 git |
 | `<root>/.mcp.json`、`<每个仓>/.mcp.json` | 给 Claude Code 注册 MCP server（写了 `.git/info/exclude`，不污染 diff） |
+| `<root>/AGENTS.md`、`<repo>/AGENTS.md` | 给 Codex/dsh 等工作流规则（managed block；默认也写入 `.git/info/exclude`） |
+| `.workflow/runtime/agent-setup/` | Codex/dsh 的 MCP 注册片段（gitignored，`agent-setup` 重新生成） |
 | `<repo>/docs/agent-questions.md` | 缺失时补一份空问答板 |
 
 ### 文档布局
@@ -81,6 +83,9 @@ mpt-workflow init --root /path/to/workspace --install-hooks
 ```
 
 会写 `.claude/settings.json`（每个仓 + 根目录）和 `.git/hooks/pre-commit`。
+Codex / dsh 等非 Claude agent 的 MCP 注册与协作说明见
+[docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md)，
+按 `mpt-workflow agent-setup --root <workspace>` 的提示手工注册（不改你的全局配置）。
 
 ## 每天怎么用
 
@@ -304,6 +309,10 @@ orca:
   tdd: true              # 1.14 默认；false 回到经典流程
   spawn:                 # agent_spawn 默认值
     agent: claude
+    agents:              # 按角色覆盖 Orca agent id；单次 agent_spawn(agent=...)
+      main: codex        # 优先于这里（main 由用户手工启动）
+      todo: claude
+      test: dsh
     worktree: lane       # current | lane
     keep_open: true      # 默认保留；test 一次性释放，todo/plan/ops 长驻
   mail:
@@ -550,10 +559,13 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 英文 README 用于发现项目。我们不做“只翻译一半”的 UI；完整 locale 层是 1.0 之后
 按需求决定的事情。
 
-**当前只支持 Claude Code**：它提供 `PreToolUse` / `SessionStart` hook，是角色 ACL
-和提交门禁真正的执行边界。其他 MCP stdio 客户端可以连上，但不在支持范围内；没有
-这些 hook 时，只有 MCP 工具和 git pre-commit 还有约束力。详见
-[docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md)。
+**Claude Code 是完整 hook 支持的客户端**：`PreToolUse` / `SessionStart` hook 是
+角色 ACL 和命令拦截的真正执行边界（`--install-hooks`）。**Codex / dsh 已支持协作接入**：
+它们通过用户级 MCP 注册 + 项目 `AGENTS.md` + 角色映射参与同一流程（Codex 可作 main，
+Claude Code / dsh 可作开发 agent），但没有默认 `PreToolUse` hook 时只有 MCP 工具
+ACL、git pre-commit scope 和审批快照兜底；其他 MCP stdio 客户端仍不在支持范围内。
+详见 [docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md)
+与 [docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md)。
 
 ## 与现有文档系统的关系
 

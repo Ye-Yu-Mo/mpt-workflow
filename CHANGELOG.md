@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Heterogeneous agent collaboration: Codex can act as `main` while Claude Code
+  or dsh act as development agents. `orca.spawn.agents` maps roles to Orca agent
+  ids (call-level `agent_spawn(agent=...)` wins; `orca.spawn.agent` remains the
+  fallback). `init` and lane worktree preparation write a managed `AGENTS.md`
+  rules block (excluded via `.git/info/exclude` by default), and the new
+  `mpt-workflow agent-setup` command prints copy-paste MCP registration snippets
+  for Codex (`~/.codex/config.toml`) and dsh (`@deepseek-ai/dsh-mcp-client`
+  profile patch) without editing user-global configs. In Orca terminals,
+  `ORCA_TERMINAL_HANDLE` / pane env is used as a stable session key so
+  `bootstrap` and the git pre-commit hook resolve the same role lease for
+  non-Claude agents. `doctor` reports missing `AGENTS.md` guides and the
+  configured agent map. See `docs/heterogeneous-agents.md`.
+- `docs/support-scope.md` now documents Codex and dsh as supported
+  collaborators with cooperative enforcement (MCP ACL, git pre-commit scope and
+  approval snapshots); Claude Code keeps full `PreToolUse` hook enforcement.
+
 ### Changed
 
 - Out-of-order plans are first-class: `currentMilestone` now prefers active work

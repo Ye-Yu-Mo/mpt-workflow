@@ -19,6 +19,7 @@ import {
   loadConfig,
   ROOT_REPO_ID,
   readRootPointer,
+  resolveSpawnAgent,
   runtimeDir,
   saveConfig,
 } from './config.js';
@@ -1114,6 +1115,7 @@ export class Workflow {
     lane?: LaneState;
     worktree?: string;
     dryRun: boolean;
+    agent?: string;
     warnings: string[];
   } {
     const repo = this.repoConfig(input.repoId);
@@ -1296,6 +1298,7 @@ export class Workflow {
             updated_at: isoNow(),
           }
         : undefined);
+    const agent = resolveSpawnAgent(input.role, input.agent, cfg);
     if (input.dryRun) {
       const brief = this.spawnBrief({
         caller: input.caller,
@@ -1309,10 +1312,9 @@ export class Workflow {
         reservation: reservation.id,
         tddPhase,
       });
-      return { brief, reservation, dryRun: true, warnings };
+      return { brief, reservation, dryRun: true, agent, warnings };
     }
 
-    const agent = input.agent || cfg?.spawn?.agent || 'claude';
     let lane: LaneState | undefined;
     let worktreeSelector = 'current';
     let worktreePath = repoAbs;
@@ -1334,6 +1336,7 @@ export class Workflow {
               worktreeId: existingLane.worktree_id,
               branch: existingLane.branch,
               environment: laneEnvironment,
+              layout: this.docPaths(input.repoId).layout,
             });
             warnings.push(...repaired.warnings);
           } catch (e) {
@@ -1422,6 +1425,7 @@ export class Workflow {
             worktreeId: created.worktree.id,
             branch,
             environment: laneEnvironment,
+            layout: this.docPaths(input.repoId).layout,
           });
           warnings.push(...prepared.warnings);
         } catch (e) {
@@ -1495,6 +1499,7 @@ export class Workflow {
         lane: lane?.lane_id,
         dispatch: worker.worker.dispatch,
         reservation: reservation.id,
+        agent,
       },
     });
     return {
@@ -1503,6 +1508,7 @@ export class Workflow {
       lane,
       worktree: lane?.worktree_abs ?? repoAbs,
       dryRun: false,
+      agent,
       warnings,
     };
   }
@@ -5011,6 +5017,24 @@ export class Workflow {
         hint: '1.0 起角色按会话存储；可删除该文件，改用 bootstrap 或 WF_ROLE/WF_REPO',
       });
     }
+    if (!exists(path.join(this.root, 'AGENTS.md'))) {
+      push({
+        level: 'WARN',
+        code: 'agent-guide',
+        message: '伞仓缺少 AGENTS.md：Codex/dsh 等非 Claude agent 读不到工作流规则',
+        hint: '运行 mpt-workflow agent-setup（或重新 init）生成 AGENTS.md',
+      });
+    }
+    const agentMap = this.cfg.orca?.spawn?.agents;
+    if (agentMap && Object.keys(agentMap).length) {
+      push({
+        level: 'OK',
+        code: 'agent-map',
+        message: `角色 agent 映射: ${Object.entries(agentMap)
+          .map(([role, agent]) => `${role}=${agent}`)
+          .join(', ')}`,
+      });
+    }
 
     for (const ref of this.repoRefs()) {
       if (!exists(ref.abs)) {
@@ -5063,6 +5087,15 @@ export class Workflow {
       }
 
       const paths = this.docPaths(ref.id);
+      if (!exists(path.join(ref.abs, 'AGENTS.md'))) {
+        push({
+          level: 'WARN',
+          code: 'agent-guide',
+          repo: ref.id,
+          message: '缺少 AGENTS.md：Codex/dsh 等非 Claude agent 读不到工作流规则',
+          hint: '运行 mpt-workflow agent-setup（或重新 init）生成 AGENTS.md',
+        });
+      }
       const planDoc = parsePlan(ref.abs, paths.layout);
       const todoInfo = listTodoFilesDetailed(ref.abs, paths.layout);
       if (!planDoc) {

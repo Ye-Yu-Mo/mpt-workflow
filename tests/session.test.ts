@@ -6,7 +6,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { configPath, loadConfig, saveConfig } from '../src/core/config.js';
 import { init } from '../src/core/init.js';
-import { readRoleLease, sessionDisplay, setRoleLease } from '../src/core/session.js';
+import {
+  orcaEnvSessionKey,
+  readRoleLease,
+  resolveSessionKey,
+  sessionDisplay,
+  setRoleLease,
+} from '../src/core/session.js';
 import { Workflow } from '../src/core/workflow.js';
 import { buildTools, invokeTool } from '../src/mcp/server.js';
 
@@ -230,4 +236,43 @@ test('bootstrap writes a session lease and status shows it', async () => {
       assert.match(String(mainOut), /ask\(to="user", blocking=true/);
     },
   );
+});
+
+test('Orca terminal env gives non-Claude agents a stable session key', () => {
+  const { root } = fixture();
+  withEnv(
+    {
+      WF_ROLE: undefined,
+      WF_REPO: undefined,
+      WF_SESSION: undefined,
+      CLAUDE_CODE_SESSION_ID: undefined,
+      MPT_NO_ORCA: undefined,
+      ORCA_TERMINAL_HANDLE: 'term_codex_1',
+      ORCA_AGENT_PANE: undefined,
+      ORCA_PANE_KEY: undefined,
+    },
+    () => {
+      assert.equal(resolveSessionKey(), 'orca:term_codex_1');
+      setRoleLease(root, { role: 'main' });
+      assert.equal(readRoleLease(root)?.role, 'main');
+    },
+  );
+  withEnv(
+    {
+      WF_ROLE: undefined,
+      WF_REPO: undefined,
+      WF_SESSION: undefined,
+      CLAUDE_CODE_SESSION_ID: undefined,
+      MPT_NO_ORCA: undefined,
+      ORCA_TERMINAL_HANDLE: undefined,
+      ORCA_AGENT_PANE: 'pane-7',
+      ORCA_PANE_KEY: 'pane-key-7',
+    },
+    () => {
+      assert.equal(resolveSessionKey(), 'orca:pane:pane-7');
+    },
+  );
+  withEnv({ MPT_NO_ORCA: '1', ORCA_TERMINAL_HANDLE: 'term_codex_1' }, () => {
+    assert.equal(orcaEnvSessionKey(), undefined);
+  });
 });

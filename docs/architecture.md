@@ -120,6 +120,17 @@ outside Orca the queue + dashboard relay behave exactly as before.
   results are stored on the message; failure falls back to the queue.
   `ack_message` calls `orca orchestration reply` for question deliveries. Do not
   long-poll `wait_message` in Orca mode: Orca wakes idle sessions.
+- **Heterogeneous agents.** Orca can launch different agent types (Claude Code,
+  Codex, dsh, ...). Roles are agent-agnostic: a role's agent id comes from
+  `agent_spawn(agent=...)` > `orca.spawn.agents[role]` > `orca.spawn.agent` >
+  `claude`. Claude Code gets `.mcp.json` + `PreToolUse` hooks; Codex and dsh get
+  a managed `AGENTS.md` block (written by `init`/lane preparation) and copy-paste
+  MCP snippets from `mpt-workflow agent-setup` (user-level configs are not
+  edited). Inside Orca, `ORCA_TERMINAL_HANDLE`/pane env is a stable session key
+  so `bootstrap` and the git pre-commit hook resolve the same role lease without
+  Claude Code's session id. Without Claude Code hooks, enforcement is the MCP
+  ACL + git pre-commit scope/ACL + approval snapshots (cooperative), not
+  tool-call interception.
 - **Delegation.** `main` spawns `plan`/`ops`; `plan` spawns `todo`/`test`.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
   falls back to asking the parent. Long-lived plan/ops/todo use `--keep-open`;
@@ -250,7 +261,9 @@ it:
    through `ops_request`/`ops_apply`. `evidence_run` applies the same check.
    Exit code 2 blocks the call and feeds the reason back to the model.
 2. **git `pre-commit` hook**: checks staged files against the current
-   milestone's declared file list (only for the `todo` role) and the ACL. When
+   milestone's declared file list (only for the `todo` role) and the ACL.
+   This is the role-check backstop for Codex/dsh sessions that have no
+   `PreToolUse` hook; see [heterogeneous-agents.md](heterogeneous-agents.md). When
    the MCP commit runs, it sets `WF_APPROVAL_ID` and a temporary index; the hook
    then validates that the committed files are exactly the approved set and
    skips the committer's ACL. `WF_ALLOW_PATHS` can exempt individual paths;

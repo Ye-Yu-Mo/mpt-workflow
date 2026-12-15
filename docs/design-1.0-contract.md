@@ -134,7 +134,8 @@ orca?:                     # optional; Orca control-plane integration
   auto_add_repos?: boolean
   tdd?: boolean            # default true in 1.14; false disables the TDD flow
   session_names?: boolean   # default true; rename Orca terminal tabs on bootstrap/spawn
-  spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
+  spawn?: { agent?: string; agents?: Record<role, string>;
+            plan?: worker|agent; ops?: worker|agent;
             todo?: worker|lane; worktree?: current|lane; keep_open?: boolean;
             timeout_ms?: number }
   mail?: { type?: question|handoff|status; priority_blocking?: high|urgent;
@@ -142,7 +143,10 @@ orca?:                     # optional; Orca control-plane integration
   timeout_ms?: number
 ```
 
-`orca.timeout_ms` bounds Orca CLI calls. `spawn.timeout_ms` and
+`orca.timeout_ms` bounds Orca CLI calls. `spawn.agents` (additive, optional)
+maps roles (`main`, `plan`, `todo`, `test`, `ops`) to Orca agent ids; a
+call-level `agent_spawn(agent=...)` overrides it and `spawn.agent` remains the
+fallback. `spawn.timeout_ms` and
 `mail.timeout_ms` are accepted by the normalizer but are not currently read;
 they are reserved for later use.
 
@@ -210,7 +214,7 @@ Commands, positional arguments and flags are frozen:
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
 `approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
 `commit`, `role`, `orca` (`orca status`, `orca stop`,
-`orca lane list|merge|release`), `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
+`orca lane list|merge|release`), `agent-setup`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.
 
 `migrate` accepts `--docs` in addition to `--apply`: it previews or applies the

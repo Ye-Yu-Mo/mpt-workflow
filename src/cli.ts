@@ -2,6 +2,7 @@
 import path from 'node:path';
 import process from 'node:process';
 import { describeAcl } from './core/acl.js';
+import { agentSetupReport } from './core/agent-setup.js';
 import { findRoot } from './core/config.js';
 import { createDemoWorkspace } from './core/demo.js';
 import { migrateDocs } from './core/doc-migrate.js';
@@ -14,7 +15,7 @@ import {
   setRoleLease,
 } from './core/hooks.js';
 import { incidentState } from './core/incidents.js';
-import { formatInitResult, init } from './core/init.js';
+import { formatInitResult, init, mcpLaunch } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
@@ -34,6 +35,7 @@ function usage(): string {
 用法:
   mpt-workflow init [--root DIR] [--program NAME] [--repo NAME]... [--install-hooks]
                   [--no-adopt]
+  mpt-workflow agent-setup [--root DIR]
   mpt-workflow demo
   mpt-workflow --version
   mpt-workflow status [--root DIR] [--json] [--lane LANE] [--full]
@@ -359,6 +361,17 @@ async function main() {
           installHooks: boolFlag(flags, 'install-hooks'),
         });
         console.log(formatInitResult(res));
+        return;
+      }
+
+      case 'agent-setup': {
+        const wf = resolveWorkflow(flags);
+        const report = agentSetupReport({
+          root: wf.root,
+          cfg: wf.cfg,
+          launch: mcpLaunch(wf.root),
+        });
+        console.log(report.text);
         return;
       }
 

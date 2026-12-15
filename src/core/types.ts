@@ -45,9 +45,19 @@ export interface RepoConfig {
   doc_layout?: DocLayout;
 }
 
+/** Roles a worker can run as; `main` is usually launched manually. */
+export type SpawnAgentRole = 'main' | 'plan' | 'todo' | 'test' | 'ops';
+
+export const SPAWN_AGENT_ROLES: readonly SpawnAgentRole[] = ['main', 'plan', 'todo', 'test', 'ops'];
+
+/** Per-role Orca agent ids (e.g. main=codex, todo=claude, test=dsh). */
+export type SpawnAgentMap = Partial<Record<SpawnAgentRole, string>>;
+
 export interface OrcaSpawnConfig {
   /** Orca agent id used for spawned workers (default: claude). */
   agent?: string;
+  /** Optional per-role agent id override; falls back to `agent`. */
+  agents?: SpawnAgentMap;
   /** plan/ops are long-lived; todo is a disposable per-milestone worker. */
   plan?: 'worker' | 'agent';
   ops?: 'worker' | 'agent';

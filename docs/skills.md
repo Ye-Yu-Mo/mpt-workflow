@@ -1,6 +1,9 @@
 # Claude Code skills and plugin
 
 The MCP server is the enforcement plane; skills are the playbooks. Use both.
+Codex and dsh do not load Claude Code skills; `init` writes a vendor-neutral
+`AGENTS.md` managed block for them and `mpt-workflow agent-setup` prints their
+MCP registration snippets (see [heterogeneous-agents.md](heterogeneous-agents.md)).
 
 The repository ships a small Claude Code plugin with four skills:
 

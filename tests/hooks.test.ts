@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { loadConfig, saveConfig } from '../src/core/config.js';
+import { setRoleLease } from '../src/core/session.js';
 import { Workflow } from '../src/core/workflow.js';
 
 const CLI = path.resolve(process.cwd(), 'dist/cli.js');
@@ -902,4 +903,53 @@ test('plan can edit an accepted TODO whose checkboxes are ticked', {
     content,
   });
   assert.equal(r.status, 0, r.stderr);
+});
+
+test('pre-commit resolves the role lease from Orca terminal env (no Claude session id)', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, abs } = fixture();
+  const previous: Record<string, string | undefined> = {};
+  const setEnv = (vars: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(vars)) {
+      previous[k] = process.env[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  try {
+    setEnv({
+      WF_ROLE: undefined,
+      WF_REPO: undefined,
+      WF_SESSION: undefined,
+      CLAUDE_CODE_SESSION_ID: undefined,
+      MPT_NO_ORCA: '',
+      ORCA_TERMINAL_HANDLE: 'term_codex_main',
+      ORCA_AGENT_PANE: undefined,
+      ORCA_PANE_KEY: undefined,
+    });
+    setRoleLease(root, { role: 'todo', repo: 'repo-a' });
+    fs.writeFileSync(path.join(abs, 'src/extra.rs'), 'fn g() {}\n');
+    git(abs, ['add', '-A']);
+    const env = { ...process.env } as Record<string, string>;
+    try {
+      execFileSync('git', ['commit', '-qm', 'feat: extra'], {
+        cwd: abs,
+        encoding: 'utf8',
+        env,
+      });
+      assert.fail(
+        'pre-commit should have blocked the out-of-scope file via the Orca session lease',
+      );
+    } catch (e) {
+      const err = e as { status?: number; stderr?: string };
+      assert.equal(err.status, 1);
+      assert.match(String(err.stderr), /影响文件/);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

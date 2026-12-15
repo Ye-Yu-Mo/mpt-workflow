@@ -3,6 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { VERSION } from '../version.js';
 import {
+  AGENT_GUIDE_FILE,
+  AGENT_GUIDE_START,
+  ensureAgentGuide,
+  ensureWorkspaceGuides,
+  renderAgentGuide,
+  writeAgentSetupArtifacts,
+} from './agent-setup.js';
+import {
   configPath,
   detectRepos,
   LANE_POINTER_FILE,
@@ -17,14 +25,14 @@ import {
 } from './config.js';
 import { resolveRepoDocLayout } from './doc-layout.js';
 import { listTodoFiles, parsePlan, parseTodo } from './docs.js';
-import { ensureDir, exists, today, writeAtomic, writeIfMissing } from './fsutil.js';
+import { ensureDir, exists, readText, today, writeAtomic, writeIfMissing } from './fsutil.js';
 import {
   defaultQuestionsHeader,
   questionsFile,
   questionsIndexFile,
   renderQuestionsIndex,
 } from './questions.js';
-import type { ProgramConfig, RepoConfig } from './types.js';
+import type { DocLayout, ProgramConfig, RepoConfig } from './types.js';
 
 export interface InitOptions {
   root: string;
@@ -39,6 +47,7 @@ export interface InitResult {
   root: string;
   created: string[];
   existing: string[];
+  updated?: string[];
   repos: RepoConfig[];
   warnings: string[];
 }
@@ -76,7 +85,13 @@ export function init(options: InitOptions): InitResult {
 
   // Machine-specific config written by init: keep it out of git status so the
   // user's diff review stays clean. Uses .git/info/exclude (local, never committed).
-  excludeFromGit(root, ['.mcp.json', '.claude/settings.json', '.mpt-root', '.mpt-lane.json']);
+  excludeFromGit(root, [
+    '.mcp.json',
+    '.claude/settings.json',
+    '.mpt-root',
+    '.mpt-lane.json',
+    'AGENTS.md',
+  ]);
 
   let cfg = loadConfig(root);
   if (!cfg) {
@@ -159,7 +174,13 @@ export function init(options: InitOptions): InitResult {
     for (const r of cfg.repos) {
       const abs = path.join(root, r.path);
       if (!exists(abs)) continue;
-      excludeFromGit(abs, ['.mcp.json', '.claude/settings.json', '.mpt-root', '.mpt-lane.json']);
+      excludeFromGit(abs, [
+        '.mcp.json',
+        '.claude/settings.json',
+        '.mpt-root',
+        '.mpt-lane.json',
+        'AGENTS.md',
+      ]);
     }
     // Only rewrite when something actually changed; a no-op init must not drop
     // hand-written YAML comments or unknown keys.
@@ -171,7 +192,13 @@ export function init(options: InitOptions): InitResult {
   for (const r of cfg.repos) {
     const abs = path.join(root, r.path);
     if (exists(abs))
-      excludeFromGit(abs, ['.mcp.json', '.claude/settings.json', '.mpt-root', '.mpt-lane.json']);
+      excludeFromGit(abs, [
+        '.mcp.json',
+        '.claude/settings.json',
+        '.mpt-root',
+        '.mpt-lane.json',
+        'AGENTS.md',
+      ]);
   }
 
   if (options.installHooks) {
@@ -179,6 +206,16 @@ export function init(options: InitOptions): InitResult {
     created.push(...res.created);
     existing.push(...res.existing);
     warnings.push(...res.warnings);
+  }
+
+  // Vendor-neutral project rules for non-Claude agents (Codex, dsh, ...).
+  const guides = ensureWorkspaceGuides(root, cfg);
+  created.push(...guides.created);
+  existing.push(...guides.existing);
+
+  // Keep machine-specific MCP snippets out of git; `agent-setup` reprints them.
+  if (exists(resolveCliPath())) {
+    writeAgentSetupArtifacts(root, mcpLaunch(root));
   }
 
   // Install an MCP entry where Claude Code will find it. Root + each repo,
@@ -214,6 +251,7 @@ export function init(options: InitOptions): InitResult {
     root,
     created,
     existing,
+    ...(guides.updated.length ? { updated: guides.updated } : {}),
     repos: cfg.repos,
     warnings,
   };
@@ -475,6 +513,7 @@ export function prepareWorktree(input: {
   worktreeId?: string;
   branch?: string;
   environment?: string;
+  layout?: DocLayout;
 }): { created: string[]; existing: string[]; warnings: string[] } {
   const created: string[] = [];
   const existing: string[] = [];
@@ -525,7 +564,33 @@ export function prepareWorktree(input: {
   existing.push(...gitHook.existing);
   warnings.push(...gitHook.warnings);
 
-  excludeFromGit(abs, [ROOT_POINTER_FILE, LANE_POINTER_FILE, '.mcp.json', '.claude/settings.json']);
+  // Non-Claude workers (Codex, dsh) read AGENTS.md from the worktree root.
+  // A committed guide already exists on the base branch; an uncommitted one
+  // only lives in canonical, so create it here and keep it out of git status.
+  const guideFile = path.join(abs, AGENT_GUIDE_FILE);
+  const hadGuide = exists(guideFile);
+  const hadManaged = hadGuide && readText(guideFile).includes(AGENT_GUIDE_START);
+  const guide = ensureAgentGuide(
+    abs,
+    renderAgentGuide({ root: input.root, repo: input.repo, layout: input.layout ?? 'flat' }),
+    { appendToExisting: false },
+  );
+  if (guide.created) created.push(path.relative(input.root, guide.file));
+  else if (guide.updated) existing.push(path.relative(input.root, guide.file));
+  else existing.push(path.relative(input.root, guide.file));
+  if (hadGuide && !hadManaged) {
+    warnings.push(
+      `${input.repo}: ${AGENT_GUIDE_FILE} 已存在但没有 mpt-workflow managed block；lane 中未修改，请把规则提交到 canonical`,
+    );
+  }
+
+  excludeFromGit(abs, [
+    ROOT_POINTER_FILE,
+    LANE_POINTER_FILE,
+    '.mcp.json',
+    '.claude/settings.json',
+    AGENT_GUIDE_FILE,
+  ]);
 
   for (const rel of ['.mcp.json', '.claude/settings.json']) {
     if (isTracked(abs, rel)) {
@@ -552,6 +617,11 @@ export function prepareWorktree(input: {
     lines.push('已存在（未覆盖）:');
     for (const f of r.existing) lines.push(`  = ${f}`);
   }
+  if (r.updated?.length) {
+    lines.push('');
+    lines.push('已更新:');
+    for (const f of r.updated) lines.push(`  ~ ${f}`);
+  }
   if (r.warnings.length) {
     lines.push('');
     lines.push('注意:');
@@ -564,7 +634,10 @@ export function prepareWorktree(input: {
     `  2. 会话开始先调用 bootstrap 声明角色，例如 bootstrap(role="plan", repo="<repo>")；`,
   );
   lines.push(`  3. 或用环境变量固定：WF_ROLE=plan WF_REPO=<repo> claude`);
-  lines.push(`  4. 看板: mpt-workflow web --root ${r.root}`);
+  lines.push(
+    `  4. Codex / dsh 等非 Claude agent：运行 mpt-workflow agent-setup --root ${r.root}，按提示手工注册 MCP（AGENTS.md 已生成）`,
+  );
+  lines.push(`  5. 看板: mpt-workflow web --root ${r.root}`);
   return lines.join('\n');
 }
 

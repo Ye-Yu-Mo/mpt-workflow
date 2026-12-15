@@ -27,35 +27,59 @@ messages) is a post-1.0 option, driven by demand. Until then:
 Why: the primary users work in Chinese, the workflow vocabulary (PLAN/TODO/验收)
 is already Chinese, and maintaining two complete translations is a real cost.
 
-## Clients: Claude Code
+## Clients: Claude Code, Codex and dsh
 
-**Claude Code is the supported client.** It provides both halves of the design:
+### Claude Code (full hook support)
+
+**Claude Code is the full-enforcement client.** It provides both halves of the
+design:
 
 1. MCP over stdio (`mpt-workflow mcp`).
 2. `PreToolUse` / `SessionStart` hooks, which are the actual enforcement
-   boundary for file writes, `git push` and commits.
+   boundary for file writes, `git push`, direct Orca mutations and commits.
 
 `mpt-workflow init --install-hooks` writes `.claude/settings.json`. Declare the
 role per session with `WF_ROLE` / `WF_REPO` or the `bootstrap` tool.
 
+### Codex and dsh (supported collaborators, cooperative enforcement)
+
+Codex and dsh are supported for heterogeneous collaboration: Codex as `main`
+and Claude Code or dsh as development agents (or any mix allowed by the role
+ladder). Both can use the same workflow:
+
+- `init` and lane preparation write a managed `AGENTS.md` block (both agents
+  read project `AGENTS.md`), and `mpt-workflow agent-setup` prints copy-paste
+  MCP registration snippets for the user-level configs (Codex
+  `~/.codex/config.toml`; dsh `@deepseek-ai/dsh-mcp-client` profile patch).
+  mpt does not edit those user-global configs.
+- `orca.spawn.agents` maps roles to Orca agent ids (`main`, `plan`, `todo`,
+  `test`, `ops`); `agent_spawn(agent=...)` overrides per call.
+- In Orca terminals, `ORCA_TERMINAL_HANDLE` / pane env gives the agent a stable
+  session key, so `bootstrap` and the git pre-commit hook resolve the same role
+  lease without `CLAUDE_CODE_SESSION_ID`.
+
+**Enforcement without Claude Code hooks is cooperative, not tool-call-level.**
+Only the MCP tool ACL, the git pre-commit scope/ACL check and approval
+snapshots protect the workspace:
+
+- direct `Edit`/`Write`/`Bash` are not intercepted; direct `git commit` is
+  only checked for scope/ACL (not approval-gated), and `git push` / direct Orca
+  CLI mutations are not blocked by a hook;
+- `AGENTS.md` and the generated briefs require agents to use the mpt tools;
+- roles are still self-declared and all agents share one OS user.
+
+Do not give a no-hook agent actions that need hard blocking; use a Claude Code
+session for those or review its work. Selection of an Orca agent id is per
+`agent_spawn` call or per role in `program.yaml`. See
+[docs/heterogeneous-agents.md](heterogeneous-agents.md) for setup.
+
 ### Other MCP clients
 
 The MCP server itself is standard stdio, so another client may connect to it.
-That is **not a supported configuration yet**:
-
-- Without Claude Code hooks, `Edit` / `Write` / `Bash` are not checked at
-  tool-call time. Only the MCP tools and the git pre-commit hook enforce
-  anything.
-- `git push` is not blocked by a hook; agents must be trusted not to push.
-- `init` still writes Claude Code hook files, which the other client ignores.
-
-Cursor, Codex CLI, VS Code, Zed and others are **not documented**. If you need
-one, open an issue with the client and version. We will add documentation and a
-tested path when there is real demand; we will not claim support without a way
-to enforce and test it.
-
-Why: documenting a client without its hook story would sell a weaker guarantee
-than the README promises.
+Apart from Codex and dsh, that is **not a supported configuration yet**:
+without hooks or an `AGENTS.md` setup path, only the MCP tools and the git
+pre-commit hook enforce anything. Cursor, VS Code, Zed and others are not
+documented; open an issue with the client and version if you need one.
 
 ## Platform
 

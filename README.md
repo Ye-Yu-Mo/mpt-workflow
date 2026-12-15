@@ -93,9 +93,10 @@ Three principles:
 - git
 - macOS, Linux, or WSL2. Native Windows is not supported yet — see
   [docs/platform-support.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/platform-support.md).
-- [Claude Code](https://claude.com/claude-code) — the supported MCP client and
-  hook host. Other MCP stdio clients can connect, but hook-based enforcement is
-  Claude Code-specific.
+- [Claude Code](https://claude.com/claude-code) — full hook support (the
+  enforcement host). Codex and dsh can also collaborate through the same MCP
+  server with user-level MCP registration + project `AGENTS.md`; see
+  [docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md).
 
 ## Language and clients
 
@@ -104,12 +105,16 @@ descriptions and server instructions are Chinese. The English README is for
 discovery. We do not ship half-translations; a full locale layer is a
 demand-driven, post-1.0 option.
 
-**Claude Code is the supported client.** It provides the `PreToolUse` /
-`SessionStart` hooks that enforce the role ACL and commit gate. Other MCP stdio
-clients are not documented yet: without those hooks, only the MCP tools and the
-git pre-commit hook enforce anything. See
-[docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md) for the reasoning and what would
-change it.
+**Claude Code has full hook support.** It provides the `PreToolUse` /
+`SessionStart` hooks that enforce the role ACL and command gate. **Codex and dsh
+are supported collaborators**: they connect to the same MCP server (registered
+in the user-level agent config), read the project `AGENTS.md`, and inherit
+per-role agent mapping (`orca.spawn.agents`); Codex can act as `main` while
+Claude Code or dsh act as development agents. Without Claude Code's
+`PreToolUse` hooks, enforcement falls back to the MCP tool ACL, the git
+pre-commit scope check and approval snapshots. See
+[docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md)
+and [docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md).
 
 ## Install
 
@@ -181,6 +186,8 @@ source checkout, `./scripts/demo.sh` does the same.
 | `.workflow/program.yaml` | program, repos, phases, contracts — **tracked in git** |
 | `.workflow/.gitignore` | keeps `runtime/` out of git |
 | `<root>/.mcp.json`, `<repo>/.mcp.json` | registers the MCP server (excluded via `.git/info/exclude`) |
+| `<root>/AGENTS.md`, `<repo>/AGENTS.md` | workflow rules for Codex/dsh (managed block; excluded via `.git/info/exclude` by default) |
+| `.workflow/runtime/agent-setup/` | Codex/dsh MCP registration snippets (gitignored; regenerate with `agent-setup`) |
 | `<repo>/docs/agent-questions.md` | created only if missing |
 | `.claude/settings.json` | only with `--install-hooks` |
 | `.git/hooks/pre-commit` | only with `--install-hooks` |
@@ -299,6 +306,10 @@ orca:
   tdd: true              # 1.14 default; set false for the classic flow
   spawn:                 # defaults for agent_spawn
     agent: claude
+    agents:              # per-role Orca agent id (call-level agent=... wins)
+      main: codex        # main is launched manually; used as the setup hint
+      todo: claude
+      test: dsh
     worktree: lane       # current | lane
     keep_open: true      # default; test workers release, todo/plan/ops stay open
   mail:

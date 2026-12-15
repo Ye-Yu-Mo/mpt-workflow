@@ -43,6 +43,7 @@
 | M3 | Orca-first 投递 | liveness mailbox + term 回退、type 策略、receipt、重试 | 22 条历史失败 fixture 最终失败 0；held 可见 | M1 |
 | M4 | worker 生命周期与回收 | 混合 keep_open、worker-release、reconcile、状态可见 | failed worker → lane stale + next + alert + release；reclaimable 0 | M3 |
 | M5 | 多机器与状态治理 | environment/host、`--on`、共享根校验、GC/reconcile | paired fixture 邮件/worker 可用；root 不一致 doctor 报错；GC 生效 | M4 |
+| M6 | 异构 agent 协作 | Codex main / Claude Code / dsh 开发：按角色 agent 映射、AGENTS.md、agent-setup MCP 片段、Orca 会话 key | 映射/指南/片段/会话 key 测试绿；文档写明无 hook 边界 | — |
 
 ## 6. 里程碑详情
 
@@ -91,6 +92,29 @@
 - 目标：binding/lane 增加 environment/host；邮件用 `--on`，worker 命令按 Orca 语义；doctor 校验共享根（program hash、`.mpt-root`、HEAD）；GC/reconcile 清理 dead binding、unclaimed reservation、旧 outbox、released lane。
 - 验收：paired fixture 邮件与 worker 命令可用；root 不一致 doctor 报错；GC dry-run/apply 测试。
 - 证据：paired/GC 测试；`npm test`。
+
+### M6 — 异构 agent 协作
+
+- 背景：Orca 已能启动 Claude Code / Codex / dsh；mpt 的接入文件和指令只覆盖
+  Claude Code，非 Claude 会话也没有稳定会话 key 让 pre-commit 解析角色。
+- 决策：`docs/decisions/D-0002-heterogeneous-agents.md`。
+- 目标：
+  - `orca.spawn.agents` 按角色映射 Orca agent id；`agent_spawn(agent=...)` 单次覆盖；
+    `orca.spawn.agent` 保留兜底。
+  - `init` / lane worktree 生成 managed `AGENTS.md`；`mpt-workflow agent-setup`
+    打印 Codex/dsh 的用户级 MCP 注册命令/片段（不修改全局配置）。
+  - Orca 终端/pane 环境变量作为非 Claude 会话的稳定 key，供 bootstrap 和
+    pre-commit 角色 lease 使用。
+  - 文档明确无 hook 时的强制边界（MCP ACL + git pre-commit + 审批快照）。
+- 验收标准（可执行）：
+  - [ ] 配置归一化/保存/覆盖顺序测试通过。
+  - [ ] init/prepareWorktree 生成 `AGENTS.md`，保留既有内容，不污染 git status。
+  - [ ] `agent-setup` 输出含 Codex 命令、dsh patch 和角色映射。
+  - [ ] Orca 环境变量可在没有 Claude session id 时解析角色 lease，pre-commit 正确拦截越界文件。
+  - [ ] `npm test`、`npm run typecheck`、`npm run lint` 通过。
+- 证据要求：`npm test`、`npm run typecheck`、`npm run lint`。
+- 风险/回滚：新增文件默认在 `.git/info/exclude`；回退时删除 `orca.spawn.agents`、
+  `AGENTS.md` 和 `agent-setup` 命令即可，不改变已有 1.0 MCP 契约。
 
 ## 7. 风险与未决问题
 

@@ -1815,3 +1815,66 @@ test('orca.session_names=false disables session renaming', () => {
   assert.ok(!fs.existsSync(log));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('orca.spawn.agents selects per-role agent ids and call override wins', () => {
+  const { root, repoAbs } = repoFixture();
+  const cfg = loadConfig(root);
+  assert.ok(cfg);
+  cfg.orca = {
+    ...(cfg.orca || {}),
+    enabled: true,
+    tdd: false,
+    spawn: {
+      agent: 'claude',
+      agents: { main: 'codex', plan: 'codex', todo: 'dsh', test: 'claude' },
+    },
+  };
+  saveConfig(root, cfg);
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-agent-map.jsonl');
+  const laneAbs = path.join(root, 'agent-map-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'agent-map-lane', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
+    },
+    () => {
+      const wf = new Workflow(root);
+      const plan = wf.spawnAgent({
+        caller: { role: 'main' },
+        role: 'plan',
+        repoId: 'repo-a',
+        dryRun: true,
+      });
+      assert.equal(plan.agent, 'codex');
+      const override = wf.spawnAgent({
+        caller: { role: 'main' },
+        role: 'plan',
+        repoId: 'repo-a',
+        agent: 'claude',
+        dryRun: true,
+      });
+      assert.equal(override.agent, 'claude');
+      const todo = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+      });
+      assert.equal(todo.agent, 'dsh');
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const start = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-start',
+      );
+      assert.equal(start?.args[start.args.indexOf('--agent') + 1], 'dsh');
+    },
+  );
+});
