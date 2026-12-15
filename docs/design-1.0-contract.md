@@ -59,8 +59,8 @@ output is human-facing and may be reworded; agents must not parse it.
 | `incident_status` | all | — |
 | `incident_close` | `main`, `user` | `id`, `summary` |
 | `incident_abort` | `main`, `user` | `id`, `reason` |
-| `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
-| `ops_approve` | `main`, `user` | `approval`, `approvals` |
+| `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms`, `resources` |
+| `ops_approve` | `main`, `user` | `approval`, `approvals`, `confirm_parallel`, `parallel_reason` |
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
@@ -81,6 +81,12 @@ accept flow and `test` is only used when explicitly spawned. A reject returns
 the same todo worker to rework with `tdd_phase` reset to `green`; a verify
 failure follows the same plan-led reject/rework path (no automatic
 rerun-until-green), and plan decides whether a flaky test is quarantined.
+Parallel ops (additive, 1.17): `ops_request.resources` declares resource keys
+(default and always includes `target`), and `ops_approve.confirm_parallel` +
+`ops_approve.parallel_reason` confirm an overlapping approval for parallel
+execution. `agent_spawn(role="ops", milestone="Mn")` uses `ops@repo/Mn` as the
+run identity; unmilestoned ops spawn keeps `ops@repo`.
+
 `agent_spawn` and `agent_stop` require Orca
 (`MPT_NO_ORCA=1` forces the disabled path); `agent_status` then reports the
 disabled state. `lane_merge` and `lane_release` operate on recorded lane state.

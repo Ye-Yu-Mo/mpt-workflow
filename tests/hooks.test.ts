@@ -953,3 +953,19 @@ test('pre-commit resolves the role lease from Orca terminal env (no Claude sessi
     }
   }
 });
+
+test('ops run identity with milestone and no lane worktree is valid in hooks', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, abs } = fixture();
+  setRoleLease(root, { role: 'ops', repo: 'repo-a', lane: 'M1' }, 'sess-ops-run');
+  const res = hookStatus(
+    null,
+    null,
+    abs,
+    'Write',
+    { file_path: path.join(abs, 'src/lib.rs'), content: 'fn f() {}\n' },
+    'sess-ops-run',
+  );
+  assert.equal(res.status, 0, res.stderr);
+});

@@ -44,6 +44,7 @@
 | M4 | worker 生命周期与回收 | 混合 keep_open、worker-release、reconcile、状态可见 | failed worker → lane stale + next + alert + release；reclaimable 0 | M3 |
 | M5 | 多机器与状态治理 | environment/host、`--on`、共享根校验、GC/reconcile | paired fixture 邮件/worker 可用；root 不一致 doctor 报错；GC 生效 | M4 |
 | M6 | 异构 agent 协作 | Codex main / Claude Code / dsh 开发：按角色 agent 映射、AGENTS.md、agent-setup MCP 片段、Orca 会话 key | 映射/指南/片段/会话 key 测试绿；文档写明无 hook 边界 | — |
+| M7 | 并行 ops | 多 ops worker（按 run/milestone）；resources 资源键冲突检测；main 显式确认并行；单项审批并行 apply | 冲突默认拒绝/确认放行/并行 apply 测试绿；ops 多 run 身份可用 | — |
 
 ## 6. 里程碑详情
 
@@ -115,6 +116,27 @@
 - 证据要求：`npm test`、`npm run typecheck`、`npm run lint`。
 - 风险/回滚：新增文件默认在 `.git/info/exclude`；回退时删除 `orca.spawn.agents`、
   `AGENTS.md` 和 `agent-setup` 命令即可，不改变已有 1.0 MCP 契约。
+
+### M7 — 并行 ops
+
+- 背景：开发侧按 repo/milestone 并行很流畅，但 ops 侧单 actor、无资源冲突模型，
+  部署/检查只能串行，成为瓶颈。
+- 决策：`docs/decisions/D-0003-parallel-ops.md`。
+- 目标：
+  - `agent_spawn(role="ops", milestone="Mn")` 使用 `ops@repo/Mn` 作为并行 run 身份；
+    不同 milestone 可同时运行；未给 milestone 保持旧单 worker 行为。
+  - `ops_request(resources)` 声明资源键（默认并始终包含 target）；活跃 ops 资源重叠时
+    默认拒绝批准；main/user 用 `confirm_parallel=true + parallel_reason` 显式确认并记录。
+  - `ops_apply` 启动前重检活跃/执行中冲突；已确认或资源不重叠的批准可并行执行。
+  - `ops_approvals`/`ops-list`/看板展示资源与冲突；CLI/MCP/看板支持确认字段。
+- 验收标准（可执行）：
+  - [ ] 多 ops run（M1/M2）可并行 bootstrap 为不同 actor。
+  - [ ] 资源默认/归一化/内容哈希测试通过。
+  - [ ] 重叠批准默认拒绝，确认后记录并放行；apply 对未确认并发拒绝。
+  - [ ] 不重叠或已确认的 ops 可并行 apply。
+  - [ ] `npm test`、`npm run typecheck`、`npm run lint`、`npm run schemas:check` 通过。
+- 证据要求：`npm test`、`npm run typecheck`、`npm run lint`。
+- 风险/回滚：同 target 连续批准需要显式并行确认或取消旧请求；旧 approval 无 resources 回退 target。
 
 ## 7. 风险与未决问题
 

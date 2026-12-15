@@ -131,6 +131,14 @@ outside Orca the queue + dashboard relay behave exactly as before.
   Claude Code's session id. Without Claude Code hooks, enforcement is the MCP
   ACL + git pre-commit scope/ACL + approval snapshots (cooperative), not
   tool-call interception.
+- **Parallel ops.** `agent_spawn(role="ops", milestone="Mn")` gives an ops
+  worker the run-scoped identity `ops@repo/Mn` (different milestones can run in
+  the same repo; canonical checkout, no worktree lane). `ops_request` declares
+  resource keys (`target` plus optional `resources`); active overlapping ops
+  are refused at approval unless main/user explicitly confirms with
+  `confirm_parallel=true` + `parallel_reason`, and `ops_apply` re-checks
+  conflicts before consuming the approval. Single-item approvals can execute
+  concurrently once disjoint or confirmed. See [D-0003](decisions/D-0003-parallel-ops.md).
 - **Delegation.** `main` spawns `plan`/`ops`; `plan` spawns `todo`/`test`.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
   falls back to asking the parent. Long-lived plan/ops/todo use `--keep-open`;
@@ -181,7 +189,7 @@ Lane runtime state lives under `.workflow/runtime/orca/` and
 | `main` | `main` | umbrella `docs/**`, `CLAUDE.md`, and repo `PLAN.md`/`TODO-*.md`/`docs/**`; extra Markdown via `main_markdown_allow` or an approved write grant; no source |
 | `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**` (including decisions/proposals/architecture/contracts), `MS-*/**`; no source, no other repos |
 | `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`, evidence and high-level docs (`docs/decisions/**`, `docs/proposals/**`, `docs/architecture.md`, `docs/contracts/**`); no umbrella |
-| `ops` | `ops@repo` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones |
+| `ops` | `ops@repo` or `ops@repo/Mn` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones; milestone suffix identifies a parallel ops run |
 | `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures); the handoff is written by the tool, not by direct edit; no source, no other docs, no PLAN/TODO status, no self-accept |
 | `user` | `user` | everything |
 

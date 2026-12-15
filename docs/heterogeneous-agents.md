@@ -77,10 +77,14 @@ codex mcp add workflow -- <node> <cli.js> mcp --root /path/to/workspace
 [mcp_servers.workflow]
 command = "/usr/bin/node"          # mpt-workflow agent-setup 打印实际路径
 args = ["/path/to/mpt-workflow/dist/cli.js", "mcp", "--root", "/path/to/workspace"]
+# Codex 默认过滤 MCP 子进程环境；Orca 终端内要透传这些变量，才能绑定邮箱并走 strict
+env_vars = ["ORCA_TERMINAL_HANDLE", "ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_WORKTREE_ID", "ORCA_WORKSPACE_ID", "ORCA_TAB_ID", "ORCA_AGENT_LAUNCH", "ORCA_AGENT_LAUNCH_TOKEN", "WF_ROLE", "WF_REPO", "WF_SESSION"]
 ```
 
 Codex 不读取项目级 `.codex/config.toml`，所以 MCP 注册必须在用户级配置完成；
-`AGENTS.md` 则从项目根目录自动读取。
+`AGENTS.md` 则从项目根目录自动读取。注意 `env_vars`：Codex 会给 stdio MCP 子进程
+过滤环境，缺少这行时 Orca 终端里的 `ORCA_TERMINAL_HANDLE` 等变量传不到 workflow
+server，结果就是邮箱未绑定、层级退回 legacy；把片段里的 `env_vars` 一起写入即可。
 
 ### dsh
 

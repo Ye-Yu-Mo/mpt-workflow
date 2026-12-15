@@ -198,6 +198,26 @@ function shellArg(value: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Orca/workflow env vars Codex must pass to the MCP server. Codex filters the
+ * environment of stdio MCP servers unless they are listed in `env_vars`; without
+ * this, `bootstrap` cannot see ORCA_TERMINAL_HANDLE / ORCA_PANE_KEY inside an
+ * Orca terminal (mailbox missing, hierarchy falls back to legacy).
+ */
+export const CODEX_MCP_ENV_VARS = [
+  'ORCA_TERMINAL_HANDLE',
+  'ORCA_AGENT_PANE',
+  'ORCA_PANE_KEY',
+  'ORCA_WORKTREE_ID',
+  'ORCA_WORKSPACE_ID',
+  'ORCA_TAB_ID',
+  'ORCA_AGENT_LAUNCH',
+  'ORCA_AGENT_LAUNCH_TOKEN',
+  'WF_ROLE',
+  'WF_REPO',
+  'WF_SESSION',
+];
+
 /** Snippet for `~/.codex/config.toml` (Codex does not read project MCP config). */
 export function codexMcpToml(launch: McpLaunch): string {
   const args = launch.args.map(tomlString).join(', ');
@@ -205,6 +225,7 @@ export function codexMcpToml(launch: McpLaunch): string {
     '[mcp_servers.workflow]',
     `command = ${tomlString(launch.command)}`,
     `args = [${args}]`,
+    `env_vars = [${CODEX_MCP_ENV_VARS.map(tomlString).join(', ')}]`,
     '',
   ].join('\n');
 }

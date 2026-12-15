@@ -66,3 +66,13 @@ still records evidence. It is not a license to run routine ops without review.
 - secret values in command, summary, artifact or evidence;
 - reusing an approval for a second command;
 - push.
+
+
+## Parallel runs (optional fields)
+
+- `resources: string[]` — resource keys this command touches; `target` is
+  always included. Example: `["staging", "host:web-1", "service:api"]`.
+- `ops_approve(confirm_parallel=true, parallel_reason="...")` — required when
+  the resources overlap an active ops approval; the reason is recorded on the
+  approval. `ops_apply` re-checks conflicts and allows only disjoint or
+  confirmed pairs to execute concurrently.

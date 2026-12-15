@@ -15,7 +15,7 @@ import {
   formatMessage,
   sameActor,
 } from '../core/messages.js';
-import { opsApprovalState } from '../core/ops.js';
+import { opsApprovalState, opsInFlight, opsResourcesOf } from '../core/ops.js';
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
 import { logEvent } from '../core/state.js';
@@ -92,7 +92,7 @@ const ROLE_RULES: Record<Role, string[]> = {
   ops: [
     '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
     '严格阶梯：只向 main 汇报；不要直接驱动 plan/todo。',
-    '部署/重启/回滚必须走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
+    '部署/重启/回滚必须走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。ops 可用 milestone 作为并行 run 身份（ops@repo/Mn）；ops_request 声明 resources（默认 target），资源重叠时 main 必须显式确认并行并记录理由。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
     '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
@@ -264,6 +264,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         // (worktree="current") todo/test worker is a reservation context, not
         // a lane: accept it when no lane is registered. A lane inferred from
         // the cwd must exist (fail closed).
+        //
+        // Ops workers use the milestone as a run identity (`ops@repo/Mn`) so
+        // several ops runs can execute in parallel; a git worktree lane is
+        // optional and the canonical repo is used when none is registered.
         let lane: string | undefined;
         if ((role === 'todo' || role === 'test') && requestedMilestone) {
           if (!repo) return err('lane 需要 repo');
@@ -272,6 +276,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           } else if (ctx.lane || inferredLane) {
             return err(`lane ${repo}/${requestedMilestone} 未注册；先由 plan 调用 agent_spawn`);
           }
+        } else if (role === 'ops' && requestedMilestone) {
+          if (!repo) return err('ops 并行运行需要 repo');
+          if (!/^M\d+$/.test(requestedMilestone)) {
+            return err(`ops 并行运行的 milestone 必须形如 M1: ${requestedMilestone}`);
+          }
+          lane = requestedMilestone;
         }
         const reservationId = args.reservation as string | undefined;
         const reservation = reservationId ? ctx.wf.orcaAgents.getReservation(reservationId) : null;
@@ -1139,10 +1149,17 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const repo = commitRepo(args, ctx);
         if (ctx.lane) {
           const a = ctx.wf.approvalFor(String(args.approval));
-          if (!a?.lane_milestone || a.lane_milestone !== ctx.lane) {
+          const laneBound = ctx.repo ? ctx.wf.laneFor(ctx.repo, ctx.lane) : null;
+          if (laneBound || a?.lane_milestone) {
+            if (!a?.lane_milestone || a.lane_milestone !== ctx.lane) {
+              return err(
+                `当前会话绑定 lane ${ctx.lane}，只能执行该 lane 的提交` +
+                  (a?.lane_milestone ? `（${a.id} 属于 ${a.lane_milestone}）` : ''),
+              );
+            }
+          } else if (a?.milestone && a.milestone !== ctx.lane) {
             return err(
-              `当前会话绑定 lane ${ctx.lane}，只能执行该 lane 的提交` +
-                (a?.lane_milestone ? `（${a.id} 属于 ${a.lane_milestone}）` : ''),
+              `当前会话绑定 ${ctx.lane}，只能执行该里程碑的提交（${a.id} 属于 ${a.milestone}）`,
             );
           }
         }
@@ -1334,6 +1351,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         rollback: z.string().optional().describe('回滚命令/方案'),
         repo: repoParam,
         timeout_ms: z.number().optional().describe('超时，默认 10 分钟，最大 1 小时'),
+        resources: z
+          .array(z.string())
+          .optional()
+          .describe(
+            '资源键（默认 target）；可加主机/服务/端口等。与活跃 ops 资源重叠时，main 批准必须显式确认可并行',
+          ),
       },
       handler: (args, ctx) => {
         const repo = requireRepo(args, ctx);
@@ -1347,10 +1370,22 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           artifact: args.artifact as string | undefined,
           rollback: args.rollback as string | undefined,
           timeoutMs: args.timeout_ms as number | undefined,
+          resources: Array.isArray(args.resources)
+            ? (args.resources as unknown[]).map((x) => String(x))
+            : undefined,
         });
+        const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
         return [
           `运维审批已创建: ${a.id}`,
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
+          `资源: ${opsResourcesOf(a).join(', ')}`,
+          conflicts.length
+            ? `注意：与 ${conflicts
+                .map((c) => `${c.id}(${c.resources.join('/')})`)
+                .join(
+                  ', ',
+                )} 资源重叠；main 批准时必须显式确认可并行（confirm_parallel=true + parallel_reason）或等对方结束。`
+            : '',
           a.summary
             ? `做什么: ${a.summary}`
             : '注意：未提供 summary。看板无法说明命令用途，建议取消后带 summary 重新 request。',
@@ -1415,21 +1450,38 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         if (!list.length) return '没有运维审批。';
         return list
           .map((a) => {
-            const inFlight = !!a.started_at && !a.used_at && !a.canceled_at;
+            const inFlight = opsInFlight(a);
             const state = inFlight ? 'running' : opsApprovalState(a);
             const what = a.summary || a.command.split('\n')[0].slice(0, 120);
-            return `${a.id} [${state}] ${a.target} · ${a.requested_by} · ${what}`;
+            const resources = opsResourcesOf(a).join(', ');
+            const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
+            const conflictText = conflicts.length
+              ? ` · 资源冲突: ${conflicts.map((c) => `${c.id}(${c.resources.join('/')})`).join(', ')}`
+              : '';
+            const confirmed = a.parallel_confirmed_at
+              ? ` · 已确认并行 by ${a.parallel_confirmed_by ?? '?'}${a.parallel_confirm_reason ? `: ${a.parallel_confirm_reason}` : ''}`
+              : '';
+            return `${a.id} [${state}] ${a.target} (${resources}) · ${a.requested_by} · ${what}${conflictText}${confirmed}`;
           })
           .join('\n');
       },
     },
     {
       name: 'ops_approve',
-      description: '批准一个或多个运维请求（main/user；main 可自批）。批准后调用 ops_apply 执行。',
+      description:
+        '批准一个或多个运维请求（main/user；main 可自批）。资源与活跃运维重叠时默认拒绝；确认部署不会互相影响后传 confirm_parallel=true + parallel_reason 批准并行。批准后调用 ops_apply 执行。',
       roles: ['main', 'user'],
       schema: {
         approval: z.string().optional().describe('单个运维审批 id'),
         approvals: z.array(z.string()).optional().describe('批量运维审批 id'),
+        confirm_parallel: z
+          .boolean()
+          .optional()
+          .describe('main 已确认与活跃 ops 资源重叠但不会互相影响，允许并行'),
+        parallel_reason: z
+          .string()
+          .optional()
+          .describe('确认并行时的理由（会写入审批记录；confirm_parallel=true 时必填）'),
       },
       handler: (args, ctx) => {
         const ids = Array.isArray(args.approvals)
@@ -1441,7 +1493,11 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const byId = new Map(ctx.wf.opsApprovals().map((a) => [a.id, a]));
         const items = ids.map((id) => ({ id, hash: byId.get(id)?.content_hash }));
         return ctx.wf
-          .approveOpsMany(items, ctx.role)
+          .approveOpsMany(items, ctx.role, {
+            confirmParallel: Boolean(args.confirm_parallel),
+            parallelReason:
+              typeof args.parallel_reason === 'string' ? args.parallel_reason : undefined,
+          })
           .map((r) => (r.ok ? `已批准 ${r.id}` : `失败 ${r.id}: ${r.error}`))
           .join('\n');
       },
@@ -1527,7 +1583,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'agent_spawn',
       description:
-        '通过 Orca 启动受管 worker。main 只能 spawn plan/ops；plan 只能 spawn 同仓 todo/test；todo/test 必须给 milestone。默认使用独立 worktree lane，TDD 按 red→green→verify 交接。',
+        '通过 Orca 启动受管 worker。main 只能 spawn plan/ops；plan 只能 spawn 同仓 todo/test；todo/test 必须给 milestone。ops 可用 milestone 作为并行 run 身份（ops@repo/Mn），多个 run 可在 canonical 并行操作。默认使用独立 worktree lane，TDD 按 red→green→verify 交接。',
       roles: ['main', 'plan', 'user'],
       schema: {
         role: z.enum(['plan', 'todo', 'ops', 'test']).describe('要启动的角色'),
@@ -1797,7 +1853,8 @@ function resolveActor(role: string, repo: string | undefined, ctx: Ctx, mileston
     return {
       role,
       repo: repo || ctx.repo || (role === 'ops' ? opsRepo : undefined),
-      lane: role === 'todo' || role === 'test' ? milestone || undefined : undefined,
+      lane:
+        role === 'todo' || role === 'test' || role === 'ops' ? milestone || undefined : undefined,
     };
   }
   return { role: role as Actor['role'] };

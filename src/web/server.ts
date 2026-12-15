@@ -149,7 +149,11 @@ function dashboardMessages(
 }
 
 function dashboardOps(wf: Workflow) {
-  return wf.opsApprovals().map((a) => ({ ...a, state: opsApprovalState(a) }));
+  return wf.opsApprovals().map((a) => ({
+    ...a,
+    state: opsApprovalState(a),
+    conflicts: wf.opsConflictsFor(a, { includePending: true }),
+  }));
 }
 
 function dashboardMarkdown(wf: Workflow) {
@@ -510,11 +514,20 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         if (req.method === 'GET' && p === '/api/ops-approvals') {
           return json(
             res,
-            wf.opsApprovals().map((a) => ({ ...a, state: opsApprovalState(a) })),
+            wf.opsApprovals().map((a) => ({
+              ...a,
+              state: opsApprovalState(a),
+              conflicts: wf.opsConflictsFor(a, { includePending: true }),
+            })),
           );
         }
         if (req.method === 'POST' && p === '/api/ops/approve') {
           const body = await readBody(req);
+          const opts = {
+            confirmParallel: Boolean(body.confirm_parallel),
+            parallelReason:
+              typeof body.parallel_reason === 'string' ? body.parallel_reason : undefined,
+          };
           if (Array.isArray(body.items)) {
             const items = body.items.map((it: unknown) => {
               const o = (it ?? {}) as Record<string, unknown>;
@@ -523,13 +536,13 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
             if (items.some((it) => !it.hash)) {
               return json(res, { error: '运维审批缺少内容 hash，请刷新后重新审阅' }, 400);
             }
-            const results = wf.approveOpsMany(items, 'user');
+            const results = wf.approveOpsMany(items, 'user', opts);
             return json(res, { results });
           }
           if (!body.hash) {
             return json(res, { error: '运维审批缺少内容 hash，请刷新后重新审阅' }, 400);
           }
-          const a = wf.approveOps(String(body.id), 'user', String(body.hash));
+          const a = wf.approveOps(String(body.id), 'user', String(body.hash), opts);
           return json(res, a);
         }
         if (req.method === 'POST' && p === '/api/ops/cancel') {

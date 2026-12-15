@@ -51,15 +51,33 @@ itself or hands it to the ops agent.
 
 1. Ack any open alert; confirm target, environment and artifact digest.
 2. Check preflight: health, disk, previous artifact, rollback.
-3. `ops_request` with target, summary, command, reason, artifact, rollback.
+3. `ops_request` with target, summary, command, reason, artifact, rollback, and
+   `resources` (target is always included; add host/service/port keys when runs
+   may overlap).
 4. main/user reviews the full command and approves (`main` may self-approve):
-   `ops_approve`, `mpt-workflow ops-approve <op-id>` or dashboard.
+   `ops_approve`, `mpt-workflow ops-approve <op-id>` or dashboard. If the
+   resources overlap an active ops approval, approval is refused unless main
+   explicitly confirms `confirm_parallel=true` with a `parallel_reason`.
 5. `ops_apply(approval="op-...", repo="ops")` — exactly once.
 6. Read output/exit code; verify service; record the run summary and decisions.
 7. Keep the rollback window open; main/user pushes if needed.
 
 See [references/ops-request.md](references/ops-request.md) for the exact request
 and review fields.
+
+## Parallel ops
+
+- Several ops runs can run in parallel: main calls
+  `agent_spawn(role="ops", repo="ops", milestone="Mn", objective=...)`; the
+  worker identity is `ops@ops/Mn`. Use a distinct milestone per concurrent run.
+- `ops_request(resources=[...])` declares resource keys; `target` is always
+  one of them. Active ops (approved-awaiting or in-flight) with an overlapping
+  key conflict by default.
+- Main confirms independence with `ops_approve(..., confirm_parallel=true,
+  parallel_reason="...")`; only do this when the commands truly cannot affect
+  each other (different hosts/ports/data, no shared lock or artifact channel).
+- `ops_apply` re-checks conflicts before consuming the approval. Disjoint or
+  confirmed approvals may execute concurrently; each stays one-shot.
 
 ## If it fails
 

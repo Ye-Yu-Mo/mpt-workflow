@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { init } from '../src/core/init.js';
 import { opsApprovalsDir, readOpsApproval } from '../src/core/ops.js';
+import { readRoleLease } from '../src/core/session.js';
 import { Workflow } from '../src/core/workflow.js';
 import { buildTools, invokeTool } from '../src/mcp/server.js';
 import { startWebServer } from '../src/web/server.js';
@@ -38,16 +39,21 @@ function fixture() {
   return { root, ops, wf: new Workflow(root) };
 }
 
-function request(wf: Workflow, command = 'echo ops-ok') {
+function request(
+  wf: Workflow,
+  command = 'echo ops-ok',
+  opts: { target?: string; resources?: string[] } = {},
+) {
   return wf.requestOps({
     repoId: 'ops',
-    target: 'staging',
+    target: opts.target ?? 'staging',
     command,
     summary: 'restart the test service with the staged artifact',
     reason: 'verify the ops approval flow',
     role: 'todo',
     artifact: 'sha256:abc123',
     rollback: 'echo rollback',
+    resources: opts.resources,
   });
 }
 
@@ -74,10 +80,36 @@ test('ops approval is one-shot and records evidence', async () => {
   await assert.rejects(wf.applyOps({ id: a.id, role: 'todo', repo: 'ops' }), /已执行/);
 });
 
-test('approveOpsMany approves several pending requests', () => {
+test('ops resources detect overlap and require explicit main confirmation', () => {
   const { root, wf } = fixture();
-  const a = request(wf, 'echo a');
-  const b = request(wf, 'echo b');
+  const a = request(wf, 'echo a', {
+    target: 'staging',
+    resources: ['host:staging-1', 'service:api'],
+  });
+  assert.deepEqual(a.resources, ['staging', 'host:staging-1', 'service:api']);
+  wf.approveOps(a.id);
+
+  // Different target still conflicts on the shared host resource.
+  const b = request(wf, 'echo b', { target: 'prod', resources: ['host:staging-1'] });
+  assert.throws(() => wf.approveOps(b.id), /资源冲突/);
+  assert.throws(
+    () => wf.approveOps(b.id, 'main', undefined, { confirmParallel: true }),
+    /parallel_reason/,
+  );
+  const approved = wf.approveOps(b.id, 'main', undefined, {
+    confirmParallel: true,
+    parallelReason: 'different service; no shared port',
+  });
+  assert.equal(approved.parallel_confirmed_by, 'main');
+  assert.equal(approved.parallel_confirm_reason, 'different service; no shared port');
+  assert.deepEqual(approved.parallel_confirmed_with, [a.id]);
+  assert.ok(readOpsApproval(root, b.id)?.parallel_confirmed_at);
+});
+
+test('disjoint ops resources approve and run in parallel', async () => {
+  const { ops, wf } = fixture();
+  const a = request(wf, 'sleep 0.2; echo a', { target: 'staging', resources: ['host:a'] });
+  const b = request(wf, 'sleep 0.2; echo b', { target: 'prod', resources: ['host:b'] });
   const results = wf.approveOpsMany([{ id: a.id }, { id: b.id }]);
   assert.deepEqual(
     results.map((r) => [r.id, r.ok]),
@@ -86,8 +118,111 @@ test('approveOpsMany approves several pending requests', () => {
       [b.id, true],
     ],
   );
+  const both = await Promise.all([
+    wf.applyOps({ id: a.id, role: 'ops', repo: 'ops' }),
+    wf.applyOps({ id: b.id, role: 'ops', repo: 'ops' }),
+  ]);
+  assert.deepEqual(
+    both.map((r) => r.exitCode),
+    [0, 0],
+  );
+  const lines = fs
+    .readFileSync(path.join(ops, 'docs/evidence/OPS.jsonl'), 'utf8')
+    .trim()
+    .split('\n');
+  assert.equal(lines.length, 2);
+});
+
+test('approveOpsMany flags overlapping resources and accepts confirmed override', () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo a');
+  const b = request(wf, 'echo b');
+  const results = wf.approveOpsMany([{ id: a.id }, { id: b.id }]);
+  assert.deepEqual(
+    results.map((r) => [r.id, r.ok]),
+    [
+      [a.id, true],
+      [b.id, false],
+    ],
+  );
+  assert.match(results[1].error || '', /资源冲突/);
   assert.ok(readOpsApproval(root, a.id)?.approved_at);
+  const retry = wf.approveOpsMany([{ id: b.id }], 'user', {
+    confirmParallel: true,
+    parallelReason: 'staging 的两个不相关步骤，按顺序使用不同端口',
+  });
+  assert.equal(retry[0].ok, true);
   assert.ok(readOpsApproval(root, b.id)?.approved_at);
+  assert.deepEqual(readOpsApproval(root, b.id)?.parallel_confirmed_with, [a.id]);
+});
+
+test('apply refuses an overlapping active approval unless parallel was confirmed', async () => {
+  const { root, ops, wf } = fixture();
+  const a = request(wf, 'echo a');
+  wf.approveOps(a.id);
+  const b = request(wf, 'echo b');
+  // Simulate a legacy approval approved before resource conflict checks existed.
+  const p = path.join(opsApprovalsDir(root), `${b.id}.json`);
+  const rec = JSON.parse(fs.readFileSync(p, 'utf8')) as {
+    approved_at?: string;
+    approved_by?: string;
+    parallel_confirmed_with?: string[];
+  };
+  rec.approved_at = new Date().toISOString();
+  rec.approved_by = 'main';
+  fs.writeFileSync(p, JSON.stringify(rec, null, 2));
+  await assert.rejects(wf.applyOps({ id: b.id, role: 'ops', repo: 'ops' }), /资源冲突/);
+
+  // A pair confirmation recorded on either side allows the overlap.
+  rec.parallel_confirmed_with = [a.id];
+  fs.writeFileSync(p, JSON.stringify(rec, null, 2));
+  const r = await wf.applyOps({ id: b.id, role: 'ops', repo: 'ops' });
+  assert.equal(r.exitCode, 0);
+  assert.match(
+    fs.readFileSync(path.join(ops, 'docs/evidence/OPS.jsonl'), 'utf8'),
+    new RegExp(b.id),
+  );
+});
+
+test('ops workers use milestone as parallel actor identity', async () => {
+  const { root, wf } = fixture();
+  const tools = buildTools({ root });
+  const boot = async (session: string, milestone: string) => {
+    const prev = process.env.WF_SESSION;
+    process.env.WF_SESSION = session;
+    try {
+      const ctx = { wf, role: 'user' as const, repo: null };
+      const out = await invokeTool(
+        tools,
+        'bootstrap',
+        { role: 'ops', repo: 'ops', milestone },
+        ctx,
+      );
+      const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+      assert.doesNotMatch(text, /失败|不匹配|错误/);
+    } finally {
+      if (prev === undefined) delete process.env.WF_SESSION;
+      else process.env.WF_SESSION = prev;
+    }
+  };
+  await boot('sess-ops-M1', 'M1');
+  await boot('sess-ops-M2', 'M2');
+  assert.equal(readRoleLease(root, 'sess-ops-M1')?.lane, 'M1');
+  assert.equal(readRoleLease(root, 'sess-ops-M2')?.lane, 'M2');
+  const actors = wf.orcaAgents.list().map((b) => b.actor);
+  assert.ok(actors.includes('ops@ops/M1'));
+  assert.ok(actors.includes('ops@ops/M2'));
+});
+
+test('ops resources are bound into the approval content hash', async () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo safe', { resources: ['host:one'] });
+  wf.approveOps(a.id);
+  const p = path.join(opsApprovalsDir(root), `${a.id}.json`);
+  const rec = JSON.parse(fs.readFileSync(p, 'utf8')) as { resources: string[] };
+  rec.resources = ['host:two'];
+  fs.writeFileSync(p, JSON.stringify(rec, null, 2));
+  await assert.rejects(wf.applyOps({ id: a.id, role: 'todo', repo: 'ops' }), /内容在请求后被修改/);
 });
 
 test('two concurrent ops_apply calls execute at most once', async () => {
@@ -174,6 +309,42 @@ test('ops-list prints the full command and review fields', { skip: !fs.existsSyn
   assert.match(out, /artifact: sha256:abc123/);
   assert.match(out, /回滚: echo rollback/);
   assert.match(out, /超时: 10 分钟/);
+});
+
+test('ops-approve CLI requires --confirm-parallel for overlapping resources', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo a');
+  const b = request(wf, 'echo b');
+  execFileSync(process.execPath, [CLI, 'ops-approve', a.id, '--root', root], {
+    encoding: 'utf8',
+  });
+  let failed = false;
+  try {
+    execFileSync(process.execPath, [CLI, 'ops-approve', b.id, '--root', root], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+  } catch {
+    failed = true;
+  }
+  assert.equal(failed, true);
+  execFileSync(
+    process.execPath,
+    [
+      CLI,
+      'ops-approve',
+      b.id,
+      '--confirm-parallel',
+      '--parallel-reason',
+      'independent staging steps',
+      '--root',
+      root,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.ok(readOpsApproval(root, b.id)?.parallel_confirmed_at);
 });
 
 test('ops-list escapes terminal control characters', { skip: !fs.existsSync(CLI) }, () => {

@@ -132,9 +132,16 @@ import {
   appendOpsEvidence,
   createOpsApproval,
   listOpsApprovals,
+  normalizeOpsResources,
   type OpsApproval,
+  type OpsConflict,
+  opsApprovalConflictActive,
   opsApprovalState,
+  opsConflicts,
   opsContentIntact,
+  opsParallelConfirmed,
+  opsResourceOverlap,
+  opsResourcesOf,
   resolveOpsApproval,
   writeOpsApproval,
 } from './ops.js';
@@ -1067,6 +1074,11 @@ export class Workflow {
     } else {
       lines.push(
         '- 只操作绑定的 ops 仓；部署/重启/回滚必须 ops_request → main/user 批准 → ops_apply。',
+        input.milestone
+          ? `- 你是并行 ops run ${input.milestone}（身份 ops@${input.repo}/${input.milestone}）；读 ${repoDocs.todoRel(input.milestone)}，不要改其他 run 的文件。`
+          : '- 你未绑定 milestone（单 ops worker）；并行 run 请由 main 用 milestone 分别 spawn。',
+        '- ops_request 必须声明 resources（默认 target；可加主机/服务/端口等）。资源与活跃 ops 重叠时，main 必须显式确认可并行并记录理由；不要自行假设互不影响。',
+        '- 检查与部署可以并行执行；执行前确认批准里的 resources/并行确认状态。',
         '- 事故用 incident_open；关闭前完成 docs/incidents/<id>.md。',
         '- 不验收自己的里程碑；持续负责 ops，直到 main 停止你。',
       );
@@ -1144,6 +1156,16 @@ export class Workflow {
     }
     const milestone = input.milestone;
     const warnings: string[] = [];
+    if (input.role === 'ops') {
+      const actor = actorKey({ role: 'ops', repo: input.repoId, lane: milestone });
+      const conflict = this.orcaAgents.conflict(actor);
+      if (conflict) {
+        throw new Error(
+          `${actor} 已有活跃 ops worker（${conflict.mailbox ?? conflict.session ?? '未知'}，` +
+            `last_seen ${conflict.last_seen}）；并行 run 请使用不同 milestone，或先 agent_stop`,
+        );
+      }
+    }
     const existingLane =
       useLane && milestone ? this.lanes.forMilestone(input.repoId, milestone) : null;
     if (existingLane && input.worktree === 'current') {
@@ -1541,7 +1563,13 @@ export class Workflow {
     } else {
       throw new Error(`角色 ${input.caller.role} 不能停止 agent`);
     }
-    const actor = lane ? lane.actor : actorKey({ role, repo: repoId });
+    const actor = lane
+      ? lane.actor
+      : actorKey({
+          role,
+          repo: repoId,
+          lane: role === 'ops' && input.milestone ? input.milestone : undefined,
+        });
     const binding = this.orcaAgents.get(actor);
     const dispatch = lane?.dispatch_id ?? binding?.dispatch;
     if (!dispatch) {
@@ -4638,6 +4666,8 @@ export class Workflow {
     artifact?: string;
     rollback?: string;
     timeoutMs?: number;
+    /** Additional resource keys (target is always included). */
+    resources?: string[];
   }): OpsApproval {
     if (input.role !== 'todo' && input.role !== 'ops' && input.role !== 'main') {
       throw new Error(`只有 ops agent(todo)/main 能请求运维操作；当前角色 ${input.role}`);
@@ -4650,6 +4680,19 @@ export class Workflow {
     if (!command) throw new Error('ops command 不能为空');
     if (!reason) throw new Error('ops reason 不能为空；用户需要知道为什么现在执行');
     if (command.length > 8000) throw new Error('ops command 过长（上限 8000 字符）');
+    if (input.resources !== undefined && !Array.isArray(input.resources)) {
+      throw new Error('ops resources 必须是字符串数组');
+    }
+    if (input.resources?.some((r) => typeof r !== 'string')) {
+      throw new Error('ops resources 必须是字符串数组');
+    }
+    if (input.resources && input.resources.length > 20) {
+      throw new Error('ops resources 过多（上限 20 个）');
+    }
+    const resources = normalizeOpsResources(target, input.resources);
+    for (const r of resources) {
+      if (r.length > 200) throw new Error(`ops resource 过长（上限 200 字符）: ${r.slice(0, 40)}…`);
+    }
     const incident = input.role === 'main' ? activeIncident(this.root) : null;
     const a = createOpsApproval(this.root, {
       repo: input.repoId,
@@ -4660,12 +4703,23 @@ export class Workflow {
       artifact: input.artifact?.trim() || undefined,
       rollback: input.rollback?.trim() || undefined,
       timeout_ms: Math.min(Math.max(input.timeoutMs ?? 600_000, 1_000), 3_600_000),
+      resources,
       requested_by: input.role,
       incident_id: incident?.id,
     });
     if (incident) {
+      const conflicts = opsConflicts(
+        a,
+        listOpsApprovals(this.root).filter((x) => x.id !== a.id),
+      );
       a.approved_at = isoNow();
       a.approved_by = 'main:incident';
+      if (conflicts.length) {
+        a.parallel_confirmed_at = a.approved_at;
+        a.parallel_confirmed_by = 'main:incident';
+        a.parallel_confirm_reason = 'incident break-glass';
+        a.parallel_confirmed_with = [...new Set(conflicts.map((c) => c.id))];
+      }
       writeOpsApproval(this.root, a);
     }
     logEvent(this.root, {
@@ -4673,7 +4727,13 @@ export class Workflow {
       tool: 'ops_request',
       repo: input.repoId,
       ok: true,
-      detail: { approval: a.id, target, artifact: a.artifact, incident: a.incident_id },
+      detail: {
+        approval: a.id,
+        target,
+        resources,
+        artifact: a.artifact,
+        incident: a.incident_id,
+      },
     });
     this.notifyEvent({
       from: input.role,
@@ -4702,10 +4762,17 @@ export class Workflow {
     return a;
   }
 
-  approveOps(id: string, by = 'user', expectedHash?: string): OpsApproval {
+  approveOps(
+    id: string,
+    by = 'user',
+    expectedHash?: string,
+    opts: { confirmParallel?: boolean; parallelReason?: string } = {},
+  ): OpsApproval {
     const initial = resolveOpsApproval(this.root, id);
     if (!initial) throw new Error(`运维审批 ${id} 不存在`);
-    const lock = acquireLock(this.root, `ops-${initial.id}`, 60_000);
+    // Serialize approval state changes: two concurrent approvals must not both
+    // pass the conflict check against each other's still-pending records.
+    const lock = acquireLock(this.root, 'ops-state', 60_000);
     if (!lock) throw new Error(`运维审批 ${initial.id} 正在由另一个进程更新`);
     try {
       const a = resolveOpsApproval(this.root, initial.id);
@@ -4721,6 +4788,30 @@ export class Workflow {
       if (state === 'canceled') throw new Error(`运维审批 ${a.id} 已取消`);
       if (state === 'expired') throw new Error(`运维审批 ${a.id} 已过期；请重新 request`);
       if (!a.approved_at) {
+        const conflicts = opsConflicts(
+          a,
+          listOpsApprovals(this.root).filter((x) => x.id !== a.id),
+        );
+        if (conflicts.length) {
+          if (!opts.confirmParallel) {
+            const detail = conflicts.map((c) => `${c.id}:${c.resources.join('/')}`).join(', ');
+            throw new Error(
+              `资源冲突：运维审批 ${a.id} 的资源 [${opsResourcesOf(a).join(', ')}] ` +
+                `与活跃运维 ${detail} 重叠；main 需显式确认可并行` +
+                '（ops_approve 传 confirm_parallel=true 与 parallel_reason）。',
+            );
+          }
+          const reason = opts.parallelReason?.trim();
+          if (!reason) {
+            throw new Error(
+              '确认并行时必须在 parallel_reason 中记录 main 的确认理由（为什么不会互相影响）',
+            );
+          }
+          a.parallel_confirmed_at = isoNow();
+          a.parallel_confirmed_by = by;
+          a.parallel_confirm_reason = reason;
+          a.parallel_confirmed_with = [...new Set(conflicts.map((c) => c.id))];
+        }
         a.approved_at = isoNow();
         a.approved_by = by;
         writeOpsApproval(this.root, a);
@@ -4735,7 +4826,12 @@ export class Workflow {
         tool: 'ops_approve',
         repo: a.repo,
         ok: true,
-        detail: { approval: a.id, target: a.target },
+        detail: {
+          approval: a.id,
+          target: a.target,
+          resources: opsResourcesOf(a),
+          parallel_confirmed_with: a.parallel_confirmed_with,
+        },
       });
       return a;
     } finally {
@@ -4747,6 +4843,7 @@ export class Workflow {
   approveOpsMany(
     items: { id: string; hash?: string }[],
     by = 'user',
+    opts: { confirmParallel?: boolean; parallelReason?: string } = {},
   ): { id: string; ok: boolean; error?: string }[] {
     const seen = new Set<string>();
     const out: { id: string; ok: boolean; error?: string }[] = [];
@@ -4762,7 +4859,7 @@ export class Workflow {
       }
       seen.add(id);
       try {
-        this.approveOps(id, by, item.hash);
+        this.approveOps(id, by, item.hash, opts);
         out.push({ id, ok: true });
       } catch (e) {
         out.push({ id, ok: false, error: (e as Error).message });
@@ -4771,10 +4868,15 @@ export class Workflow {
     return out;
   }
 
+  /** Conflicts of one approval against current approvals (for display/tools). */
+  opsConflictsFor(a: OpsApproval, opts: { includePending?: boolean } = {}): OpsConflict[] {
+    return opsConflicts(a, this.opsApprovals(), opts);
+  }
+
   cancelOps(id: string, by = 'user', reason?: string): OpsApproval {
     const initial = resolveOpsApproval(this.root, id);
     if (!initial) throw new Error(`运维审批 ${id} 不存在`);
-    const lock = acquireLock(this.root, `ops-${initial.id}`, 60_000);
+    const lock = acquireLock(this.root, 'ops-state', 60_000);
     if (!lock) throw new Error(`运维审批 ${initial.id} 正在由另一个进程更新`);
     try {
       const a = resolveOpsApproval(this.root, initial.id);
@@ -4842,7 +4944,7 @@ export class Workflow {
     if (!['todo', 'ops', 'main', 'user'].includes(input.role)) {
       throw new Error(`角色 ${input.role} 不能执行运维操作`);
     }
-    const a = resolveOpsApproval(this.root, input.id);
+    let a = resolveOpsApproval(this.root, input.id);
     if (!a) throw new Error(`运维审批 ${input.id} 不存在`);
     if (!opsContentIntact(a)) {
       throw new Error(`运维审批 ${a.id} 的内容在请求后被修改；拒绝执行`);
@@ -4863,10 +4965,38 @@ export class Workflow {
     if (state === 'expired') throw new Error(`运维审批 ${a.id} 已过期；请重新 request`);
 
     const ref = this.repoRef(a.repo);
-    // Consume the one-shot approval before the command starts; a crash after
-    // this point must not allow a second execution.
-    a.started_at = isoNow();
-    writeOpsApproval(this.root, a);
+    // Check active resource conflicts and consume the one-shot approval before
+    // the command starts; a crash after this point must not allow a second
+    // execution. Approving/starting other ops uses the same short state lock,
+    // so two concurrent starts cannot both miss each other's conflict.
+    const startLock = acquireLock(this.root, 'ops-state', 60_000);
+    if (!startLock) throw new Error(`运维审批 ${a.id} 正在由另一个进程更新`);
+    try {
+      const fresh = resolveOpsApproval(this.root, input.id);
+      if (!fresh) throw new Error(`运维审批 ${input.id} 不存在`);
+      const blocked: { id: string; resources: string[] }[] = [];
+      for (const other of listOpsApprovals(this.root)) {
+        if (other.id === fresh.id || !opsApprovalConflictActive(other)) continue;
+        const overlap = opsResourceOverlap(fresh, other);
+        if (!overlap.length) continue;
+        if (!opsParallelConfirmed(fresh, other)) {
+          blocked.push({ id: other.id, resources: overlap });
+        }
+      }
+      if (blocked.length) {
+        throw new Error(
+          `运维审批 ${fresh.id} 与活跃运维 ${blocked
+            .map((b) => `${b.id}:${b.resources.join('/')}`)
+            .join(', ')} 资源冲突；需要 main 在批准时显式确认并行` +
+            '（confirm_parallel + parallel_reason），或等待它们结束。',
+        );
+      }
+      fresh.started_at = isoNow();
+      writeOpsApproval(this.root, fresh);
+      a = fresh;
+    } finally {
+      startLock.release();
+    }
     const started = Date.now();
     const result = await runCommand(a.command, ref.abs, a.timeout_ms ?? 600_000);
     const gi = this.gitInfo(ref.abs);

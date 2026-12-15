@@ -126,7 +126,9 @@ function leaseError(wf: Workflow, lease: RoleLease): string | null {
     }
     if (lease.lane) {
       const lane = wf.laneFor(lease.repo, lease.lane);
-      if (!lane && !lease.worktree) {
+      // Ops parallel runs use the milestone as an actor identity, not
+      // necessarily a git worktree lane; fall back to the canonical repo.
+      if (!lane && !lease.worktree && lease.role !== 'ops') {
         return `角色 ${lease.role} 绑定的 lane ${lease.lane} 不存在`;
       }
       const worktree = lane?.worktree_abs ?? lease.worktree;
