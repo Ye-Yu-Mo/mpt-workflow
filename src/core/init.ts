@@ -3,18 +3,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { VERSION } from '../version.js';
 import {
+  AGENT_GUIDE_FILE,
+  AGENT_GUIDE_START,
+  ensureAgentGuide,
+  ensureWorkspaceGuides,
+  renderAgentGuide,
+  writeAgentSetupArtifacts,
+} from './agent-setup.js';
+import {
   configPath,
   detectRepos,
+  LANE_POINTER_FILE,
   loadConfig,
+  ROOT_POINTER_FILE,
   ROOT_REPO_ID,
   runtimeDir,
   saveConfig,
   workflowDir,
+  writeLanePointer,
+  writeRootPointer,
 } from './config.js';
+import { resolveRepoDocLayout } from './doc-layout.js';
 import { listTodoFiles, parsePlan, parseTodo } from './docs.js';
-import { ensureDir, exists, today, writeAtomic, writeIfMissing } from './fsutil.js';
-import { defaultQuestionsHeader, questionsFile } from './questions.js';
-import type { ProgramConfig, RepoConfig } from './types.js';
+import { ensureDir, exists, readText, today, writeAtomic, writeIfMissing } from './fsutil.js';
+import {
+  defaultQuestionsHeader,
+  questionsFile,
+  questionsIndexFile,
+  renderQuestionsIndex,
+} from './questions.js';
+import type { DocLayout, ProgramConfig, RepoConfig } from './types.js';
 
 export interface InitOptions {
   root: string;
@@ -29,6 +47,7 @@ export interface InitResult {
   root: string;
   created: string[];
   existing: string[];
+  updated?: string[];
   repos: RepoConfig[];
   warnings: string[];
 }
@@ -66,7 +85,13 @@ export function init(options: InitOptions): InitResult {
 
   // Machine-specific config written by init: keep it out of git status so the
   // user's diff review stays clean. Uses .git/info/exclude (local, never committed).
-  excludeFromGit(root, ['.mcp.json', '.claude/settings.json']);
+  excludeFromGit(root, [
+    '.mcp.json',
+    '.claude/settings.json',
+    '.mpt-root',
+    '.mpt-lane.json',
+    'AGENTS.md',
+  ]);
 
   let cfg = loadConfig(root);
   if (!cfg) {
@@ -115,17 +140,23 @@ export function init(options: InitOptions): InitResult {
         warnings.push(`仓库目录不存在: ${r.path}`);
         continue;
       }
-      const qf = questionsFile(abs);
-      if (writeIfMissing(qf, defaultQuestionsHeader())) {
+      const layout = resolveRepoDocLayout(cfg.doc_layout, r.doc_layout);
+      const qf = layout === 'docs' ? questionsIndexFile(abs, layout) : questionsFile(abs);
+      const qContent = layout === 'docs' ? renderQuestionsIndex([]) : defaultQuestionsHeader();
+      if (writeIfMissing(qf, qContent)) {
         created.push(path.relative(root, qf));
       } else {
         existing.push(path.relative(root, qf));
       }
-      const plan = parsePlan(abs);
-      const todos = listTodoFiles(abs)
-        .map((f) => parseTodo(path.join(abs, f)))
+      const plan = parsePlan(abs, layout);
+      const todos = listTodoFiles(abs, layout)
+        .map((f) => parseTodo(path.join(abs, ...f.split('/'))))
         .filter(Boolean);
-      if (!plan && todos.length === 0) warnings.push(`${r.id}: 没有 PLAN.md 也没有 TODO-Mn.md`);
+      if (!plan && todos.length === 0) {
+        warnings.push(
+          `${r.id}: 没有 ${layout === 'docs' ? 'docs/PLAN.md' : 'PLAN.md'} 也没有 TODO-Mn.md`,
+        );
+      }
       // make sure the phase lists the repo
       if (!cfg.phases.some((p) => p.repos.includes(r.id))) {
         if (!cfg.phases[0]) {
@@ -143,7 +174,13 @@ export function init(options: InitOptions): InitResult {
     for (const r of cfg.repos) {
       const abs = path.join(root, r.path);
       if (!exists(abs)) continue;
-      excludeFromGit(abs, ['.mcp.json', '.claude/settings.json']);
+      excludeFromGit(abs, [
+        '.mcp.json',
+        '.claude/settings.json',
+        '.mpt-root',
+        '.mpt-lane.json',
+        'AGENTS.md',
+      ]);
     }
     // Only rewrite when something actually changed; a no-op init must not drop
     // hand-written YAML comments or unknown keys.
@@ -154,7 +191,14 @@ export function init(options: InitOptions): InitResult {
   // --no-adopt.
   for (const r of cfg.repos) {
     const abs = path.join(root, r.path);
-    if (exists(abs)) excludeFromGit(abs, ['.mcp.json', '.claude/settings.json']);
+    if (exists(abs))
+      excludeFromGit(abs, [
+        '.mcp.json',
+        '.claude/settings.json',
+        '.mpt-root',
+        '.mpt-lane.json',
+        'AGENTS.md',
+      ]);
   }
 
   if (options.installHooks) {
@@ -162,6 +206,16 @@ export function init(options: InitOptions): InitResult {
     created.push(...res.created);
     existing.push(...res.existing);
     warnings.push(...res.warnings);
+  }
+
+  // Vendor-neutral project rules for non-Claude agents (Codex, dsh, ...).
+  const guides = ensureWorkspaceGuides(root, cfg);
+  created.push(...guides.created);
+  existing.push(...guides.existing);
+
+  // Keep machine-specific MCP snippets out of git; `agent-setup` reprints them.
+  if (exists(resolveCliPath())) {
+    writeAgentSetupArtifacts(root, mcpLaunch(root));
   }
 
   // Install an MCP entry where Claude Code will find it. Root + each repo,
@@ -197,6 +251,7 @@ export function init(options: InitOptions): InitResult {
     root,
     created,
     existing,
+    ...(guides.updated.length ? { updated: guides.updated } : {}),
     repos: cfg.repos,
     warnings,
   };
@@ -218,7 +273,7 @@ function isEphemeralCli(cli: string): boolean {
 }
 
 /** MCP launch command that survives npx cache eviction. */
-function mcpLaunch(root: string): { command: string; args: string[] } {
+export function mcpLaunch(root: string): { command: string; args: string[] } {
   const cli = resolveCliPath();
   if (isEphemeralCli(cli)) {
     return {
@@ -247,7 +302,7 @@ function hookEntryStale(entry: unknown): boolean {
 }
 
 /** Append patterns to a repo's .git/info/exclude (local, never committed). */
-function excludeFromGit(repoAbs: string, patterns: string[]): void {
+export function excludeFromGit(repoAbs: string, patterns: string[]): void {
   if (!exists(path.join(repoAbs, '.git'))) return;
   let excludePath = path.join(repoAbs, '.git', 'info', 'exclude');
   try {
@@ -298,6 +353,50 @@ function hookCommand(sub: string): string {
   return `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} hook ${sub}`;
 }
 
+/** Install/reapair the Claude Code hooks in one directory. Idempotent. */
+export function installClaudeHooks(
+  dir: string,
+  rootForRelative = dir,
+): { created: string[]; existing: string[]; warnings: string[] } {
+  const created: string[] = [];
+  const existing: string[] = [];
+  const warnings: string[] = [];
+  if (!exists(resolveCliPath())) {
+    warnings.push('跳过 hook 安装：dist/cli.js 不存在，先运行 npm run build');
+    return { created, existing, warnings };
+  }
+  if (!exists(dir)) return { created, existing, warnings };
+  const claudeDir = path.join(dir, '.claude');
+  ensureDir(claudeDir);
+  const settingsPath = path.join(claudeDir, 'settings.json');
+  let settings: Record<string, unknown> = {};
+  if (exists(settingsPath)) {
+    try {
+      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    } catch {
+      warnings.push(
+        `${path.relative(rootForRelative, settingsPath)} 不是合法 JSON，跳过 hook 安装`,
+      );
+      return { created, existing, warnings };
+    }
+    existing.push(path.relative(rootForRelative, settingsPath));
+  } else {
+    created.push(path.relative(rootForRelative, settingsPath));
+  }
+  const hooks = (settings.hooks || {}) as Record<string, unknown>;
+  const pre = ((hooks.PreToolUse || []) as unknown[]).filter((e) => !hookEntryStale(e));
+  const session = ((hooks.SessionStart || []) as unknown[]).filter((e) => !hookEntryStale(e));
+  const hasPre = JSON.stringify(pre).includes('hook pretool');
+  const hasSession = JSON.stringify(session).includes('hook session-start');
+  if (!hasPre) pre.push(PRETOOL_HOOK());
+  if (!hasSession) session.push(SESSION_HOOK());
+  hooks.PreToolUse = pre;
+  hooks.SessionStart = session;
+  settings.hooks = hooks;
+  writeAtomic(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+  return { created, existing, warnings };
+}
+
 export function installHooks(
   root: string,
   cfg: ProgramConfig,
@@ -314,70 +413,64 @@ export function installHooks(
   const targets = [root, ...cfg.repos.map((r) => path.join(root, r.path))];
   for (const dir of targets) {
     if (!exists(dir)) continue;
-    const claudeDir = path.join(dir, '.claude');
-    ensureDir(claudeDir);
-    const settingsPath = path.join(claudeDir, 'settings.json');
-    let settings: Record<string, unknown> = {};
-    if (exists(settingsPath)) {
-      try {
-        settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      } catch {
-        warnings.push(`${path.relative(root, settingsPath)} 不是合法 JSON，跳过 hook 安装`);
-        continue;
-      }
-      existing.push(path.relative(root, settingsPath));
-    } else {
-      created.push(path.relative(root, settingsPath));
-    }
-    const hooks = (settings.hooks || {}) as Record<string, unknown>;
-    const pre = ((hooks.PreToolUse || []) as unknown[]).filter((e) => !hookEntryStale(e));
-    const session = ((hooks.SessionStart || []) as unknown[]).filter((e) => !hookEntryStale(e));
-    const hasPre = JSON.stringify(pre).includes('hook pretool');
-    const hasSession = JSON.stringify(session).includes('hook session-start');
-    if (!hasPre) pre.push(PRETOOL_HOOK());
-    if (!hasSession) session.push(SESSION_HOOK());
-    hooks.PreToolUse = pre;
-    hooks.SessionStart = session;
-    settings.hooks = hooks;
-    writeAtomic(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+    const res = installClaudeHooks(dir, root);
+    created.push(...res.created);
+    existing.push(...res.existing);
+    warnings.push(...res.warnings);
   }
 
   // git pre-commit scope check
   for (const r of cfg.repos) {
     const abs = path.join(root, r.path);
-    if (!exists(path.join(abs, '.git'))) continue;
-    try {
-      const hooksPath = execFileSync('git', ['-C', abs, 'rev-parse', '--git-path', 'hooks'], {
-        encoding: 'utf8',
-      }).trim();
-      const dir = path.isAbsolute(hooksPath) ? hooksPath : path.join(abs, hooksPath);
-      ensureDir(dir);
-      const file = path.join(dir, 'pre-commit');
-      const script = preCommitScript();
-      if (!exists(file)) {
-        writeIfMissing(file, script);
-        created.push(path.relative(root, file));
-      } else {
-        const current = fs.readFileSync(file, 'utf8');
-        const stale =
-          current.includes('hook pre-commit') &&
-          [...current.matchAll(/(\/[^"\\\s]+?cli\.js)/g)].some((m) => !exists(m[1]));
-        const managedOld =
-          current.includes('Installed by mpt-workflow') &&
-          !current.includes('mpt-workflow-hook v2');
-        if (stale || managedOld) {
-          fs.writeFileSync(file, script, 'utf8');
-          warnings.push(`${r.id}: 已${stale ? '修复 stale' : '更新 managed'} pre-commit hook`);
-        } else {
-          existing.push(path.relative(root, file));
-        }
-      }
-      fs.chmodSync(file, 0o755);
-    } catch (e) {
-      warnings.push(`${r.id}: 安装 git hook 失败: ${(e as Error).message}`);
-    }
+    const res = ensureGitPreCommit(abs, root);
+    created.push(...res.created);
+    existing.push(...res.existing);
+    warnings.push(...res.warnings);
   }
 
+  return { created, existing, warnings };
+}
+
+/** Ensure the shared git pre-commit hook exists for a repo/worktree. */
+export function ensureGitPreCommit(
+  repoAbs: string,
+  rootForRelative = repoAbs,
+): { created: string[]; existing: string[]; warnings: string[] } {
+  const created: string[] = [];
+  const existing: string[] = [];
+  const warnings: string[] = [];
+  if (!exists(path.join(repoAbs, '.git'))) return { created, existing, warnings };
+  try {
+    const hooksPath = execFileSync('git', ['-C', repoAbs, 'rev-parse', '--git-path', 'hooks'], {
+      encoding: 'utf8',
+    }).trim();
+    const dir = path.isAbsolute(hooksPath) ? hooksPath : path.join(repoAbs, hooksPath);
+    ensureDir(dir);
+    const file = path.join(dir, 'pre-commit');
+    const script = preCommitScript();
+    if (!exists(file)) {
+      writeIfMissing(file, script);
+      created.push(path.relative(rootForRelative, file));
+    } else {
+      const current = fs.readFileSync(file, 'utf8');
+      const stale =
+        current.includes('hook pre-commit') &&
+        [...current.matchAll(/(\/[^"\\\s]+?cli\.js)/g)].some((m) => !exists(m[1]));
+      const managedOld =
+        current.includes('Installed by mpt-workflow') && !current.includes('mpt-workflow-hook v2');
+      if (stale || managedOld) {
+        fs.writeFileSync(file, script, 'utf8');
+        warnings.push(
+          `${path.basename(repoAbs)}: 已${stale ? '修复 stale' : '更新 managed'} pre-commit hook`,
+        );
+      } else {
+        existing.push(path.relative(rootForRelative, file));
+      }
+    }
+    fs.chmodSync(file, 0o755);
+  } catch (e) {
+    warnings.push(`${path.basename(repoAbs)}: 安装 git hook 失败: ${(e as Error).message}`);
+  }
   return { created, existing, warnings };
 }
 
@@ -392,8 +485,125 @@ exit 0
 `;
 }
 
-/** Human-readable init report. */
-export function formatInitResult(r: InitResult): string {
+function isTracked(repoAbs: string, rel: string): boolean {
+  try {
+    execFileSync('git', ['-C', repoAbs, 'ls-files', '--error-unmatch', rel], {
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Prepare an Orca-created lane worktree:
+ * - attach it to the umbrella root (`.mpt-root`, `.mpt-lane.json`);
+ * - give Claude Code the workflow MCP entry and enforcement hooks;
+ * - ensure the shared git pre-commit hook;
+ * - keep generated files out of git status.
+ */
+export function prepareWorktree(input: {
+  root: string;
+  worktreeAbs: string;
+  repo: string;
+  milestone: string;
+  laneId: string;
+  actor: string;
+  worktreeId?: string;
+  branch?: string;
+  environment?: string;
+  layout?: DocLayout;
+}): { created: string[]; existing: string[]; warnings: string[] } {
+  const created: string[] = [];
+  const existing: string[] = [];
+  const warnings: string[] = [];
+  const abs = path.resolve(input.worktreeAbs);
+  ensureDir(abs);
+
+  writeRootPointer(abs, input.root);
+  created.push(path.relative(input.root, path.join(abs, ROOT_POINTER_FILE)));
+  writeLanePointer(abs, {
+    root: path.resolve(input.root),
+    repo: input.repo,
+    milestone: input.milestone,
+    lane_id: input.laneId,
+    actor: input.actor,
+    worktree_id: input.worktreeId,
+    branch: input.branch,
+    environment: input.environment,
+  });
+  created.push(path.relative(input.root, path.join(abs, LANE_POINTER_FILE)));
+
+  const mcpPath = path.join(abs, '.mcp.json');
+  let conf: { mcpServers?: Record<string, unknown> } = {};
+  if (exists(mcpPath)) {
+    try {
+      conf = JSON.parse(fs.readFileSync(mcpPath, 'utf8')) as {
+        mcpServers?: Record<string, unknown>;
+      };
+      existing.push(path.relative(input.root, mcpPath));
+    } catch {
+      warnings.push(`${path.relative(input.root, mcpPath)} 不是合法 JSON，跳过 MCP 配置`);
+      conf = {};
+    }
+  } else {
+    created.push(path.relative(input.root, mcpPath));
+  }
+  conf.mcpServers = conf.mcpServers || {};
+  conf.mcpServers.workflow = mcpLaunch(input.root);
+  writeAtomic(mcpPath, JSON.stringify(conf, null, 2) + '\n');
+
+  const hooks = installClaudeHooks(abs, input.root);
+  created.push(...hooks.created);
+  existing.push(...hooks.existing);
+  warnings.push(...hooks.warnings);
+
+  const gitHook = ensureGitPreCommit(abs, input.root);
+  created.push(...gitHook.created);
+  existing.push(...gitHook.existing);
+  warnings.push(...gitHook.warnings);
+
+  // Non-Claude workers (Codex, dsh) read AGENTS.md from the worktree root.
+  // A committed guide already exists on the base branch; an uncommitted one
+  // only lives in canonical, so create it here and keep it out of git status.
+  const guideFile = path.join(abs, AGENT_GUIDE_FILE);
+  const hadGuide = exists(guideFile);
+  const hadManaged = hadGuide && readText(guideFile).includes(AGENT_GUIDE_START);
+  const guide = ensureAgentGuide(
+    abs,
+    renderAgentGuide({ root: input.root, repo: input.repo, layout: input.layout ?? 'flat' }),
+    { appendToExisting: false },
+  );
+  if (guide.created) created.push(path.relative(input.root, guide.file));
+  else if (guide.updated) existing.push(path.relative(input.root, guide.file));
+  else existing.push(path.relative(input.root, guide.file));
+  if (hadGuide && !hadManaged) {
+    warnings.push(
+      `${input.repo}: ${AGENT_GUIDE_FILE} 已存在但没有 mpt-workflow managed block；lane 中未修改，请把规则提交到 canonical`,
+    );
+  }
+
+  excludeFromGit(abs, [
+    ROOT_POINTER_FILE,
+    LANE_POINTER_FILE,
+    '.mcp.json',
+    '.claude/settings.json',
+    AGENT_GUIDE_FILE,
+  ]);
+
+  for (const rel of ['.mcp.json', '.claude/settings.json']) {
+    if (isTracked(abs, rel)) {
+      warnings.push(
+        `${input.repo}: ${rel} 已被 git 跟踪，lane 中的生成内容会出现在 diff；请把它加入 .gitignore 或改用 user-scope MCP 配置`,
+      );
+    }
+  }
+
+  return { created, existing, warnings };
+}
+
+/** Human-readable init report. */ export function formatInitResult(r: InitResult): string {
   const lines: string[] = [];
   lines.push(`程序根目录: ${r.root}`);
   lines.push(`仓库: ${r.repos.map((x) => x.id).join(', ') || '(none)'}`);
@@ -407,6 +617,11 @@ export function formatInitResult(r: InitResult): string {
     lines.push('已存在（未覆盖）:');
     for (const f of r.existing) lines.push(`  = ${f}`);
   }
+  if (r.updated?.length) {
+    lines.push('');
+    lines.push('已更新:');
+    for (const f of r.updated) lines.push(`  ~ ${f}`);
+  }
   if (r.warnings.length) {
     lines.push('');
     lines.push('注意:');
@@ -419,7 +634,10 @@ export function formatInitResult(r: InitResult): string {
     `  2. 会话开始先调用 bootstrap 声明角色，例如 bootstrap(role="plan", repo="<repo>")；`,
   );
   lines.push(`  3. 或用环境变量固定：WF_ROLE=plan WF_REPO=<repo> claude`);
-  lines.push(`  4. 看板: mpt-workflow web --root ${r.root}`);
+  lines.push(
+    `  4. Codex / dsh 等非 Claude agent：运行 mpt-workflow agent-setup --root ${r.root}，按提示手工注册 MCP（AGENTS.md 已生成）`,
+  );
+  lines.push(`  5. 看板: mpt-workflow web --root ${r.root}`);
   return lines.join('\n');
 }
 

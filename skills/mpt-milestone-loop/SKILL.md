@@ -14,6 +14,7 @@ machine; documents are the contract. Do not drive the loop from memory.
 |---|---|---|
 | `main` | umbrella docs, PLAN/TODO, acceptance, root commit request | component source, deploy |
 | `plan` | repo PLAN/TODO/docs/MS | source, other repos |
+| `test` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`) | production source, PLAN/TODO status, self-accept |
 | `todo` | bound repo except PLAN/TODO/evidence | self-accept, deploy |
 | `ops` | bound ops repo, PLAN/TODO/docs/source | self-accept, bypass ops approval |
 | `user` | everything; final approval | — |
@@ -23,7 +24,10 @@ If you are not sure which role you are: `bootstrap(...)`, then `status`.
 ## Before writing anything
 
 1. Read `status`, `next`, `doctor`, `questions`, `inbox`.
-2. Check `PLAN.md` and the TODO list. Do not create a duplicate milestone.
+2. Check the PLAN and TODO list. In the default layout they are `PLAN.md` and
+   `TODO-Mn.md`; with `doc_layout: docs` they are `docs/PLAN.md` and
+   `docs/TODO-Mn.md`. Trust `status`/`next` for the effective paths. Do not
+   create a duplicate milestone.
 3. Confirm the contract version/SHA and the current phase.
 4. If a user-owned decision is open, stop; see `mpt-main-intake`.
 5. If `governance.require_intake: true`, a new milestone/TODO needs an
@@ -49,8 +53,8 @@ hint; the TODO/state tools are authoritative.
 
 ## TODO
 
-Use [references/todo-template.md](references/todo-template.md). The pretool hook
-requires:
+Use [references/todo-template.md](references/todo-template.md). In the `docs`
+layout the file is `docs/TODO-Mn.md`. The pretool hook requires:
 
 - `# TODO-Mn: title` matching the filename;
 - a valid `> 状态：...` or frontmatter `status:`;
@@ -61,6 +65,35 @@ Common failure: `## 影响文件` as a heading. The parser looks for the bold ma
 so `scope_check` reports no files and the commit is refused.
 
 ## The loop
+
+### TDD on Orca (1.14 default)
+
+TDD is the default flow for non-ops milestones. `orca.tdd: false` disables it,
+a TODO frontmatter `tdd: false` opts one milestone out, and ops repos are
+exempt. When on, one milestone uses one worktree lane and sequential workers:
+
+```text
+plan:  agent_spawn(test, repo, M8, tdd_phase="red", worktree="lane")
+test:  write red tests → evidence_run (expected fail) → handoff → alert plan
+plan:  review docs/milestones/M8/handoff.md
+plan:  agent_spawn(todo, repo, M8, tdd_phase="green", red_reviewed=true)
+todo:  claim → implement to green → evidence_run → complete → alert plan
+plan:  agent_spawn(test, repo, M8, tdd_phase="verify")
+test:  run acceptance tests → evidence_run → report green/failures
+plan:  milestone_accept (or reject) → drive commit_request
+```
+
+- The green spawn is refused without `red_reviewed=true`.
+- TODO's `影响文件` must include both source and test paths.
+- Test writes tests only; it must not edit production source or accept its own work.
+- Todo must not rewrite the red tests; if a test is wrong, ask plan.
+- The lane is reused; do not create a second lane for the same milestone.
+- Plan still owns `milestone_accept`; the test agent provides the verification
+  evidence, not the approval.
+- On reject, the same todo worker reworks in the same lane and its `tdd_phase`
+  resets to `green`. A verify failure (including a flaky test) goes back through
+  plan: plan rejects/reworks rather than rerunning verify until green, and plan
+  decides whether a flaky test is quarantined and records the reason.
 
 ### 1. Plan writes the TODO
 
@@ -113,14 +146,15 @@ evidence to pass and refuses when there is no evidence.
 
 ```text
 commit_request(repo="repo", message="feat(M8): ...", files=[...])
-# user reviews and approves
+# main/user reviews and approves (main may self-approve)
 commit(approval="ap-...", repo="repo")
 ```
 
 The approval binds an exact staged tree. If the branch advances, the snapshot
 still applies only when the newer commits touched disjoint files; otherwise
-re-request. Multiple requests may be pending and can be batch-approved. Never
-push.
+re-request. Multiple requests may be pending and can be batch-approved. `main`
+may do a normal `git push`, `git merge` or `gh pr merge`; `--force` push is
+refused. Other roles never push.
 
 See [references/acceptance-and-commit.md](references/acceptance-and-commit.md)
 for stale/partial/rename cases.
@@ -147,6 +181,10 @@ send_message(to="main", kind="alert", subject="M8 ready to deploy",
 
 ## Questions and alerts
 
+- Strict ladder: `todo`/`test` only message or ask `plan@same-repo`; `plan`
+  reaches `main` or `todo`/`test@same-repo`; `ops` reaches `main`. A
+  `todo`/`test → main` message is allowed only as a blocking/incident
+  escalation. Direct `orca` CLI sends are refused; use `send_message`.
 - Receiving an alert: `read_message(id)` -> `ack_message(id)` first. A blocking
   alert remains a stop condition until acked.
 - A decision needs a user: `ask(to="user", blocking=true)`. The dashboard shows

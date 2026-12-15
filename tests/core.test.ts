@@ -75,6 +75,13 @@ function setup() {
   return { root, wf };
 }
 
+function multiTodoFixture(todos: Record<string, string>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-order-'));
+  makeRepo(root, 'repo-a', { todos });
+  init({ root, program: 'order', repos: ['repo-a'], adopt: true });
+  return { root, wf: new Workflow(root) };
+}
+
 function unbornRepo() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-unborn-'));
   const abs = path.join(root, 'repo-a');
@@ -113,6 +120,23 @@ test('evidence_run refuses deployment commands for agents', async () => {
   );
 });
 
+test('evidence_run refuses direct Orca mutations for agents', async () => {
+  const { wf } = setup();
+  wf.claim('repo-a', 'M1', 'todo');
+  for (const command of [
+    'orca orchestration send --to dispatch:ctx_x --type question --subject x',
+    'orca orchestration worker-start --spec-file /tmp/x --worktree current --agent claude',
+    'orca orchestration worker-release --dispatch ctx_x',
+    'orca worktree create --repo id:r --name n',
+  ]) {
+    await assert.rejects(
+      wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command, role: 'todo' }),
+      /direct Orca/,
+      command,
+    );
+  }
+});
+
 test('PLAN/TODO validators require the machine-readable markers', () => {
   assert.deepEqual(
     validatePlanText('# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n'),
@@ -144,6 +168,30 @@ test('PLAN/TODO validators require the machine-readable markers', () => {
     /验收标准/,
   );
   assert.match(validateTodoText(good.replace('待实现', 'doing'), file).join('\n'), /状态值无效/);
+});
+
+test('accepted TODO checkboxes stay valid and parse', () => {
+  const file = '/tmp/repo-a/TODO-M1.md';
+  const accepted = `# TODO-M1: first
+
+> 状态：已验收
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [x] build passes
+- [x] tests pass
+`;
+  assert.deepEqual(validateTodoText(accepted, file), []);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-doc-accepted-'));
+  const f = path.join(dir, 'TODO-M1.md');
+  fs.writeFileSync(f, accepted);
+  const doc = parseTodo(f);
+  assert.equal(doc?.status, 'accepted');
+  assert.deepEqual(doc?.acceptance, ['build passes', 'tests pass']);
 });
 
 test('parseTodo understands bold/annotated status labels', () => {
@@ -248,6 +296,41 @@ test('acl: roles cannot cross boundaries', () => {
   assert.equal(
     checkAcl('user', '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
     true,
+  );
+  // High-level documents belong to plan/main; deny wins for todo/test.
+  for (const role of ['todo', 'test'] as const) {
+    for (const p of [
+      '/r/repo-a/docs/decisions/D-001.md',
+      '/r/repo-a/docs/proposals/P-001.md',
+      '/r/repo-a/docs/architecture.md',
+      '/r/repo-a/docs/contracts/api.md',
+    ]) {
+      assert.equal(checkAcl(role, p, root, 'repo-a', repo, repos).allowed, false, `${role} ${p}`);
+    }
+  }
+  assert.equal(
+    checkAcl('plan', '/r/repo-a/docs/decisions/D-001.md', root, 'repo-a', repo, repos).allowed,
+    true,
+  );
+  assert.equal(
+    checkAcl('plan', '/r/repo-a/docs/proposals/P-001.md', root, 'repo-a', repo, repos).allowed,
+    true,
+  );
+  // The test worker may write the handoff only through the tool; the ACL
+  // itself denies it so a reviewer can't silently re-baseline the hashes.
+  assert.equal(
+    checkAcl('test', '/r/repo-a/docs/milestones/M1/handoff.md', root, 'repo-a', repo, repos)
+      .allowed,
+    false,
+  );
+  assert.equal(
+    checkAcl('test', '/r/repo-a/docs/milestones/M1/notes.md', root, 'repo-a', repo, repos).allowed,
+    false,
+  );
+  assert.equal(
+    checkAcl('todo', '/r/repo-a/docs/milestones/M1/handoff.md', root, 'repo-a', repo, repos)
+      .allowed,
+    false,
   );
 });
 
@@ -862,14 +945,36 @@ test('worktree edits after the request are not part of the commit', () => {
   assert.match(sh(repoAbs, 'git', ['status', '--porcelain']), /src\/lib\.rs/);
 });
 
-test('next asks the user to commit after acceptance', async () => {
+test('next asks main to commit after acceptance', async () => {
   const { wf } = setup();
   wf.claim('repo-a', 'M1', 'todo');
   await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'echo ok', role: 'todo' });
   wf.complete('repo-a', 'M1', 'todo');
   wf.accept('repo-a', 'M1', 'plan');
   const next = wf.programStatus().next;
-  assert.ok(next.some((n) => n.actor === 'user' && /commit/i.test(n.action)));
+  assert.ok(next.some((n) => n.actor === 'main' && /commit/i.test(n.action)));
+});
+
+test('current milestone prefers active work over lower-numbered ready work', () => {
+  const { wf } = multiTodoFixture({
+    'TODO-M1.md': todoBody('M1', '待实现'),
+    'TODO-M2.md': todoBody('M2', '实现中'),
+  });
+  const st = wf.repoState('repo-a');
+  assert.equal(st.currentMilestone?.id, 'M2');
+  const next = wf.programStatus().next;
+  assert.ok(next.some((n) => n.milestone === 'M2' && n.actor === 'todo' && /实现/.test(n.action)));
+  // The ready lower-numbered milestone is still surfaced, not hidden.
+  assert.ok(next.some((n) => n.milestone === 'M1' && n.actor === 'todo' && /claim/.test(n.action)));
+});
+
+test('a TODO-less planned row does not hide active work', () => {
+  const { wf } = multiTodoFixture({ 'TODO-M2.md': todoBody('M2', '实现中') });
+  const st = wf.repoState('repo-a');
+  assert.equal(st.currentMilestone?.id, 'M2');
+  const next = wf.programStatus().next;
+  assert.ok(next.some((n) => n.milestone === 'M2' && /实现/.test(n.action)));
+  assert.ok(!next.some((n) => /TODO-M1/.test(n.action)));
 });
 
 test('gitInfo parses rename entries without a phantom path', () => {

@@ -38,27 +38,40 @@ that is already covered by a closed question and an existing TODO.
    Main may propose options; it may not silently choose.
 2. **No PLAN/TODO before intake.** Do not write a new milestone, TODO or
    implementation brief while a user-owned question is unanswered.
-3. **One `ask` is one decision.** Ask one question per call; batch questions in
-   `docs/agent-questions.md`, not in one long paste. After creating the question,
+3. **One `ask` is one decision.** Ask one question per call; batch questions in the
+   repo's question board (`docs/agent-questions.md`; in the `docs` layout each
+   question is `docs/questions/<id>.md`), not in one long paste. After creating the question,
    notify the other **agent** with `send_message(kind="alert")`; when you answer
    an agent's question, alert the asker. Do not message `user`; the dashboard
    shows the question.
 4. **Silence is not approval.** A missing answer is a blocker, not permission.
 5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
    with a resolution. An answer that lives only in chat is not a decision.
-6. **Do not deploy.** Ops changes go through `ops_request` -> user approval ->
-   `ops_apply`; incidents use `incident_open`. main does not run ssh/deploy
-   scripts directly.
+6. **Do not deploy by hand.** Ops changes go through `ops_request` ->
+   main/user approval -> `ops_apply`; incidents use `incident_open`. main may
+   approve ops (including its own) and do a normal push/merge, but does not run
+   ssh/deploy scripts directly and never force-pushes.
 7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
    coordination. Implementers write code.
-8. **Ack alerts first.** On receiving an alert, `read_message(id)` then
-   `ack_message(id)` before continuing. An unacked blocking alert is a stop
-   condition.
-9. **Deployment is a main-to-ops decision.** An implementation agent that
-   finishes work needing deploy/restart/rollback reports directly to main with
-   repo, milestone, SHA, target, artifact, rollback and verification. Do not
-   send it back and forth through todo or plan; main decides whether to call
-   `ops_request` or hand it to the ops agent.
+8. **Delegate through the ladder.** On Orca, main spawns `plan`/`ops` only;
+   `plan` spawns `todo` and `test`. Messages follow the same strict ladder:
+   `todo`/`test` report to `plan@same-repo`, only blocking/incident escalations
+   reach `main` directly. Main must not spawn `todo`/`test` directly, and
+   deployment handoffs still go main -> ops.
+   **Parallel-first:** split by repo and impact files, start every independent
+   lane now, and serialize only true file/host/manifest conflicts. Clean up
+   completed terminals and stale sessions at each milestone/phase boundary.
+9. **Main approves routinely; the user is the exception.** Main self-approves
+   routine commit/ops requests. Escalate to the user only for production ops,
+   protected paths, contract changes or an explicit user-owned decision.
+10. **Ack alerts first.** On receiving an alert, `read_message(id)` then
+    `ack_message(id)` before continuing. An unacked blocking alert is a stop
+    condition.
+11. **Deployment is a main-to-ops decision.** An implementation agent that
+    finishes work needing deploy/restart/rollback reports directly to main with
+    repo, milestone, SHA, target, artifact, rollback and verification. Do not
+    send it back and forth through todo or plan; main decides whether to call
+    `ops_request` or hand it to the ops agent.
 
 See [references/decision-ownership.md](references/decision-ownership.md) for
 the ownership matrix and escalation examples.

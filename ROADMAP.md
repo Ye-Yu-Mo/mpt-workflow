@@ -3,6 +3,59 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## Next — heterogeneous agents
+
+- [x] Codex main + Claude Code / dsh development agents: `orca.spawn.agents`
+      per-role mapping with per-call override.
+- [x] Managed `AGENTS.md` in umbrella/repos/lanes and `mpt-workflow agent-setup`
+      snippets for user-level Codex and dsh MCP registration.
+- [x] Orca terminal/pane session key fallback so non-Claude agents share the
+      role lease between bootstrap and git pre-commit.
+- [x] Document the cooperative (MCP ACL + pre-commit + approvals) enforcement
+      boundary for agents without PreToolUse hooks.
+
+## 1.13 — Orca orchestration, worktree lanes and docs Phase 1
+
+- [x] Orca identity/mailbox binding, single-writer leases and spawn reservations.
+- [x] Orca mail delivery with the existing relay format; ack replies.
+- [x] Per-milestone worktree lanes, state overlay, lane-aware approvals/hooks.
+- [x] `agent_spawn` / `agent_stop` / `agent_status` / `lane_merge` /
+      `lane_release`.
+- [x] Documentation Phase 1: `docs/decisions/`, `docs/proposals/`,
+      `docs/milestones/` and ACL/owner rules.
+- [x] Dashboard/CLI visibility; skill and contract updates.
+- [x] Disposable Orca smoke (`scripts/orca-smoke.mjs`, `docs/orca-smoke.md`):
+      dry run is safe for CI; `--live` is manual and approval-gated.
+- [x] 1.13 ships in the 1.14.0 release (no separate 1.13.0 tag).
+
+## 1.14 — TDD default flow
+
+- [x] `test` role and TDD flow (red → green → verify → commit) behind
+      `orca.tdd: true` in the 1.13 preview.
+- [x] test-file hash freeze, structured `docs/milestones/Mn/handoff.md`,
+      force+reason audit.
+- [x] Flip TDD on by default for non-ops milestones: `orca.tdd: false` disables,
+      TODO frontmatter `tdd: false` opts a milestone out, ops repos are exempt.
+- [x] TDD phase UI and docs promoted from preview to the main flow: dashboard
+      lane cards/milestone chips/Agents-Lanes panel, CLI status and the skills.
+- [x] `red_reviewed=true` gate on `agent_spawn(todo, tdd_phase="green")`.
+- [x] Release 1.14.0 (tag `v1.14.0`; npm publish runs on the tag).
+
+## 1.15 — documentation layout (Phase 2)
+
+- [x] `doc_layout: flat | docs` (program-wide with a per-repo override); `flat`
+      stays the default.
+- [x] docs layout: `docs/PLAN.md`, `docs/TODO-Mn.md`, and one question per file
+      under `docs/questions/` with a generated `docs/agent-questions.md` index.
+- [x] `mpt-workflow migrate --docs` preview/apply: moves documents, splits the
+      question board, sets `doc_layout`, is idempotent and journaled.
+- [x] ACL, hooks, status/doctor, the file API and lane worktrees follow the
+      effective layout; half-migrated repos stay readable with a doctor warning.
+- [x] Orca terminal/chat tabs named `repo · role · progress` on bootstrap and
+      spawn (`orca.session_names: false` disables).
+- [x] Release 1.15.0 (tag `v1.15.0`; npm publish runs on the tag).
+- [x] Release 1.15.1 (classic `worktree="current"` milestone at bootstrap).
+
 ## 0.4 — hardening and first release
 
 - [x] Trust-chain fixes: data-safe reads, evidence placement, real commit scope,
@@ -92,6 +145,7 @@ larger feature surface.
 - [x] Release `1.12.5` (stale-approval cleanup action and collapsed milestone tracks).
 - [x] Release `1.12.6` (single-request dashboard overview, count-based message GC, main may edit program.yaml).
 - [x] Release `1.12.7` (dashboard screenshots, refreshed docs and examples).
+- [x] Release `1.12.8` (main may approve commits/ops and do normal push/merge).
 
 ## 1.11 — agent playbooks and guards
 

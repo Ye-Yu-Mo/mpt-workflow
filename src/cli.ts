@@ -2,8 +2,10 @@
 import path from 'node:path';
 import process from 'node:process';
 import { describeAcl } from './core/acl.js';
+import { agentSetupReport } from './core/agent-setup.js';
 import { findRoot } from './core/config.js';
 import { createDemoWorkspace } from './core/demo.js';
+import { migrateDocs } from './core/doc-migrate.js';
 import { formatGcReport, runGc } from './core/gc.js';
 import {
   readRoleLease,
@@ -13,15 +15,15 @@ import {
   setRoleLease,
 } from './core/hooks.js';
 import { incidentState } from './core/incidents.js';
-import { formatInitResult, init } from './core/init.js';
+import { formatInitResult, init, mcpLaunch } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState } from './core/ops.js';
-import { updateQuestion } from './core/questions.js';
+import { listWorkers } from './core/orca.js';
 import { sessionDisplay } from './core/session.js';
-import { resolveApproval, withLock } from './core/state.js';
-import { isRole, type Role } from './core/types.js';
+import { resolveApproval } from './core/state.js';
+import { type AgentBinding, isRole, type LaneState, type Role } from './core/types.js';
 import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
 import { VERSION } from './version.js';
@@ -33,13 +35,14 @@ function usage(): string {
 用法:
   mpt-workflow init [--root DIR] [--program NAME] [--repo NAME]... [--install-hooks]
                   [--no-adopt]
+  mpt-workflow agent-setup [--root DIR]
   mpt-workflow demo
   mpt-workflow --version
-  mpt-workflow status [--root DIR] [--json]
+  mpt-workflow status [--root DIR] [--json] [--lane LANE] [--full]
   mpt-workflow gc [--root DIR] [--max-messages N] [--older-than DAYS] [--evidence-days DAYS] [--apply] [--json]
   mpt-workflow next [--root DIR]
   mpt-workflow doctor [--root DIR]
-  mpt-workflow migrate [--root DIR] [--apply]
+  mpt-workflow migrate [--root DIR] [--apply] [--docs]
   mpt-workflow questions [--root DIR] [--json] [--all]
   mpt-workflow answer <Q-id> --answer TEXT [--resolution TEXT] [--root DIR]
   mpt-workflow inbox [--role R] [--repo NAME] [--unread] [--all] [--json]
@@ -64,16 +67,23 @@ function usage(): string {
   mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]
   mpt-workflow incident-close <inc-id> [--summary TEXT] [--root DIR]
   mpt-workflow incident-abort <inc-id> [--reason TEXT] [--root DIR]
-  mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID] [--root DIR]
+  mpt-workflow role <main|plan|todo|ops|test|user> [--repo NAME] [--lane M3] [--mailbox term_...] [--session ID] [--root DIR]
   mpt-workflow commit <approval-id> [--root DIR] [--allow-path PATH]... [--reason TEXT]
   mpt-workflow web [--root DIR] [--port 7788]
   mpt-workflow mcp [--root DIR] [--role ROLE] [--repo NAME]
+  mpt-workflow orca status [--refresh] [--reconcile] [--json]
+  mpt-workflow orca stop <todo|test> [--lane LANE] [--repo NAME] [--milestone M] [--reason TEXT]
+  mpt-workflow orca lane list [--json]
+  mpt-workflow orca lane merge <lane-id|repo> [--milestone M] [--mode local|record] [--merged-sha SHA] [--force]
+  mpt-workflow orca lane release <lane-id|repo> [--milestone M] [--force]
   mpt-workflow hook pretool|session-start|pre-commit
   mpt-workflow acl <role>
 
 环境变量:
   WF_ROLE / WF_REPO   覆盖 .workflow/runtime/role.json 中的会话角色
+  WF_LANE / WF_MAILBOX  绑定 lane 与 Orca 邮箱
   WF_ALLOW_COMMIT=1   跳过 git pre-commit scope 检查
+  MPT_NO_ORCA=1       禁用 Orca 自动探测（测试/离线）
 `;
 }
 
@@ -136,26 +146,69 @@ function resolveWorkflow(flags: Record<string, unknown>): Workflow {
   return wf;
 }
 
-function printStatus(wf: Workflow, json: boolean) {
+function relTime(ts?: string): string {
+  if (!ts) return '—';
+  const n = Date.parse(ts);
+  if (!Number.isFinite(n)) return ts;
+  const s = Math.floor((Date.now() - n) / 1000);
+  if (s < 0) return ts;
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
+/** One lane with its branch/worktree and the owning worker's mailbox/state. */
+function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddOn = false): void {
+  const tdd = tddOn && lane.tdd_phase ? lane.tdd_phase : '—';
+  console.log(`  ${lane.lane_id}  [${lane.state}]  ${lane.repo}/${lane.milestone}  TDD ${tdd}`);
+  console.log(`      actor ${lane.actor} · 分支 ${lane.branch}`);
+  console.log(`      worktree ${lane.worktree_abs}`);
+  console.log(
+    `      dispatch ${lane.dispatch_id ?? binding?.dispatch ?? '—'} · worker ${binding?.state ?? 'unbound'}` +
+      ` · 最近活跃 ${relTime(binding?.last_seen)}` +
+      (binding?.mailbox ? ` · 邮箱 ${binding.mailbox}` : ''),
+  );
+  if (lane.error) console.log(`      error ${safeText(lane.error)}`);
+}
+
+function printStatus(wf: Workflow, json: boolean, laneFilter?: string, full = false) {
   const st = wf.programStatus();
+  const tddOn = wf.tddConfigured();
   if (json) {
     process.stdout.write(JSON.stringify(st, null, 2) + '\n');
     return;
   }
+  const laneState = laneFilter
+    ? wf.lanes.list().find((l) => l.lane_id === laneFilter) || null
+    : null;
+  if (laneFilter && !laneState) {
+    throw new Error(`找不到 lane ${laneFilter}；用 mpt-workflow orca lane list 查看`);
+  }
   console.log(`程序: ${st.program}`);
   console.log(`根目录: ${st.root}`);
   console.log(
-    `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）` : '未声明（bootstrap 或 WF_ROLE）'}`,
+    `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}${st.session.lane ? `/${st.session.lane}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）${st.session.mailbox ? ` · ${st.session.mailbox}` : ''}` : '未声明（bootstrap 或 WF_ROLE）'}`,
   );
-  console.log(`程序: ${st.program}`);
   console.log(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
+  console.log(`TDD: ${tddOn ? 'on（red → green → verify → commit）' : 'off（orca.tdd: false）'}`);
   console.log('');
+  if (laneState) {
+    console.log(`Lane: ${laneState.lane_id}（${laneState.repo}/${laneState.milestone}）`);
+    printLaneDetail(
+      laneState,
+      wf.orcaAgents.get(laneState.actor),
+      tddOn && !wf.repoIsOps(laneState.repo),
+    );
+    console.log('');
+  }
   for (const p of st.phases)
     console.log(`阶段 ${p.id}「${p.title}」= ${p.status}  [${p.repos.join(', ')}]`);
   console.log('');
   for (const r of st.repos) {
+    if (laneState && r.id !== laneState.repo) continue;
     const done = r.milestones.filter((x) => ['accepted', 'committed'].includes(x.status)).length;
     const m = r.currentMilestone;
     console.log(
@@ -167,14 +220,38 @@ function printStatus(wf: Workflow, json: boolean) {
             ? '无 M（缺 PLAN）'
             : '全部完成'),
     );
+    const showAll = full || Boolean(laneFilter);
+    let hidden = 0;
     for (const mm of r.milestones) {
+      if (laneFilter && mm.lane?.lane_id !== laneFilter) continue;
+      if (!showAll && ['accepted', 'committed'].includes(mm.status)) {
+        hidden++;
+        continue;
+      }
       console.log(
         `    ${mm.id}  ${mm.status.padEnd(12)} ${mm.title}` +
-          (mm.evidence.length ? `  证据=${mm.evidence.length}` : ''),
+          (mm.evidence.length ? `  证据=${mm.evidence.length}` : '') +
+          (mm.lane
+            ? `  [lane ${mm.lane.lane_id} ${mm.lane.state}${mm.lane.dispatch_id ? ` dispatch=${mm.lane.dispatch_id}` : ''}]`
+            : ''),
       );
     }
+    if (hidden > 0) {
+      console.log(`    … ${hidden} 个已验收/已提交（--full 查看）`);
+    }
   }
-  const open = st.questions.filter((q) => q.status === 'open' || q.status === 'answered');
+  if (!laneState) {
+    const lanes = st.lanes || [];
+    if (lanes.length) {
+      console.log(`\nLanes: ${lanes.length}`);
+      for (const l of lanes)
+        printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn && !wf.repoIsOps(l.repo));
+    }
+  }
+  const open = st.questions.filter(
+    (q) =>
+      (q.status === 'open' || q.status === 'answered') && (!laneState || q.repo === laneState.repo),
+  );
   if (open.length) {
     console.log('\n问题:');
     for (const q of open) {
@@ -185,8 +262,9 @@ function printStatus(wf: Workflow, json: boolean) {
   if (st.next.length) {
     console.log('\n下一步:');
     for (const n of st.next) {
+      if (laneFilter && n.lane && n.lane !== laneFilter) continue;
       console.log(
-        `  [${n.actor}] ${n.action}${n.repo ? ` (${n.repo}${n.milestone ? '/' + n.milestone : ''})` : ''}`,
+        `  [${n.actor}] ${n.action}${n.repo ? ` (${n.repo}${n.milestone ? '/' + n.milestone : ''})` : ''}${n.lane ? ` [lane ${n.lane}]` : ''}`,
       );
       console.log(`      ${n.detail}`);
     }
@@ -214,6 +292,23 @@ function safeText(s: string): string {
       return bad ? `\\u${code.toString(16).padStart(4, '0')}` : ch;
     })
     .join('');
+}
+
+/** Accept either a lane id or a repo id in the `<lane-id|repo>` position. */
+function resolveLaneTarget(
+  wf: Workflow,
+  target: string | undefined,
+  laneFlag: string | undefined,
+  repoFlag: string | undefined,
+): { laneId?: string; repoId?: string } {
+  let laneId = laneFlag;
+  let repoId = repoFlag;
+  if (!target) return { laneId, repoId };
+  const isLane = wf.lanes.list().some((l) => l.lane_id === target);
+  const isRepo = wf.cfg.repos.some((r) => r.id === target);
+  if (!laneId && (isLane || !isRepo)) laneId = target;
+  if (!repoId && isRepo) repoId = target;
+  return { laneId, repoId };
 }
 
 async function main() {
@@ -269,9 +364,25 @@ async function main() {
         return;
       }
 
+      case 'agent-setup': {
+        const wf = resolveWorkflow(flags);
+        const report = agentSetupReport({
+          root: wf.root,
+          cfg: wf.cfg,
+          launch: mcpLaunch(wf.root),
+        });
+        console.log(report.text);
+        return;
+      }
+
       case 'status': {
         const wf = resolveWorkflow(flags);
-        printStatus(wf, boolFlag(flags, 'json'));
+        printStatus(
+          wf,
+          boolFlag(flags, 'json'),
+          typeof flags.lane === 'string' ? flags.lane : undefined,
+          boolFlag(flags, 'full'),
+        );
         return;
       }
 
@@ -279,7 +390,7 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const st = wf.programStatus();
         const lease = readRoleLease(wf.root);
-        const next = lease ? nextForRole(st.next, lease.role, lease.repo) : st.next;
+        const next = lease ? nextForRole(st.next, lease.role, lease.repo, lease.lane) : st.next;
         for (const n of next) {
           console.log(
             `[${n.actor}] ${n.action}${n.repo ? ` (${n.repo}${n.milestone ? '/' + n.milestone : ''})` : ''}`,
@@ -307,18 +418,68 @@ async function main() {
       case 'migrate': {
         const wf = resolveWorkflow(flags);
         const apply = boolFlag(flags, 'apply');
-        const r = migrateConfig(wf.root, apply);
-        if (r.changes.length === 0) {
-          console.log(`配置已是最新（schema_version=${SCHEMA_VERSION}）。`);
+        const docs = boolFlag(flags, 'docs');
+        const printConfig = (r: ReturnType<typeof migrateConfig>) => {
+          if (r.changes.length === 0) {
+            console.log(`配置已是最新（schema_version=${SCHEMA_VERSION}）。`);
+          } else {
+            console.log(`${apply ? '已迁移' : '迁移预览'} .workflow/program.yaml：`);
+            for (const c of r.changes) console.log(`  - ${c}`);
+            if (!apply) {
+              console.log('');
+              console.log(r.after.trimEnd());
+            }
+          }
+        };
+        const printDocs = (d: ReturnType<typeof migrateDocs>) => {
+          if (!d.actions.length && !d.conflicts.length && !d.warnings.length) {
+            console.log('docs 布局已是最新。');
+            return;
+          }
+          console.log('');
+          console.log(`${apply ? '已迁移' : 'docs 布局迁移预览'}：`);
+          for (const a of d.actions) {
+            const from = a.from ? `${a.from} → ` : '';
+            const to = a.to ?? '';
+            const detail = a.detail ? `（${a.detail}）` : '';
+            console.log(`  [${a.repo}] ${a.kind}: ${from}${to}${detail}`);
+          }
+          for (const w of d.warnings) console.log(`  WARN: ${w}`);
+          for (const c of d.conflicts) console.log(`  冲突: ${c}`);
+        };
+
+        if (!docs) {
+          const r = migrateConfig(wf.root, apply);
+          printConfig(r);
+          if (!apply && r.changes.length) {
+            console.log('');
+            console.log('预览模式；加 --apply 写入。');
+          }
           return;
         }
-        console.log(`${apply ? '已迁移' : '迁移预览'} .workflow/program.yaml：`);
-        for (const c of r.changes) console.log(`  - ${c}`);
+
+        // Docs migration first: its preview must surface conflicts before the
+        // config phase writes anything. On apply, migrateDocs owns the config
+        // write (schema + doc_layout) so a conflict leaves the config untouched.
+        let d: ReturnType<typeof migrateDocs>;
+        try {
+          d = migrateDocs(wf.root, apply);
+        } catch (e) {
+          console.error((e as Error).message);
+          process.exitCode = 1;
+          return;
+        }
+        if (d.conflicts.length) {
+          printDocs(d);
+          process.exitCode = 1;
+          return;
+        }
+        if (!apply) printConfig(migrateConfig(wf.root, false));
+        else printConfig(migrateConfig(wf.root, true));
+        printDocs(d);
         if (!apply) {
           console.log('');
-          console.log(r.after.trimEnd());
-          console.log('');
-          console.log('预览模式；加 --apply 写入。');
+          console.log('预览模式；加 --apply 执行。');
         }
         return;
       }
@@ -367,15 +528,12 @@ async function main() {
         const id = positional[1];
         const answer = typeof flags.answer === 'string' ? flags.answer : '';
         if (!id || !answer) throw new Error('用法: mpt-workflow answer Q-001 --answer "..."');
-        const q = wf.findQuestion(id);
-        if (!q) throw new Error(`找不到 ${id}`);
-        withLock(wf.root, 'questions', () =>
-          updateQuestion(q.file, id, {
-            status: 'answered',
-            answer,
-            resolution: typeof flags.resolution === 'string' ? flags.resolution : undefined,
-          }),
-        );
+        const ok = wf.updateQuestionById(id, {
+          status: 'answered',
+          answer,
+          resolution: typeof flags.resolution === 'string' ? flags.resolution : undefined,
+        });
+        if (!ok) throw new Error(`找不到 ${id}`);
         console.log(`已回答 ${id}。记得回写 PLAN/TODO。`);
         return;
       }
@@ -798,17 +956,39 @@ async function main() {
       case 'role': {
         const wf = resolveWorkflow(flags);
         const role = (positional[1] || '') as Role;
-        if (!['main', 'plan', 'todo', 'ops', 'user'].includes(role)) {
+        if (!['main', 'plan', 'todo', 'ops', 'test', 'user'].includes(role)) {
           throw new Error(
-            '用法: mpt-workflow role <main|plan|todo|ops|user> [--repo NAME] [--session ID]',
+            '用法: mpt-workflow role <main|plan|todo|ops|test|user> [--repo NAME] [--lane M3] [--mailbox term_...] [--session ID]',
           );
         }
         const repo = typeof flags.repo === 'string' ? flags.repo : undefined;
         const session = typeof flags.session === 'string' ? flags.session : undefined;
-        const lease = setRoleLease(wf.root, { role, repo, at: new Date().toISOString() }, session);
-        console.log(
-          `会话角色 = ${role}${repo ? ` @ ${repo}` : ''}（session ${sessionDisplay(lease.session)}）`,
+        const lane = typeof flags.lane === 'string' ? flags.lane : undefined;
+        const mailbox = typeof flags.mailbox === 'string' ? flags.mailbox : undefined;
+        if (lane && role !== 'todo' && role !== 'test') {
+          throw new Error('--lane 只适用于 todo/test');
+        }
+        const laneState = repo && lane ? wf.laneFor(repo, lane) : null;
+        const lease = setRoleLease(
+          wf.root,
+          {
+            role,
+            repo,
+            lane,
+            mailbox,
+            worktree: laneState?.worktree_abs,
+            at: new Date().toISOString(),
+          },
+          session,
         );
+        console.log(
+          `会话角色 = ${role}${repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}（session ${sessionDisplay(lease.session)}）`,
+        );
+        try {
+          wf.nameSession({ role, repo, lane }, lease.mailbox);
+        } catch {
+          /* naming is cosmetic */
+        }
         console.log(describeAcl(role));
         return;
       }
@@ -839,6 +1019,235 @@ async function main() {
           repo: typeof flags.repo === 'string' ? flags.repo : undefined,
         });
         return;
+      }
+
+      case 'orca': {
+        const wf = resolveWorkflow(flags);
+        const sub = positional[1] || 'status';
+        if (sub === 'status') {
+          if (boolFlag(flags, 'reconcile')) {
+            console.log(wf.agentStatus(true, true));
+            return;
+          }
+          const agents = wf.orcaAgents
+            .list()
+            .slice()
+            .sort((a, b) => a.actor.localeCompare(b.actor));
+          const lanes = wf.lanes
+            .open()
+            .slice()
+            .sort((a, b) => a.lane_id.localeCompare(b.lane_id));
+          const refresh = boolFlag(flags, 'refresh');
+          const tddOn = wf.tddConfigured();
+          let workers: Record<string, unknown>[] | null = null;
+          let workersError: string | undefined;
+          if (refresh) {
+            const res = listWorkers(wf.cfg.orca);
+            if (!res.ok) {
+              workersError = res.error || '未知错误';
+            } else {
+              const list = (res.json as { result?: { workers?: unknown } } | undefined)?.result
+                ?.workers;
+              workers = Array.isArray(list) ? (list as Record<string, unknown>[]) : [];
+            }
+          }
+          if (boolFlag(flags, 'json')) {
+            process.stdout.write(
+              JSON.stringify(
+                {
+                  enabled: wf.orcaIsEnabled(),
+                  tdd: tddOn,
+                  agents,
+                  lanes,
+                  workers,
+                  workersError,
+                },
+                null,
+                2,
+              ) + '\n',
+            );
+            return;
+          }
+          console.log(
+            `Orca: ${wf.orcaIsEnabled() ? 'enabled' : 'disabled'}` +
+              (wf.cfg.orca ? ` · hierarchy=${wf.cfg.orca.hierarchy ?? 'strict'}` : '') +
+              ` · TDD ${tddOn ? 'on' : 'off（orca.tdd: false）'}`,
+          );
+          console.log(
+            tddOn
+              ? 'TDD 流程: red → green → verify → commit（1.14 默认；TODO frontmatter tdd: false 单里程碑退出，ops 仓不适用）'
+              : 'TDD 流程: off（经典 claim → implement → complete → accept）',
+          );
+          console.log(`Agents: ${agents.length}`);
+          if (!agents.length) console.log('  （没有绑定；bootstrap(role=...) 后出现）');
+          for (const a of agents) {
+            const where = [a.repo, a.milestone].filter(Boolean).join('/');
+            console.log(
+              `  ${a.actor}  [${a.state || 'bound'}]  ${a.role}${where ? ` · ${where}` : ''}`,
+            );
+            console.log(
+              `      邮箱 ${a.mailbox ?? '未绑定'} · dispatch ${a.dispatch ?? '—'}${a.parent ? ` · parent ${a.parent}` : ''}`,
+            );
+            console.log(
+              `      最近活跃 ${relTime(a.last_seen)}${a.session ? ` · session ${a.session}` : ''}`,
+            );
+          }
+          console.log('');
+          console.log(`Lanes: ${lanes.length}`);
+          if (!lanes.length) {
+            console.log('  （没有 lane；plan 调用 agent_spawn(todo, milestone=...) 后出现）');
+          }
+          for (const l of lanes) printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn);
+          if (refresh) {
+            console.log('');
+            if (workersError) {
+              console.log(`Orca workers: 查询失败（${workersError}）`);
+            } else {
+              const list = workers || [];
+              console.log(`Orca workers: ${list.length}`);
+              for (const w of list.slice(0, 30)) {
+                console.log(
+                  `  ${String(w.dispatchId ?? w.dispatch ?? w.id ?? '?')}  ${String(w.state ?? w.liveness ?? '?')}  ${String(w.taskTitle ?? '')}`,
+                );
+              }
+            }
+          }
+          return;
+        }
+        if (sub === 'stop') {
+          const roleArg = positional[2] as Role | undefined;
+          const laneFlag = typeof flags.lane === 'string' ? flags.lane : undefined;
+          const repoFlag = typeof flags.repo === 'string' ? flags.repo : undefined;
+          const milestoneFlag = typeof flags.milestone === 'string' ? flags.milestone : undefined;
+          if (!roleArg && !laneFlag && !(repoFlag && milestoneFlag)) {
+            throw new Error(
+              '用法: mpt-workflow orca stop <todo|test> [--lane LANE | --repo NAME --milestone M] [--reason TEXT]',
+            );
+          }
+          let res: ReturnType<Workflow['agentStop']>;
+          try {
+            res = wf.agentStop({
+              caller: { role: 'user' },
+              role: roleArg,
+              repoId: repoFlag,
+              milestone: milestoneFlag,
+              laneId: laneFlag,
+              reason: typeof flags.reason === 'string' ? flags.reason : undefined,
+            });
+          } catch (e) {
+            throw new Error(
+              `${(e as Error).message}；用 mpt-workflow orca status 查看 lane 与 dispatch`,
+            );
+          }
+          if (res.stopped) {
+            console.log(
+              res.lane
+                ? `已停止 lane ${res.lane.lane_id}（${res.lane.actor}）`
+                : `已停止 dispatch ${res.dispatch ?? '?'}`,
+            );
+            return;
+          }
+          if (res.pending) {
+            console.log(`停止请求已交给父 agent：${res.error ?? '等待父 agent 执行 agent_stop'}`);
+            process.exitCode = 1;
+            return;
+          }
+          throw new Error(
+            `停止失败：${res.error ?? '未知错误'}${res.dispatch ? `（dispatch ${res.dispatch}）` : ''}；` +
+              '用 mpt-workflow orca status 查看 lane 与 dispatch',
+          );
+        }
+        if (sub === 'lane') {
+          const action = positional[2] || 'list';
+          if (action === 'list') {
+            const lanes = wf.lanes
+              .open()
+              .slice()
+              .sort((a, b) => a.lane_id.localeCompare(b.lane_id));
+            if (boolFlag(flags, 'json')) {
+              process.stdout.write(
+                JSON.stringify(
+                  lanes.map((l) => ({
+                    ...l,
+                    worker: wf.orcaAgents.get(l.actor) ?? null,
+                  })),
+                  null,
+                  2,
+                ) + '\n',
+              );
+              return;
+            }
+            const tddOn = wf.tddConfigured();
+            if (!lanes.length) {
+              console.log(`没有 lane。TDD ${tddOn ? 'on' : 'off（orca.tdd: false）'}`);
+              return;
+            }
+            console.log(
+              `Lanes: ${lanes.length} · TDD ${tddOn ? 'on（red → green → verify → commit）' : 'off（orca.tdd: false）'}`,
+            );
+            for (const l of lanes)
+              printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn && !wf.repoIsOps(l.repo));
+            return;
+          }
+          if (action === 'merge') {
+            const target = positional[3];
+            const { laneId, repoId } = resolveLaneTarget(
+              wf,
+              target,
+              typeof flags.lane === 'string' ? flags.lane : undefined,
+              typeof flags.repo === 'string' ? flags.repo : undefined,
+            );
+            const mode = flags.mode === 'record' ? 'record' : 'local';
+            let lane: LaneState;
+            try {
+              lane = wf.laneMerge({
+                caller: { role: 'user' },
+                laneId,
+                repoId,
+                milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
+                mode,
+                mergedSha:
+                  typeof flags['merged-sha'] === 'string' ? flags['merged-sha'] : undefined,
+                force: boolFlag(flags, 'force'),
+              });
+            } catch (e) {
+              throw new Error(
+                `${(e as Error).message}；用 mpt-workflow orca lane list 查看可用 lane`,
+              );
+            }
+            console.log(`lane ${lane.lane_id} 已合并（${mode}）`);
+            console.log(`  sha ${lane.merged_sha ?? '?'} · 分支 ${lane.branch}`);
+            console.log(`  下一步: mpt-workflow orca lane release ${lane.lane_id}`);
+            return;
+          }
+          if (action === 'release') {
+            const target = positional[3];
+            const { laneId, repoId } = resolveLaneTarget(
+              wf,
+              target,
+              typeof flags.lane === 'string' ? flags.lane : undefined,
+              typeof flags.repo === 'string' ? flags.repo : undefined,
+            );
+            let lane: LaneState;
+            try {
+              lane = wf.laneRelease({
+                caller: { role: 'user' },
+                laneId,
+                repoId,
+                milestone: typeof flags.milestone === 'string' ? flags.milestone : undefined,
+                force: boolFlag(flags, 'force'),
+              });
+            } catch (e) {
+              throw new Error(
+                `${(e as Error).message}；用 mpt-workflow orca lane list 查看可用 lane`,
+              );
+            }
+            console.log(`lane ${lane.lane_id} 已释放（worktree 已删除）`);
+            return;
+          }
+          throw new Error('用法: mpt-workflow orca lane list|merge|release');
+        }
+        throw new Error('用法: mpt-workflow orca status|stop|lane ...');
       }
 
       case 'hook': {

@@ -27,29 +27,31 @@ output is human-facing and may be reworded; agents must not parse it.
 
 | Tool | Roles | Input fields |
 |---|---|---|
-| `bootstrap` | all | `role`, `repo` |
-| `status` | all | `repo` |
+| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `environment`, `takeover`, `reservation` |
+| `status` | all | `repo`, `full` |
 | `next` | all | — |
 | `doctor` | all | — |
 | `questions` | all | `to`, `status`, `blocking`, `all` |
 | `ask` | all | `to`, `context`, `blocking`, `blocking_note`, `options`, `recommendation`, `repo` |
 | `answer` | all | `id`, `answer`, `resolution` |
 | `close` | all | `id`, `resolution` |
-| `send_message` | all | `to`, `to_repo`, `kind` (only `alert`), `subject`, `body`, `refs`, `blocking`, `expires_at`, `idempotency_key` |
-| `inbox` | all | `role`, `repo`, `unread_only`, `include_acked`, `kind`, `limit` |
+| `send_message` | all | `to`, `to_repo`, `kind` (only `alert`), `subject`, `body`, `refs`, `blocking`, `expires_at`, `idempotency_key`, `to_milestone` |
+| `inbox` | all | `role`, `repo`, `unread_only`, `include_acked`, `kind`, `limit`, `milestone` |
 | `read_message` | all | `id` |
 | `ack_message` | all | `id`, `note` |
-| `wait_message` | all | `role`, `repo`, `timeout_ms` |
+| `wait_message` | all | `role`, `repo`, `timeout_ms`, `milestone` |
 | `broadcast` | `main` | `kind`, `subject`, `body`, `refs` |
 | `presence` | all | `session` |
 | `escalate` | all | `id`, `reason` |
 | `milestone_claim` | `todo`, `ops`, `main` | `milestone`, `repo` |
 | `milestone_complete` | `todo`, `ops`, `main` | `milestone`, `repo` |
-| `evidence_run` | `todo`, `plan`, `ops`, `main` | `command`, `milestone`, `repo`, `cwd`, `timeout_ms` |
+| `evidence_run` | `todo`, `test`, `plan`, `ops`, `main` | `command`, `milestone`, `repo`, `cwd`, `timeout_ms` |
 | `milestone_accept` | `plan`, `main` | `milestone`, `repo`, `note`, `force` |
 | `milestone_reject` | `plan`, `main` | `milestone`, `reason`, `repo` |
 | `scope_check` | all | `milestone`, `repo`, `as_role` |
 | `commit_request` | all (`root`: `main`/`user`) | `message`, `repo`, `milestone`, `files` |
+| `commit_approvals` | `main`, `user` | — |
+| `approve_commit` | `main`, `user` | `approval`, `approvals` |
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
 | `commit_whitelist` | `main`, `user` | `action`, `paths` |
 | `markdown_allow` | `main`, `user` | `action`, `repo`, `paths`, `whitelist_action`, `reason` |
@@ -58,9 +60,31 @@ output is human-facing and may be reworded; agents must not parse it.
 | `incident_close` | `main`, `user` | `id`, `summary` |
 | `incident_abort` | `main`, `user` | `id`, `reason` |
 | `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms` |
+| `ops_approve` | `main`, `user` | `approval`, `approvals` |
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
+| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note`, `environment` |
+| `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
+| `agent_status` | all | `refresh`, `reconcile` |
+| `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force` |
+| `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
+
+**Orca and TDD.** `test` is a first-class role and TDD is the 1.14 default flow
+for non-ops milestones. `plan` spawns `test` to write red tests, reviews the red
+handoff, then spawns `todo` to implement with `tdd_phase="green"` and
+`red_reviewed=true` (the core refuses green without it), then `test` again to
+verify; `test` writes only tests and never accepts its own work. `orca.tdd:
+false` disables TDD, a TODO frontmatter `tdd: false` opts one milestone out, and
+ops repos are exempt. With TDD off, `todo` keeps the classic claim → complete →
+accept flow and `test` is only used when explicitly spawned. A reject returns
+the same todo worker to rework with `tdd_phase` reset to `green`; a verify
+failure follows the same plan-led reject/rework path (no automatic
+rerun-until-green), and plan decides whether a flaky test is quarantined.
+`agent_spawn` and `agent_stop` require Orca
+(`MPT_NO_ORCA=1` forces the disabled path); `agent_status` then reports the
+disabled state. `lane_merge` and `lane_release` operate on recorded lane state.
+Outside Orca, the queue + dashboard relay are unchanged.
 
 New optional inputs may be added in a minor release. New tools may be added.
 Renaming or removing a tool/field requires a major release and an alias period.
@@ -80,6 +104,8 @@ repos:                     # component repositories
     branch?: string
     role?: string
     notes?: string
+    doc_layout?: flat | docs  # per-repo override; absent = program value
+doc_layout?: flat | docs   # program-wide document layout; absent = flat
 phases:
   - id: string
     title: string          # defaults to id
@@ -97,7 +123,42 @@ main_markdown_allow?:      # optional; extra Markdown main may write
   - string                  # repo-relative glob, e.g. README.md, docs/**
 governance?:               # optional
   require_intake?: boolean  # new PLAN milestone/TODO needs an answered user question
+orca?:                     # optional; Orca control-plane integration
+  enabled?: auto | true | false
+  cli?: string
+  environment?: string     # default local
+  hosts?: Record<string, string>  # per-repo environment/host override
+  hierarchy?: strict | legacy
+  lanes?: boolean
+  lanes_for_ops?: boolean
+  auto_add_repos?: boolean
+  tdd?: boolean            # default true in 1.14; false disables the TDD flow
+  session_names?: boolean   # default true; rename Orca terminal tabs on bootstrap/spawn
+  spawn?: { agent?: string; agents?: Record<role, string>;
+            plan?: worker|agent; ops?: worker|agent;
+            todo?: worker|lane; worktree?: current|lane; keep_open?: boolean;
+            timeout_ms?: number }
+  mail?: { type?: question|handoff|status; priority_blocking?: high|urgent;
+           timeout_ms?: number }
+  timeout_ms?: number
 ```
+
+`orca.timeout_ms` bounds Orca CLI calls. `spawn.agents` (additive, optional)
+maps roles (`main`, `plan`, `todo`, `test`, `ops`) to Orca agent ids; a
+call-level `agent_spawn(agent=...)` overrides it and `spawn.agent` remains the
+fallback. `spawn.timeout_ms` and
+`mail.timeout_ms` are accepted by the normalizer but are not currently read;
+they are reserved for later use.
+
+When Orca is enabled, `hierarchy` defaults to `strict` even if the `orca:`
+block is absent; `hierarchy: legacy` is the explicit opt-out. Strict means
+`todo`/`test -> plan@same-repo`, `plan -> main` or `todo`/`test@same-repo`,
+`ops -> main`, and cross-repo via `main`; only blocking/incident escalations
+may go `todo`/`test -> main`. Direct Orca CLI mutations from agent sessions
+(other than `worker_done`, `orchestration reply/check` and read-only queries)
+are refused by the hooks and by `evidence_run`; the mpt tools are the only
+mutation path. Routine commit/ops approvals are `main`'s by default (including
+self-approval); `user` is the exception path.
 
 - `root` is runtime state, not configuration; it is not written back.
 - Unknown keys and hand-written comments are preserved on mutation.
@@ -105,6 +166,10 @@ governance?:               # optional
 - `schema_version: 1` is written on the next mutation; a missing value is
   treated as 1. `mpt-workflow migrate` makes it explicit without rewriting
   comments.
+- `doc_layout` is additive and optional. `flat` (default) is the frozen layout
+  below; `docs` is opt-in and keeps the same formats under `docs/`. A per-repo
+  `doc_layout` overrides the program value. Invalid values are ignored
+  (treated as `flat`) and reported by `doctor`.
 
 ### 2.3 Markdown documents
 
@@ -114,6 +179,23 @@ governance?:               # optional
 | `<repo>/TODO-Mn.md` | `# TODO-Mn: title`; status line `> 状态：…` (or front-matter `status:`); `**影响文件**` list (multiple blocks merge; frontmatter `files: [...]` and `<!-- files: [...] -->` also accepted); `## 验收标准`; `## 验收记录`; legacy `## 证据记录` still parsed |
 | `<repo>/docs/evidence/Mn.jsonl` | tracked evidence records (one JSON object per line); full logs stay in `.workflow/runtime/evidence/` |
 | `docs/agent-questions.md` | `## Q-<scope>-n to: role` heading (legacy `## Q-n` still parses), `- field: value` lines, options, answer/resolution |
+
+#### Opt-in `doc_layout: docs`
+
+`flat` above is frozen. With `doc_layout: docs` (or a repo override) the same
+documents live at:
+
+| Flat | Docs layout |
+|---|---|
+| `<repo>/PLAN.md` | `<repo>/docs/PLAN.md` |
+| `<repo>/TODO-Mn.md` | `<repo>/docs/TODO-Mn.md` |
+| `docs/agent-questions.md` (board) | `docs/questions/<id>.md` (one per question) + generated `docs/agent-questions.md` index |
+
+Formats, status labels and the question lifecycle are unchanged. The index is
+generated (`<!-- generated by mpt-workflow ... -->`) and must not be edited by
+hand; `ask` / `answer` / `close` write the per-question file and regenerate
+it. `mpt-workflow migrate --docs` previews the move; `--apply` moves the
+documents, splits the board and sets `doc_layout: docs` without committing.
 
 Status labels: `草稿`/`planned` → `待实现`/`todo_ready` → `实现中`/`implementing`
 → `待验收`/`review` → `已验收`/`accepted` → `已提交`/`committed`;
@@ -131,8 +213,13 @@ Commands, positional arguments and flags are frozen:
 `init`, `status`, `next`, `doctor`, `migrate`, `gc`, `questions`, `answer`,
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
 `approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
-`commit`, `role`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
+`commit`, `role`, `orca` (`orca status`, `orca stop`,
+`orca lane list|merge|release`), `agent-setup`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.
+
+`migrate` accepts `--docs` in addition to `--apply`: it previews or applies the
+opt-in docs layout described in §2.3. Without `--docs` it keeps migrating only
+`schema_version` / `root`.
 
 Exit codes: `0` success, non-zero failure. `hook pretool` and
 `hook session-start` use `2` to block; the git `pre-commit` hook uses `1` (git's
@@ -143,6 +230,11 @@ are additive; boolean flags accept `--flag`, `--flag=false` and `--flag false`.
 
 - Environment: `WF_ROLE`, `WF_REPO`; `WF_SESSION` optionally pins the session
   key; `WF_ALLOW_COMMIT=1` is the explicit pre-commit escape hatch.
+- Orca detection: with `orca.enabled: auto` (the default), `ORCA_CLI_COMMAND`,
+  `ORCA_TERMINAL_HANDLE`, `ORCA_AGENT_PANE` / `ORCA_PANE_KEY` or
+  `ORCA_WORKSPACE_ID` enables Orca; `MPT_NO_ORCA=1` disables it.
+  `orca.cli` / `ORCA_CLI_COMMAND` selects the CLI (`orca-ide` on Linux when
+  unset).
 - Session identity: each session's role/repo lease is stored under
   `.workflow/runtime/sessions/` keyed by `WF_SESSION`, Claude Code's
   `CLAUDE_CODE_SESSION_ID`, or a generated MCP connection key. There is no
@@ -152,7 +244,10 @@ are additive; boolean flags accept `--flag`, `--flag=false` and `--flag false`.
   allow / 1 block).
 - On-disk: `<root>/.workflow/program.yaml` and `<root>/.workflow/runtime/` (the
   runtime layout is internal and may change; only the directory boundary is
-  promised).
+  promised). Lane worktrees carry `.mpt-root` (umbrella root pointer) and
+  `.mpt-lane.json` (root/repo/milestone/lane id/actor/worktree id/branch);
+  lane records live under `.workflow/runtime/lanes/` and Orca bindings under
+  `.workflow/runtime/orca/`, all internal.
 - Dashboard and its HTTP API are **not** a public API; they may change with the
   UI.
 

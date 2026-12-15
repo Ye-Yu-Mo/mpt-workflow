@@ -1,6 +1,6 @@
 # Ops request reference
 
-Every irreversible operation needs a one-shot user approval.
+Every irreversible operation needs a one-shot main/user approval.
 
 ## Request shape
 
@@ -10,14 +10,14 @@ ops_request(
   target="staging | prod | host",
   summary="一句话说明这条命令做什么、影响什么",
   command="<the exact command>",
-  reason="为什么现在执行；用户据此决定是否批准",
+  reason="为什么现在执行；main/user 据此决定是否批准",
   artifact="path sha256:<digest>",
   rollback="how to revert",
   timeout_ms=600000
 )
 ```
 
-## What the user reviews
+## What main/user reviews
 
 - target and repo;
 - full command (wrapped, never truncated in the dashboard);

@@ -127,16 +127,16 @@ export function withLock<T>(
   root: string,
   name: string,
   fn: () => T,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; staleMs?: number } = {},
 ): T {
   const deadline = Date.now() + (opts.timeoutMs ?? 3_000);
-  let lock = acquireLock(root, name);
+  let lock = acquireLock(root, name, opts.staleMs);
   while (!lock) {
     if (Date.now() >= deadline) {
       throw new Error(`无法获取锁 ${name}；可能有另一个进程正在写状态`);
     }
     sleepSync(50);
-    lock = acquireLock(root, name);
+    lock = acquireLock(root, name, opts.staleMs);
   }
   try {
     return fn();
@@ -168,6 +168,13 @@ export interface Approval {
   files: string[];
   /** Role that created the request; commit scope is judged against this role. */
   requested_by?: Role;
+  /** Lane this approval belongs to (absent for canonical commits). */
+  lane_id?: string;
+  lane_actor?: string;
+  lane_milestone?: string;
+  worktree_abs?: string;
+  worktree_id?: string;
+  branch?: string;
   created_at: string;
   approved_at?: string;
   approved_by?: string;

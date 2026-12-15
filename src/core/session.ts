@@ -13,19 +13,60 @@ export interface RoleLease {
   /** Owner process (diagnostics only). */
   pid?: number;
   source?: 'env' | 'file' | 'legacy';
+  /** Milestone lane the session is bound to (e.g. M3). */
+  lane?: string;
+  /** Absolute lane worktree path. */
+  worktree?: string;
+  /** Orca mailbox (term_... / orca_session_id:... / dispatch:...). */
+  mailbox?: string;
+  /** Orca dispatch id when this session is a supervised worker. */
+  dispatch?: string;
+  /** Orca agent binding kind. */
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  /** Reservation token issued by agent_spawn. */
+  reservation?: string;
+}
+
+/**
+ * Stable key for agents running inside an Orca terminal (Codex, dsh, ...).
+ * Orca exports the pane/terminal env vars to both the agent's MCP process and
+ * its shell children, so `bootstrap` and the git pre-commit hook resolve the
+ * same per-session lease without relying on Claude Code's session id.
+ * Ignored when Orca is explicitly disabled (tests/offline).
+ */
+export function orcaEnvSessionKey(): string | undefined {
+  if (process.env.MPT_NO_ORCA === '1') return undefined;
+  const terminal = process.env.ORCA_TERMINAL_HANDLE?.trim();
+  if (terminal) return `orca:${terminal}`;
+  const pane = (process.env.ORCA_AGENT_PANE || process.env.ORCA_PANE_KEY)?.trim();
+  if (pane) return `orca:pane:${pane}`;
+  return undefined;
+}
+
+/**
+ * Candidate session keys for role lease lookup. An explicit key (hook input)
+ * is authoritative and never falls back to another session. Otherwise the
+ * precedence is WF_SESSION > CLAUDE_CODE_SESSION_ID > Orca pane/terminal.
+ */
+export function sessionKeys(explicit?: string): string[] {
+  const explicitKey = explicit?.trim();
+  if (explicitKey) return [explicitKey];
+  const keys = [
+    process.env.WF_SESSION?.trim(),
+    process.env.CLAUDE_CODE_SESSION_ID?.trim(),
+    orcaEnvSessionKey(),
+  ].filter((k): k is string => Boolean(k));
+  return [...new Set(keys)];
 }
 
 /**
  * Resolve the session key. Precedence: explicit argument (hook input) >
  * WF_SESSION > CLAUDE_CODE_SESSION_ID (set by Claude Code for MCP servers and
- * hooks). There is deliberately no machine-wide fallback.
+ * hooks) > Orca terminal/pane env. There is deliberately no machine-wide
+ * fallback.
  */
 export function resolveSessionKey(explicit?: string): string | undefined {
-  const raw =
-    explicit?.trim() ||
-    process.env.WF_SESSION?.trim() ||
-    process.env.CLAUDE_CODE_SESSION_ID?.trim();
-  return raw || undefined;
+  return sessionKeys(explicit)[0];
 }
 
 /**
@@ -79,11 +120,7 @@ export function readRoleLease(root: string, explicit?: string): RoleLease | null
   const envRepo = process.env.WF_REPO;
   // An explicit key (hook input) is authoritative: never fall back to a
   // different environment session, or one hook could read another's role.
-  const keys = explicit?.trim()
-    ? [explicit.trim()]
-    : [
-        ...new Set([process.env.WF_SESSION?.trim(), process.env.CLAUDE_CODE_SESSION_ID?.trim()]),
-      ].filter((k): k is string => Boolean(k));
+  const keys = sessionKeys(explicit);
 
   if (envRole) {
     return {
@@ -92,6 +129,10 @@ export function readRoleLease(root: string, explicit?: string): RoleLease | null
       at: new Date().toISOString(),
       session: keys[0],
       source: 'env',
+      lane: process.env.WF_LANE?.trim() || undefined,
+      worktree: process.env.WF_WORKTREE?.trim() || undefined,
+      mailbox: process.env.WF_MAILBOX?.trim() || undefined,
+      dispatch: process.env.WF_DISPATCH?.trim() || undefined,
     };
   }
   for (const key of keys) {
@@ -124,8 +165,9 @@ export function sessionDisplay(key?: string): string {
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 8);
 }
 
-/** Human label for status: `plan@repo-a（abcd1234）` or `未声明`. */
+/** Human label for status: `plan@repo-a（abcd1234）`, `todo@repo-a/M3（…）` or `未声明`. */
 export function sessionLabel(lease: RoleLease | null, _width = 8): string {
   if (!lease) return '未声明（bootstrap 或 WF_ROLE）';
-  return `${lease.role}${lease.repo ? `@${lease.repo}` : ''}（${sessionDisplay(lease.session)}）`;
+  const lane = lease.lane ? `/${lease.lane}` : '';
+  return `${lease.role}${lease.repo ? `@${lease.repo}${lane}` : lane}（${sessionDisplay(lease.session)}）`;
 }

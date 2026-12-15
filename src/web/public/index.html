@@ -218,6 +218,44 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .tag { display: inline-block; border-radius: 5px; padding: 0 6px; font-size: 11px; border: 1px solid var(--ring); color: var(--ink-2); }
 .tag.ok { color: var(--good-text); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
 .tag.bad { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 45%, transparent); }
+.tag.lane { margin-left: 4px; font-size: 10px; color: var(--ink-2); }
+/* TDD phase: the text label carries the meaning, colour only reinforces it. */
+.tag.tdd {
+  margin-left: 4px; font-size: 10px; font-weight: 650;
+  text-transform: uppercase; letter-spacing: .3px;
+}
+.tag.tdd.red { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 45%, transparent); }
+.tag.tdd.green { color: var(--good-text); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
+.tag.tdd.verify { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 45%, transparent); }
+.tag.tdd.commit { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 45%, transparent); }
+.ms .tag.tdd { margin-left: 2px; }
+.agent-group-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11px; color: var(--muted); margin: 2px 0 4px;
+}
+.agent-group-head b { color: var(--ink-2); font-weight: 650; }
+.lane-card, .agent-card { display: flex; flex-direction: column; gap: 3px; }
+.lane-card .tag.tdd { margin-left: 0; }
+/* 1.14 default flow: shown above the lanes when TDD is on. */
+.tdd-flow {
+  border: 1px solid var(--ring); border-radius: 8px; padding: 8px 10px;
+  margin: 2px 0 6px; background: var(--surface-1);
+}
+.tdd-flow-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin-bottom: 6px; }
+.tdd-flow-head b { font-size: 12px; color: var(--ink-2); }
+.tdd-steps { display: flex; flex-wrap: wrap; align-items: stretch; gap: 4px; }
+.tdd-step {
+  display: flex; flex-direction: column; gap: 1px; min-width: 82px;
+  border: 1px solid var(--ring); border-radius: 6px; padding: 4px 8px;
+}
+.tdd-step b { font-size: 10px; text-transform: uppercase; letter-spacing: .3px; }
+.tdd-step small { color: var(--muted); font-size: 10.5px; }
+.tdd-step.active { box-shadow: inset 0 0 0 1px currentColor; }
+.tdd-step.red { color: var(--critical); }
+.tdd-step.green { color: var(--good-text); }
+.tdd-step.verify { color: var(--violet); }
+.tdd-step.commit { color: var(--blue); }
+.tdd-arrow { color: var(--muted); align-self: center; font-size: 12px; }
 
 /* questions */
 .q { padding: 14px 16px; border-top: 1px solid var(--grid); }
@@ -467,6 +505,14 @@ details.ms-detail[open] summary::before { content: "▾"; }
     <div class="relay-board" id="relay" tabindex="0" role="region" aria-label="中转站"></div>
   </section>
 
+  <section class="card" id="agents-card" style="margin-bottom:20px">
+    <div class="card-head"><h2>Agents · Lanes</h2><span class="count" id="agents-count"></span></div>
+    <div class="msg-help">
+      Orca 绑定的 agent 与每个里程碑的 worktree lane。lane 的状态由 mpt 状态叠加推导；未绑定的会话会在 bootstrap 后出现。
+    </div>
+    <div class="relay-board" id="agents" tabindex="0" role="region" aria-label="Agents 与 Lanes"></div>
+  </section>
+
   <section class="card" id="ops-card" style="margin-bottom:20px" hidden>
     <div class="card-head"><h2>运维审批 · 部署/重启/回滚</h2><span class="count" id="ops-count"></span>
       <button class="btn ghost" id="ops-approve-selected" style="margin-left:auto">批量批准</button>
@@ -599,6 +645,8 @@ const expandedRepos = new Set();
 const MS_PREVIEW = 8;
 let markdownData = null;
 let incidentData = null;
+// TDD is on by default in 1.14; the dashboard stays neutral only when off.
+let tddEnabled = false;
 let lastIncidentSignature = '';
 let diffToken = 0;
 let messageFilter = 'unread';
@@ -813,8 +861,9 @@ function renderTiles(st) {
   }
 }
 
-function renderRepos(st) {
+function renderRepos(st, lanes = []) {
   const box = $('#repos');
+  const laneById = new Map((lanes || []).map(l => [l.lane_id, l]));
   box.innerHTML = '';
   $('#repo-count').textContent = st.repos.length + ' 个仓库';
   if (!st.repos.length) {
@@ -855,11 +904,16 @@ function renderRepos(st) {
     }
     for (const m of shown) {
       const s = STATE[m.status] || STATE.planned;
-      const b = el('button', 'ms ' + m.status);
-      b.innerHTML = `<span class="sy">${s.sym}</span><span class="id">${esc(m.id)}</span><span>${s.label}</span>`;
-      b.title = m.title + (m.sha ? ' · ' + m.sha : '');
+      const laneState = m.lane ? (laneById.get(m.lane.lane_id) || m.lane) : null;
+      const tdd = tddEnabled && laneState ? laneState.tdd_phase : null;
+      const b = el('button', 'ms ' + m.status + (tdd ? ' tdd-' + tdd : ''));
+      const laneTag = m.lane ? `<span class="tag lane" title="${esc(m.lane.branch)}">${esc(m.lane.lane_id)}</span>` : '';
+      const tddTag = tddBadge(tdd);
+      b.innerHTML = `<span class="sy">${s.sym}</span><span class="id">${esc(m.id)}</span><span>${s.label}</span>${laneTag}${tddTag}`;
+      b.title = m.title + (m.sha ? ' · ' + m.sha : '') + (m.lane ? ` · lane ${m.lane.lane_id} (${m.lane.state})` : '') + (tdd ? ` · TDD ${tdd}` : '');
+      if (tdd) b.dataset.tddPhase = tdd;
       b.dataset.ms = `${r.id}:${m.id}`;
-      b.setAttribute('aria-label', `${m.id} ${m.title} · ${s.label}`);
+      b.setAttribute('aria-label', `${m.id} ${m.title} · ${s.label}${tdd ? ' · TDD ' + tdd : ''}`);
       b.onclick = () => toggleDetail(wrap, r, m, b);
       track.appendChild(b);
     }
@@ -870,7 +924,7 @@ function renderRepos(st) {
       more.onclick = () => {
         if (expandedRepos.has(r.id)) expandedRepos.delete(r.id);
         else expandedRepos.add(r.id);
-        if (data) renderRepos(data);
+        if (data) renderRepos(data, window.__lanes || []);
       };
       track.appendChild(more);
     }
@@ -878,8 +932,12 @@ function renderRepos(st) {
 
     const sum = el('div', 'repo-meta');
     sum.style.marginTop = '9px';
+    const curLane = cur && cur.lane ? (laneById.get(cur.lane.lane_id) || cur.lane) : null;
     sum.textContent = cur
-      ? `当前 ${cur.id}「${cur.title}」 · ${(STATE[cur.status] || {}).label || cur.status}` + (cur.evidence.length ? ` · ${cur.evidence.length} 条证据` : '')
+      ? `当前 ${cur.id}「${cur.title}」 · ${(STATE[cur.status] || {}).label || cur.status}` +
+        (cur.lane ? ` · lane ${cur.lane.lane_id}` : '') +
+        (curLane && tddEnabled && curLane.tdd_phase ? ` · TDD ${curLane.tdd_phase}` : '') +
+        (cur.evidence.length ? ` · ${cur.evidence.length} 条证据` : '')
       : (total === 0 ? '无 M（缺 PLAN）' : '全部里程碑已验收') + (r.problems.length ? ' · ' + r.problems.join('；') : '');
     wrap.appendChild(sum);
     if (r.problems.length && cur) {
@@ -891,7 +949,7 @@ function renderRepos(st) {
     if (total === 0) {
       const hint = el('div', 'repo-meta');
       hint.style.marginTop = '6px';
-      hint.innerHTML = '先写 PLAN.md 的里程碑表或 TODO-M1.md，然后点刷新。';
+      hint.innerHTML = '先写 PLAN/TODO（flat: PLAN.md 与 TODO-M1.md；docs 布局: docs/PLAN.md 与 docs/TODO-M1.md），然后点刷新。';
       wrap.appendChild(hint);
     }
     if (openDetail && openDetail.repo === r.id) {
@@ -918,6 +976,13 @@ function appendDetail(wrap, repo, m) {
       <div class="meta">${esc(e.id)} · ${esc(e.at)} · head ${esc(e.head || '?')}${e.dirty ? ' (dirty)' : ''}</div>
     </div>`).join('') || '<div class="meta" style="color:var(--muted)">还没有证据</div>';
   const acc = (m.acceptance || []).map(a => `<li>${esc(a)}</li>`).join('') || '<li style="color:var(--muted)">未声明</li>';
+  const laneState = m.lane
+    ? ((window.__lanes || []).find(l => l.lane_id === m.lane.lane_id) || m.lane)
+    : null;
+  const laneLine = m.lane
+    ? `<br>Lane: <code>${esc(m.lane.lane_id)}</code> · ${esc(m.lane.branch)}` +
+      (tddEnabled && laneState && laneState.tdd_phase ? ` · ${tddBadge(laneState.tdd_phase)}` : '')
+    : '';
   d.innerHTML = `
     <summary>${esc(m.id)}「${esc(m.title)}」详情</summary>
     <div class="detail-grid">
@@ -927,6 +992,7 @@ function appendDetail(wrap, repo, m) {
           ${esc((STATE[m.status] || {}).label || m.status)}
           ${m.sha ? '<br>受验 SHA: <code>' + esc(m.sha) + '</code>' : ''}
           ${m.todoFile ? '<br>TODO: <code>' + esc(m.todoFile) + '</code>' : ''}
+          ${laneLine}
         </div>
       </div>
       <div class="detail-box" style="grid-column:1 / -1"><h4>证据（${(m.evidence || []).length}）</h4>${evs}</div>
@@ -1002,7 +1068,7 @@ function renderQuestions(st) {
         <button class="btn ghost" data-act="relay" aria-label="复制 ${esc(q.id)} 转发文本">复制转发文本</button>
       </div>
       <div class="q-form${openForms.has(key) ? ' open' : ''}" id="q-form-${esc(key)}">
-        <textarea aria-label="回答内容" placeholder="写下决定（会写入 docs/agent-questions.md 的 answer 字段）">${esc(draft.answer)}</textarea>
+        <textarea aria-label="回答内容" placeholder="写下决定（会写入该问题的 answer 字段）">${esc(draft.answer)}</textarea>
         <input aria-label="resolution 位置" placeholder="resolution（回写 PLAN/TODO/decisions 的位置，可选）" value="${esc(draft.resolution)}" />
         <div class="row"><button class="btn primary" data-act="submit">提交回答</button><span class="repo-meta" data-msg></span></div>
       </div>`;
@@ -1083,12 +1149,124 @@ function relayText(q) {
   return lines.join('\n');
 }
 
+function actorParts(actor) {
+  const s = String(actor || '');
+  const at = s.indexOf('@');
+  if (at === -1) return { role: s, repo: '', lane: '' };
+  const role = s.slice(0, at);
+  const rest = s.slice(at + 1);
+  const slash = rest.indexOf('/');
+  return slash === -1
+    ? { role, repo: rest, lane: '' }
+    : { role, repo: rest.slice(0, slash), lane: rest.slice(slash + 1) };
+}
+
+function tddBadge(phase) {
+  if (!phase) return '';
+  return `<span class="tag tdd ${esc(phase)}" data-tdd="${esc(phase)}" title="TDD 阶段（1.14 默认流程）">TDD ${esc(phase)}</span>`;
+}
+
+function tddFlowBanner(lanes) {
+  const phases = new Set((lanes || []).map(l => l.tdd_phase).filter(Boolean));
+  const step = (phase, label) => {
+    const active = phases.has(phase);
+    return `<span class="tdd-step ${phase}${active ? ' active' : ''}" data-tdd-step="${phase}"${active ? ' data-active="true"' : ''}><b>${phase}</b><small>${label}</small></span>`;
+  };
+  const flow = el('div', 'tdd-flow');
+  flow.dataset.tddFlow = 'on';
+  flow.innerHTML = `
+    <div class="tdd-flow-head"><b>TDD 流程 · 1.14 默认</b><span class="repo-meta">orca.tdd: false 关闭 · TODO frontmatter tdd: false 单里程碑退出 · ops 仓不适用</span></div>
+    <div class="tdd-steps">${step('red', 'test 写失败测试')}<span class="tdd-arrow">→</span>${step('green', 'todo 实现')}<span class="tdd-arrow">→</span>${step('verify', 'test 验收')}<span class="tdd-arrow">→</span>${step('commit', '审批后提交')}</div>`;
+  return flow;
+}
+
+function lastSeenText(ts) {
+  if (!ts) return '未记录';
+  return `${esc(ago(ts))} 前 <span class="repo-meta" title="${esc(ts)}">(${esc(ts)})</span>`;
+}
+
+function renderAgents(agents, lanes) {
+  const host = $('#agents');
+  if (!host) return;
+  const count = $('#agents-count');
+  agents = agents || [];
+  lanes = lanes || [];
+  if (count) count.textContent = `${agents.length} agents · ${lanes.length} lanes`;
+  host.innerHTML = '';
+  if (tddEnabled) {
+    host.appendChild(tddFlowBanner(lanes));
+  } else {
+    const note = el('div', 'repo-meta tdd-note');
+    note.textContent = 'TDD 已关闭（orca.tdd: false）；按经典 claim → implement → complete → accept 流程。';
+    host.appendChild(note);
+  }
+  if (!agents.length && !lanes.length) {
+    const empty = el('div', 'relay-empty');
+    empty.textContent = '没有 Orca 绑定或 lane。bootstrap(role=...) 或 agent_spawn(todo, milestone=...) 后出现。';
+    host.appendChild(empty);
+    return;
+  }
+  const byActor = new Map(agents.map(a => [a.actor, a]));
+  if (agents.length) {
+    const head = el('div', 'agent-group-head');
+    head.innerHTML = `<b>Agents</b><span class="tag">${agents.length}</span>`;
+    host.appendChild(head);
+    for (const a of agents) {
+      const p = actorParts(a.actor);
+      const role = a.role || p.role || '?';
+      const repo = a.repo || p.repo;
+      const lane = a.lane || a.milestone || p.lane;
+      const where = [repo, lane].filter(Boolean).join('/');
+      const row = el('div', 'relay-card agent-card');
+      row.dataset.actor = a.actor;
+      row.innerHTML = `
+        <div class="relay-card-head"><b>${esc(a.actor)}</b> <span class="tag">${esc(a.state || 'bound')}</span> <span class="tag lane">${esc(role)}</span>${where ? ` <span class="tag">${esc(where)}</span>` : ''}</div>
+        <div class="repo-meta">邮箱 ${a.mailbox ? `<code>${esc(a.mailbox)}</code>` : '<span>未绑定</span>'} · dispatch ${a.dispatch ? `<code>${esc(a.dispatch)}</code>` : '—'}${a.parent ? ` · parent <code>${esc(a.parent)}</code>` : ''}</div>
+        <div class="repo-meta">最近活跃 ${lastSeenText(a.last_seen)}${a.session ? ` · session <code>${esc(a.session)}</code>` : ''}</div>`;
+      host.appendChild(row);
+    }
+  }
+  if (lanes.length) {
+    const head = el('div', 'agent-group-head');
+    head.innerHTML = `<b>Lanes</b><span class="tag">${lanes.length}</span>`;
+    host.appendChild(head);
+    for (const l of lanes) {
+      const b = byActor.get(l.actor);
+      const p = actorParts(l.actor);
+      const tdd = tddEnabled ? l.tdd_phase : '';
+      const row = el('div', 'relay-card lane-card');
+      row.dataset.lane = l.lane_id;
+      row.dataset.state = l.state;
+      if (tdd) row.dataset.tddPhase = tdd;
+      row.innerHTML = `
+        <div class="relay-card-head"><b>${esc(l.lane_id)}</b> <span class="tag">${esc(l.state)}</span> ${tddBadge(tdd)} <span class="tag lane">${esc(l.repo + '/' + l.milestone)}</span></div>
+        <div class="repo-meta">分支 <code>${esc(l.branch)}</code> · worktree <code>${esc(l.worktree_abs)}</code></div>
+        <div class="repo-meta">role ${esc(p.role || '?')} · actor <code>${esc(l.actor)}</code> · worker ${esc((b && b.state) || 'unbound')}${l.dispatch_id ? ` · dispatch <code>${esc(l.dispatch_id)}</code>` : ''}</div>
+        <div class="repo-meta">最近活跃 ${lastSeenText(b && b.last_seen)}</div>`;
+      host.appendChild(row);
+    }
+  }
+}
+
 function relayTargetCard(t, i) {
-  const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '');
+  const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '') + (t.actor.lane ? '/' + t.actor.lane : '');
   const r = el('div', 'relay-card');
   const messages = (t.messages || []).map(m => {
-    const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}`;
+    const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}${m.from.lane ? '/' + m.from.lane : ''}`;
     const shortId = m.id.split('-').slice(-2).join('-');
+    const orca = m.deliveries && m.deliveries.orca;
+    let delivery = '';
+    if (orca) {
+      const state = String(orca.state || 'pending');
+      const held = Boolean(orca.held) || orca.receipt === 'held';
+      const label = state === 'delivered' ? (held ? '已入队' : '已送达')
+        : state === 'replied' ? '已回复'
+          : state === 'failed' ? '发送失败'
+            : '待送达';
+      const cls = state === 'delivered' || state === 'replied' ? 'ok' : state === 'failed' ? 'bad' : '';
+      const fallback = orca.fallback_from ? ' · 回退自 ' + esc(orca.fallback_from) : '';
+      delivery = `<span class="tag ${cls} delivery-badge" data-delivery="${esc(state)}" title="${esc(orca.mailbox || '')}${orca.error ? ' · ' + esc(orca.error) : ''}${fallback}">Orca ${label}</span>`;
+    }
     const canCancel = !['question', 'approval_request', 'acked', 'canceled', 'expired', 'failed'].includes(m.kind) &&
       !['acked', 'canceled', 'expired', 'failed'].includes(m.status);
     return `<div class="relay-msg">
@@ -1096,12 +1274,13 @@ function relayTargetCard(t, i) {
       <div class="repo-meta relay-msg-meta">
         <span>来自 ${esc(from)} · ${esc(m.kind)}${m.blocking ? ' · blocking' : ''}</span>
         <code title="${esc(m.id)}">${esc(shortId)}</code>
+        ${delivery}
         ${canCancel ? `<button class="btn ghost relay-cancel" data-cancel-msg="${esc(m.id)}" aria-label="取消消息 ${esc(m.id)}：${esc(m.subject)}" title="取消这条消息">取消</button>` : ''}
       </div>
     </div>`;
   }).join('');
   r.innerHTML = `
-    <div class="relay-card-head"><b>${esc(name)}</b> <span class="tag">${t.count} 条</span>${t.blocking ? ` <span class="tag bad">${t.blocking} blocking</span>` : ''}</div>
+    <div class="relay-card-head"><b>${esc(name)}</b> <span class="tag">${t.count} 条</span>${t.blocking ? ` <span class="tag bad">${t.blocking} blocking</span>` : ''}${t.mailbox ? ` <span class="tag ok" title="Orca 投递目标">邮箱 ${esc(t.mailbox)}</span>` : ' <span class="tag bad">未绑定 Orca</span>'}${t.delivered ? ` <span class="tag ok">${t.delivered} 已送达</span>` : ''}</div>
     ${messages}
     <div class="relay-actions">
       <button class="btn" data-relay-copy="${i}" aria-label="复制给 ${esc(name)} 的提示词" title="复制给 ${esc(name)} 的提示词">复制提示词</button>
@@ -1832,10 +2011,13 @@ async function load(opts = {}) {
     opsData = ov.ops ?? null;
     markdownData = ov.markdown ?? null;
     incidentData = ov.incidents ?? incidentData;
+    tddEnabled = Boolean(ov.tdd);
+    window.__lanes = ov.lanes ?? st.lanes ?? [];
     renderTiles(st);
-    renderRepos(st);
+    renderRepos(st, window.__lanes);
     renderQuestions(st);
     renderRelay(ov.relay ?? null);
+    renderAgents(ov.agents ?? st.agents ?? [], window.__lanes);
     renderMessages();
     renderNext(st);
     renderApprovals();

@@ -146,6 +146,31 @@ test('escalate requires the caller to be the recipient', async () => {
   assert.match(allowed.text, /→ main/);
 });
 
+test('main can approve commit and ops requests', async () => {
+  const { abs, wf } = fixture();
+  const main = caller(wf, 'main');
+  fs.writeFileSync(path.join(abs, 'src/lib.rs'), 'fn f() { 2 }\n');
+  const commit = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: main-approved',
+    role: 'todo',
+  });
+  const approved = await main('approve_commit', { approval: commit.approval.id });
+  assert.ok(!approved.isError, approved.text);
+  assert.equal(wf.approvals().find((a) => a.id === commit.approval.id)?.approved_by, 'main');
+
+  const op = wf.requestOps({
+    repoId: 'repo-a',
+    target: 'staging',
+    command: 'echo main-ops-approve',
+    reason: 'main approval test',
+    role: 'todo',
+  });
+  const opsOk = await main('ops_approve', { approval: op.id });
+  assert.ok(!opsOk.isError, opsOk.text);
+  assert.equal(wf.opsApprovals().find((a) => a.id === op.id)?.approved_by, 'main');
+});
+
 test('a blocking message blocks the recipient through the tool layer', async () => {
   const { wf } = fixture();
   const plan = caller(wf, 'plan');
@@ -167,6 +192,40 @@ test('a blocking message blocks the recipient through the tool layer', async () 
   await todo('ack_message', { id });
   const ok = await todo('milestone_claim', { milestone: 'M1' });
   assert.ok(!ok.isError, ok.text);
+});
+
+test('status defaults to active milestones and full expands history', async () => {
+  const { wf, abs } = fixture();
+  fs.writeFileSync(
+    path.join(abs, 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n| M2 | second |\n',
+  );
+  const todo1 = fs.readFileSync(path.join(abs, 'TODO-M1.md'), 'utf8').replace('待实现', '已验收');
+  fs.writeFileSync(path.join(abs, 'TODO-M1.md'), todo1);
+  fs.writeFileSync(
+    path.join(abs, 'TODO-M2.md'),
+    `# TODO-M2: second
+
+> 状态：实现中
+
+- **影响文件**：
+  - \`src/lib.rs\`
+
+## 验收标准
+
+- [ ] ok
+`,
+  );
+
+  const plan = caller(wf, 'plan');
+  const summary = await plan('status');
+  assert.match(summary.text, /M2\s+implementing/);
+  assert.doesNotMatch(summary.text, /M1\s+accepted/);
+  assert.match(summary.text, /1 个已验收\/已提交/);
+
+  const full = await plan('status', { full: true });
+  assert.match(full.text, /M1\s+accepted/);
+  assert.match(full.text, /M2\s+implementing/);
 });
 
 test('full lifecycle through the MCP tool layer', async () => {
@@ -355,4 +414,47 @@ test('a repo-bound agent cannot drive another repo through MCP', async () => {
   const ask = await todo('ask', { to: 'main', context: 'x', repo: 'repo-b' });
   assert.equal(ask.isError, true);
   assert.match(ask.text, /不能向 repo-b 提问/);
+});
+
+test('bootstrap accepts a classic worktree milestone without a lane', async () => {
+  const { wf } = fixture();
+  const res = wf.orcaAgents.reserve({ role: 'todo', repo: 'repo-a', milestone: 'M1' });
+  const tools = buildTools({ root: wf.root });
+  const out = await invokeTool(
+    tools,
+    'bootstrap',
+    { role: 'todo', repo: 'repo-a', milestone: 'M1', reservation: res.id },
+    { wf, role: 'user', repo: 'repo-a' },
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.equal(typeof out === 'string' ? false : out.isError, false, text);
+  assert.match(text, /bootstrap|角色|todo/);
+});
+
+test('bootstrap accepts a plan milestone as reservation context', async () => {
+  const { wf } = fixture();
+  const res = wf.orcaAgents.reserve({ role: 'plan', repo: 'repo-a', milestone: 'M1' });
+  const tools = buildTools({ root: wf.root });
+  const out = await invokeTool(
+    tools,
+    'bootstrap',
+    { role: 'plan', repo: 'repo-a', milestone: 'M1', reservation: res.id },
+    { wf, role: 'user', repo: 'repo-a' },
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.equal(typeof out === 'string' ? false : out.isError, false, text);
+});
+
+test('bootstrap still refuses an inferred lane that is not registered', async () => {
+  const { wf } = fixture();
+  const tools = buildTools({ root: wf.root });
+  const out = await invokeTool(
+    tools,
+    'bootstrap',
+    { role: 'todo', repo: 'repo-a' },
+    { wf, role: 'user', repo: 'repo-a', lane: 'M9' },
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.equal(typeof out === 'string' ? false : out.isError, true);
+  assert.match(text, /未注册/);
 });

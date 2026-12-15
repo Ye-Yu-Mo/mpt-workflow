@@ -7,16 +7,18 @@ import { describeAcl } from '../core/acl.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
-import { type Actor, actorKey, canAsk, formatMessage, sameActor } from '../core/messages.js';
-import { opsApprovalState } from '../core/ops.js';
 import {
-  appendQuestion,
-  nextQuestionId,
-  QUESTION_STATUS_HELP,
-  questionsFile,
-} from '../core/questions.js';
+  type Actor,
+  actorKey,
+  actorMatches,
+  canAsk,
+  formatMessage,
+  sameActor,
+} from '../core/messages.js';
+import { opsApprovalState } from '../core/ops.js';
+import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
-import { logEvent, withLock } from '../core/state.js';
+import { logEvent } from '../core/state.js';
 import type { Role } from '../core/types.js';
 import { isRole } from '../core/types.js';
 import { nextForRole, Workflow } from '../core/workflow.js';
@@ -36,6 +38,14 @@ interface Ctx {
   wf: Workflow;
   role: Role;
   repo: string | null;
+  /** Milestone lane (e.g. M3) when this session works a worktree lane. */
+  lane?: string | null;
+  mailbox?: string;
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  environment?: string;
+  dispatch?: string;
+  reservation?: string;
+  session?: string;
   /** False until --role, WF_ROLE, or bootstrap declares the session. */
   declared?: boolean;
 }
@@ -46,12 +56,17 @@ export interface ServerOptions {
   repo?: string;
 }
 
-const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'user'];
+const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'test', 'user'];
 
 const ROLE_RULES: Record<Role, string[]> = {
   main: [
     '硬规则：main 只做需求讨论、跨仓决策和伞仓文档；不写实现代码、不直接部署/重启/回滚。',
-    '所有运维变更走 ops_request → 用户批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
+    '严格阶梯：只接受 plan/ops 的汇报；todo/test 只能通过 plan 中转，仅 blocking/incident 升级可直达 main。',
+    '并行优先：按仓和「影响文件」拆分 lane；独立项立即并行，只有同文件、同主机或共享 manifest（如根 Cargo.toml）才串行；共享文件只串行该改动或指定 owner，不要因此阻塞整个里程碑。',
+    '会话卫生：每完成里程碑/阶段或每约 2 小时，agent_status(refresh=true, reconcile=true) 回收 settled worker，关闭已完成/空闲的 todo/test 终端，只保留 main/plan/ops 和 active lane；用 mpt-workflow gc --apply 清旧 session/binding/outbox/lane。',
+    'main 承担绝大多数批准：routine commit/ops 可自批；user 只处理显式例外（生产 ops、受保护路径、契约变更）。',
+    '所有运维变更走 ops_request → main/user 批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
+    'main 可普通 git push、git merge、gh pr merge；--force push 仍被拒绝。其他 agent 仍不能 push。',
     '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '实现 agent 报告需要部署时，由 main 直接决定 ops_request 或交给 ops，不要让 todo/plan 来回确认。',
@@ -59,27 +74,39 @@ const ROLE_RULES: Record<Role, string[]> = {
   ],
   plan: [
     '硬规则：plan 写 PLAN/TODO 和文档，不写实现源码、不部署。',
+    '严格阶梯：todo/test 只能向你汇报/提问；你向 main 汇报；不要让 todo 直达 main。',
     '有架构/范围/验收歧义时先 ask main 或 user；不要用消息代替决策。',
-    '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → 用户批准。',
+    '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → main/user 批准。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   todo: [
     '硬规则：todo 只按 TODO 实现；不改 PLAN/TODO 状态，不验收自己的里程碑。',
-    'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝，必须走 ops_request → 用户批准。',
+    '严格阶梯：只向 plan@同仓汇报/提问；不要直接发给 main，除非 blocking 事故升级。',
+    'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝，必须走 ops_request → main/user 批准。',
     '有歧义先 ask plan；不要自行扩大范围或做架构决定。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
-    '里程碑完成需要部署时直接 alert main，由 main 决定 ops_request；不要和 plan/todo 来回确认。',
+    '里程碑完成需要部署时直接 alert plan，由 plan 决定如何向 main 汇报；不要和 main 来回确认。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   ops: [
     '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
-    '部署/重启/回滚必须走 ops_request → 用户批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
+    '严格阶梯：只向 main 汇报；不要直接驱动 plan/todo。',
+    '部署/重启/回滚必须走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
     '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
-  user: ['你是用户，拥有最终批准权；agent 的 ops/commit 审批需要你确认。'],
+  test: [
+    '硬规则：test 只写测试/测试数据（tests、spec、*_test、*.test 等），不写生产源码、不改 PLAN/TODO 状态。',
+    '严格阶梯：只向 plan@同仓汇报/提问；不要直接发给 main，除非 blocking 事故升级。',
+    'TDD：先写会让实现失败的 red tests 并记录证据，再交给 todo 实现；todo complete 后重新跑验收测试并报告 plan。',
+    '不验收自己的测试，也不调用 milestone_accept；最终 accept 由 plan/main 决定。',
+    'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝。',
+    '收到 alert 先 read_message → ack_message 再继续；有歧义 ask plan。',
+    'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
+  ],
+  user: ['你是用户，拥有最高权限；main 也可以批准 commit/ops、普通 push 和 merge。'],
 };
 
 function text(s: string) {
@@ -90,10 +117,16 @@ function err(s: string) {
   return { content: [{ type: 'text' as const, text: s }], isError: true };
 }
 
-function statusText(wf: Workflow, role: Role | null, repo: string | null): string {
+function statusText(
+  wf: Workflow,
+  role: Role | null,
+  repo: string | null,
+  lane?: string | null,
+  full = false,
+): string {
   const st = wf.programStatus();
   const lines: string[] = [];
-  const me: Actor | null = role ? { role, repo: repo ?? undefined } : null;
+  const me: Actor | null = role ? { role, repo: repo ?? undefined, lane: lane ?? undefined } : null;
   const unread = me ? wf.msgs.unreadCount(me) : 0;
   const blocking = me ? wf.msgs.blockingFor(me) : [];
   if (me && (unread || blocking.length)) {
@@ -108,13 +141,18 @@ function statusText(wf: Workflow, role: Role | null, repo: string | null): strin
   lines.push(`程序: ${st.program}`);
   lines.push(`根目录: ${st.root}`);
   lines.push(
-    `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）` : '未声明（bootstrap 或 WF_ROLE）'}`,
+    `当前会话: ${st.session ? `${st.session.role}${st.session.repo ? `@${st.session.repo}` : ''}${st.session.lane ? `/${st.session.lane}` : ''}（${st.session.id ? st.session.id.slice(0, 8) : 'env'}）${st.session.mailbox ? ` · ${st.session.mailbox}` : ''}` : '未声明（bootstrap 或 WF_ROLE）'}`,
   );
-  lines.push(`根目录: ${st.root}`);
   lines.push(
     `配置: ${st.config.version} · ${st.config.path}${st.config.error ? ` · 解析失败: ${st.config.error}` : ` · 加载于 ${st.config.loaded_at}`}`,
   );
-  if (role) lines.push(`本会话角色: ${role}${repo ? ` (绑定 ${repo})` : ''}`);
+  lines.push(
+    `消息层级: ${wf.hierarchyMode()}（${wf.orcaIsEnabled() ? 'Orca 启用' : 'Orca 未启用'}；strict = main → plan → todo）`,
+  );
+  if (role)
+    lines.push(
+      `本会话角色: ${role}${repo ? ` (绑定 ${repo})` : ''}${lane ? ` / lane ${lane}` : ''}`,
+    );
   lines.push('');
   for (const p of st.phases) {
     lines.push(`阶段 ${p.id}「${p.title}」 = ${p.status}  [${p.repos.join(', ')}]`);
@@ -134,8 +172,18 @@ function statusText(wf: Workflow, role: Role | null, repo: string | null): strin
             : '  全部完成') +
         `  [${r.git.branch}@${r.git.shortHead}${r.git.dirty ? ', dirty' : ''}]`,
     );
-    for (const mm of r.milestones) {
-      lines.push(`      ${mm.id} ${mm.status.padEnd(12)} ${mm.title}`);
+    const shown = full
+      ? r.milestones
+      : r.milestones.filter((mm) => !['accepted', 'committed'].includes(mm.status));
+    for (const mm of shown) {
+      lines.push(
+        `      ${mm.id} ${mm.status.padEnd(12)} ${mm.title}` +
+          (mm.lane ? `  [lane ${mm.lane.lane_id} ${mm.lane.state}]` : ''),
+      );
+    }
+    const hidden = r.milestones.length - shown.length;
+    if (hidden > 0) {
+      lines.push(`      … ${hidden} 个已验收/已提交（status(full=true) 查看）`);
     }
   }
   const qs = st.questions;
@@ -184,35 +232,140 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         '声明本会话的 agent 角色并取得权限矩阵、当前状态和建议下一步。开始工作前先调用一次。',
       roles: READ_ROLES,
       schema: {
-        role: z.enum(['main', 'plan', 'todo', 'ops', 'user']).describe('本会话角色'),
+        role: z.enum(['main', 'plan', 'todo', 'ops', 'test', 'user']).describe('本会话角色'),
         repo: z.string().optional().describe('绑定的仓库 id（plan/todo 必填）'),
+        milestone: z.string().optional().describe('lane 的里程碑 id（如 M3）'),
+        mailbox: z.string().optional().describe('Orca 邮箱（默认自动探测）'),
+        environment: z
+          .string()
+          .optional()
+          .describe('Orca environment/host（默认取 reservation/lane 或 orca.hosts[repo]）'),
+        takeover: z.boolean().optional().describe('接管同 actor 的旧会话'),
+        reservation: z.string().optional().describe('agent_spawn 生成的角色预留令牌'),
       },
       handler: async (args, ctx) => {
         const role = args.role as Role;
         const repo = (args.repo as string | undefined) || ctx.repo || null;
-        if ((role === 'plan' || role === 'todo' || role === 'ops') && !repo) {
+        if ((role === 'plan' || role === 'todo' || role === 'ops' || role === 'test') && !repo) {
           return err(`角色 ${role} 必须指定 repo`);
         }
         if (repo) ctx.wf.repoRef(repo);
         ensureSessionKey();
-        const lease = setRoleLease(ctx.wf.root, {
-          role,
-          repo: repo ?? undefined,
-          at: new Date().toISOString(),
+        const session = process.env.WF_SESSION?.trim();
+        // A lane worker runs inside its worktree; infer it from cwd/registry
+        // when the brief did not pass a milestone.
+        const inferredLane = repo
+          ? (ctx.wf.laneForPath(process.cwd())?.milestone ??
+            ctx.wf.laneForPath(path.resolve(process.cwd()))?.milestone)
+          : undefined;
+        const requestedMilestone =
+          (args.milestone as string | undefined) || ctx.lane || inferredLane || undefined;
+        // Only todo/test are lane-scoped. A milestone passed to a classic
+        // (worktree="current") todo/test worker is a reservation context, not
+        // a lane: accept it when no lane is registered. A lane inferred from
+        // the cwd must exist (fail closed).
+        let lane: string | undefined;
+        if ((role === 'todo' || role === 'test') && requestedMilestone) {
+          if (!repo) return err('lane 需要 repo');
+          if (ctx.wf.laneFor(repo, requestedMilestone)) {
+            lane = requestedMilestone;
+          } else if (ctx.lane || inferredLane) {
+            return err(`lane ${repo}/${requestedMilestone} 未注册；先由 plan 调用 agent_spawn`);
+          }
+        }
+        const reservationId = args.reservation as string | undefined;
+        const reservation = reservationId ? ctx.wf.orcaAgents.getReservation(reservationId) : null;
+        if (reservationId) {
+          if (!reservation) return err(`预留 ${reservationId} 不存在`);
+          if (
+            reservation.role !== role ||
+            (reservation.repo && reservation.repo !== repo) ||
+            (reservation.milestone && reservation.milestone !== requestedMilestone)
+          ) {
+            return err(
+              `预留不匹配：期望 ${reservation.role}${reservation.repo ? `@${reservation.repo}` : ''}` +
+                `${reservation.milestone ? `/${reservation.milestone}` : ''}，请求 ${role}` +
+                `${repo ? `@${repo}` : ''}${requestedMilestone ? `/${requestedMilestone}` : ''}`,
+            );
+          }
+        }
+        const identity = ctx.wf.orcaIdentity();
+        const mailbox = (args.mailbox as string | undefined) || identity?.mailbox;
+        const laneState = lane && repo ? ctx.wf.laneFor(repo, lane) : null;
+        const me: Actor = { role, repo: repo ?? undefined, lane: lane ?? undefined };
+        const environment =
+          (args.environment as string | undefined)?.trim() ||
+          reservation?.environment ||
+          laneState?.environment ||
+          (repo ? ctx.wf.cfg.orca?.hosts?.[repo] : undefined) ||
+          ctx.wf.cfg.orca?.environment ||
+          'local';
+        const binding = ctx.wf.registerBinding({
+          actor: me,
+          mailbox,
+          kind: identity?.kind ?? (mailbox ? 'manual' : undefined),
+          dispatch: reservation?.dispatch ?? laneState?.dispatch_id,
+          parent: laneState?.parent ?? reservation?.parent,
+          session,
+          reservation: reservationId,
+          environment,
+          takeover: Boolean(args.takeover),
         });
+        const lease = setRoleLease(
+          ctx.wf.root,
+          {
+            role,
+            repo: repo ?? undefined,
+            lane,
+            worktree: laneState?.worktree_abs,
+            mailbox: binding.mailbox,
+            dispatch: binding.dispatch,
+            kind: binding.kind,
+            reservation: reservationId,
+            at: new Date().toISOString(),
+          },
+          session,
+        );
         ctx.role = role;
         ctx.repo = repo;
+        ctx.lane = lane ?? null;
+        ctx.mailbox = binding.mailbox;
+        ctx.environment = binding.environment;
+        ctx.kind = binding.kind;
+        ctx.dispatch = binding.dispatch;
+        ctx.reservation = reservationId;
+        ctx.session = session;
         ctx.declared = true;
-        const me: Actor = { role, repo: repo ?? undefined };
         ctx.wf.msgs.ping(me);
+        try {
+          ctx.wf.nameSession(me, binding.mailbox, identity);
+        } catch {
+          /* naming is cosmetic; never fail bootstrap */
+        }
         ctx.wf.msgs.promoteQueued(me);
         ctx.wf.msgs.expireDue();
+        const delivered = ctx.wf.deliverPending(me);
         const unread = ctx.wf.msgs.unreadCount(me);
         const blocking = ctx.wf.msgs.blockingFor(me);
         const recent = ctx.wf.msgs.forActor(me, { limit: 3 });
-        logEvent(ctx.wf.root, { role, tool: 'bootstrap', repo: repo ?? undefined, ok: true });
+        logEvent(ctx.wf.root, {
+          role,
+          tool: 'bootstrap',
+          repo: repo ?? undefined,
+          ok: true,
+          detail: { lane, mailbox: binding.mailbox, dispatch: binding.dispatch },
+        });
         return [
-          `已绑定角色 ${role}${repo ? ` @ ${repo}` : ''}。会话 ${sessionLabel(lease)}`,
+          `已绑定角色 ${role}${repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}。会话 ${sessionLabel(lease)}`,
+          binding.mailbox
+            ? `Orca 邮箱：${binding.mailbox}${binding.dispatch ? `（dispatch ${binding.dispatch}）` : ''}${delivered ? `；补投递 ${delivered} 条` : ''}`
+            : 'Orca 邮箱：未探测到（消息会留在 mpt 队列/看板 relay）',
+          binding.environment && binding.environment !== 'local'
+            ? `Orca 环境：${binding.environment}`
+            : '',
+          laneState
+            ? `lane ${laneState.lane_id}：${laneState.worktree_abs}（${laneState.branch}）`
+            : '',
           '',
           describeAcl(role),
           '',
@@ -231,14 +384,18 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     },
     {
       name: 'status',
-      description: '返回程序/仓库/里程碑/问题/下一步的完整状态。新会话第一件事。',
+      description:
+        '返回程序/仓库/里程碑/问题/下一步的状态。默认只展开未完成/活跃里程碑；full=true 展开全部。新会话第一件事。',
       roles: READ_ROLES,
       schema: {
         repo: z.string().optional().describe('只看某个仓库'),
+        full: z.boolean().optional().describe('展开全部里程碑（默认只显示活跃/未完成）'),
       },
       handler: (args, ctx) => {
         const repo = args.repo as string | undefined;
-        if (!repo) return statusText(ctx.wf, ctx.role, ctx.repo);
+        if (!repo) {
+          return statusText(ctx.wf, ctx.role, ctx.repo, ctx.lane, Boolean(args.full));
+        }
         const st = ctx.wf.repoState(repo);
         const lines = [
           `${st.id}  [${st.git.branch}@${st.git.shortHead}${st.git.dirty ? ', dirty' : ''}]`,
@@ -279,7 +436,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           for (const m of blocking) lines.push(`  ${m.id}  ${m.subject}`);
           lines.push('');
         }
-        const scoped = nextForRole(st.next, ctx.role, ctx.repo);
+        const scoped = nextForRole(st.next, ctx.role, ctx.repo, ctx.lane);
         if (!scoped.length) {
           lines.push('没有识别到待办；检查程序配置。');
           return lines.join('\n');
@@ -353,7 +510,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ask',
       description:
-        '创建一个需要回答的问题并写入 docs/agent-questions.md；一次 ask 只问一个决策，多个决策可分多次 ask 或写入问答板。用户决策用 blocking=true。创建后若被问方是 agent，用 send_message(to=被问方, kind="alert") 通知；to=user 时看板会显示，不要发消息。',
+        '创建一个需要回答的问题并写入问答板（flat: docs/agent-questions.md；docs 布局: docs/questions/<id>.md）；一次 ask 只问一个决策，多个决策可分多次 ask。用户决策用 blocking=true。创建后若被问方是 agent，用 send_message(to=被问方, kind="alert") 通知；to=user 时看板会显示，不要发消息。',
       roles: READ_ROLES,
       schema: {
         to: z.enum(['main', 'PLAN', 'user']).describe('问谁'),
@@ -372,7 +529,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           : (args.repo as string) || ctx.repo;
         if (!toUserFromMain && !repoId) return err('需要指定 repo');
         if (
-          (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
+          (ctx.role === 'plan' ||
+            ctx.role === 'todo' ||
+            ctx.role === 'ops' ||
+            ctx.role === 'test') &&
           repoId !== null &&
           repoId !== ctx.repo
         ) {
@@ -385,31 +545,30 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             : to === 'main'
               ? { role: 'main' }
               : { role: 'user' };
-        const acl = canAsk(meActor(ctx), toActor);
+        const acl = canAsk(meActor(ctx), toActor, {
+          strict: ctx.wf.cfg.orca?.hierarchy === 'strict',
+          blocking: Boolean(args.blocking),
+        });
         if (!acl.ok) return err(`不能向 ${actorKey(toActor)} 提问：${acl.reason}`);
-        const file =
-          toUserFromMain && !repoId
-            ? path.join(ctx.wf.root, 'docs', 'agent-questions.md')
-            : questionsFile(ctx.wf.repoRef(repoId as string).abs);
         const rawOptions = (args.options as string[] | undefined) || [];
         const options = rawOptions.map((s, i) => {
           const m = /^([A-Za-z0-9]+)\s*[).、:：]\s*(.*)$/.exec(s);
           return m ? { id: m[1], text: m[2] } : { id: String.fromCharCode(65 + i), text: s };
         });
-        const id = withLock(ctx.wf.root, 'questions', () => {
-          const qid = nextQuestionId(ctx.wf.allQuestions(), repoId ?? 'root');
-          appendQuestion(file, {
-            id: qid,
-            to,
-            from: ctx.role,
-            blocking: Boolean(args.blocking),
-            blockingNote: args.blocking_note as string | undefined,
-            context: String(args.context),
-            options,
-            recommendation: args.recommendation as string | undefined,
-          });
-          return qid;
+        const lane = ctx.lane ?? undefined;
+        const asked = ctx.wf.askQuestion({
+          to,
+          from: ctx.role,
+          repoId: repoId || undefined,
+          lane,
+          blocking: Boolean(args.blocking),
+          blockingNote: args.blocking_note as string | undefined,
+          context: String(args.context),
+          options,
+          recommendation: args.recommendation as string | undefined,
         });
+        const id = asked.id;
+        const file = asked.file;
         logEvent(ctx.wf.root, {
           role: ctx.role,
           tool: 'question_ask',
@@ -448,7 +607,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const q = ctx.wf.findQuestion(String(args.id));
         if (!q) return err(`找不到问题 ${args.id}`);
         if (
-          (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
+          (ctx.role === 'plan' ||
+            ctx.role === 'todo' ||
+            ctx.role === 'ops' ||
+            ctx.role === 'test') &&
           q.repo &&
           q.repo !== ctx.repo
         ) {
@@ -497,7 +659,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const q = ctx.wf.findQuestion(String(args.id));
         if (!q) return err(`找不到问题 ${args.id}`);
         if (
-          (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') &&
+          (ctx.role === 'plan' ||
+            ctx.role === 'todo' ||
+            ctx.role === 'ops' ||
+            ctx.role === 'test') &&
           q.repo &&
           q.repo !== ctx.repo
         ) {
@@ -535,10 +700,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'send_message',
       description:
-        '向另一个 agent 发送 alert（唯一允许的消息类型；用户不接收消息，审批和问题看看板）。',
+        '向另一个 agent 发送 alert（唯一允许的消息类型；用户不接收消息，审批和问题看看板）。严格阶梯：todo/test 只发 plan@同仓；plan 发 main 或 todo/test@同仓；ops 发 main；仅 blocking/incident 可升级到 main。',
       roles: READ_ROLES,
       schema: {
-        to: z.enum(['main', 'plan', 'todo', 'ops']),
+        to: z.enum(['main', 'plan', 'todo', 'ops', 'test']),
         to_repo: z.string().optional().describe('plan/todo 的仓库；默认自己的仓'),
         kind: z.literal('alert').default('alert'),
         subject: z.string(),
@@ -547,27 +712,64 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         blocking: z.boolean().default(false),
         expires_at: z.string().optional(),
         idempotency_key: z.string().optional(),
+        to_milestone: z.string().optional().describe('todo lane 的里程碑 id（如 M3）'),
       },
       handler: (args, ctx) => {
         if (args.kind !== 'alert') return err('消息只允许 alert 类型');
-        const to = resolveActor(String(args.to), args.to_repo as string | undefined, ctx);
-        const { message, duplicate } = ctx.wf.msgs.send({
-          from: meActor(ctx),
-          to,
-          kind: 'alert',
-          subject: String(args.subject),
-          body: args.body ? String(args.body) : '',
-          refs: (args.refs as Record<string, string>) || {},
-          blocking: Boolean(args.blocking),
-          expires_at: args.expires_at as string | undefined,
-          idempotency_key: args.idempotency_key as string | undefined,
-          repo: (args.to_repo as string) || ctx.repo || undefined,
-        });
-        ctx.wf.msgs.ping(meActor(ctx));
-        return (
-          `${duplicate ? '已存在（幂等命中）' : '已发送'} ${message.id} → ${actorKey(to)} [${message.status}]` +
-          `（read_message ${message.id} 查询 / ack_message ${message.id} 处理）`
+        const target = resolveActor(
+          String(args.to),
+          args.to_repo as string | undefined,
+          ctx,
+          args.to_milestone as string | undefined,
         );
+        if (
+          (target.role === 'plan' ||
+            target.role === 'todo' ||
+            target.role === 'test' ||
+            target.role === 'ops') &&
+          !target.repo
+        ) {
+          return err(
+            `发给 ${target.role} 的消息需要 to_repo（main 没有绑定仓库，不能只写 to="${args.to}"）；` +
+              '否则消息会存入一个无人匹配的地址。',
+          );
+        }
+        const targets = ctx.wf.fanoutTargets(target);
+        const sent: { id: string; to: string; status: string; delivery?: string }[] = [];
+        for (const to of targets) {
+          const { message, duplicate } = ctx.wf.msgs.send({
+            from: meActor(ctx),
+            to,
+            kind: 'alert',
+            subject: String(args.subject),
+            body: args.body ? String(args.body) : '',
+            refs: (args.refs as Record<string, string>) || {},
+            blocking: Boolean(args.blocking),
+            expires_at: args.expires_at as string | undefined,
+            idempotency_key: args.idempotency_key
+              ? `${args.idempotency_key}:${actorKey(to)}`
+              : undefined,
+            repo: (args.to_repo as string) || ctx.repo || undefined,
+          });
+          const delivery = ctx.wf.deliverMessage(message);
+          sent.push({
+            id: message.id,
+            to: actorKey(to),
+            status: duplicate ? '幂等命中' : message.status,
+            delivery: delivery
+              ? delivery.state === 'delivered'
+                ? `${delivery.held ? 'Orca 已入队（held）' : 'Orca 已送达（stored）'} ${delivery.mailbox}` +
+                  (delivery.fallback_from ? `（${delivery.fallback_from} 失败，已回退）` : '')
+                : `Orca 发送失败: ${delivery.error ?? '未知'}`
+              : '未绑定 Orca 邮箱（保留 relay）',
+          });
+        }
+        ctx.wf.msgs.ping(meActor(ctx));
+        return [
+          `已发送 ${sent.length} 条：`,
+          ...sent.map((s) => `  ${s.id} → ${s.to} [${s.status}] ${s.delivery ?? ''}`),
+          '（read_message 查询 / ack_message 处理；Orca 通道会同时回复）',
+        ].join('\n');
       },
     },
     {
@@ -576,16 +778,22 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         '列出消息。默认当前 actor；main/user 可查任意 role。会顺带把 queued 提升为 unread。',
       roles: READ_ROLES,
       schema: {
-        role: z.enum(['main', 'plan', 'todo', 'ops', 'user']).optional(),
+        role: z.enum(['main', 'plan', 'todo', 'ops', 'test', 'user']).optional(),
         repo: z.string().optional(),
         unread_only: z.boolean().optional(),
         include_acked: z.boolean().optional(),
         kind: z.literal('alert').optional(),
         limit: z.number().optional(),
+        milestone: z.string().optional().describe('todo lane 的里程碑 id（如 M3）'),
       },
       handler: (args, ctx) => {
         const target = args.role
-          ? resolveActor(String(args.role), args.repo as string | undefined, ctx)
+          ? resolveActor(
+              String(args.role),
+              args.repo as string | undefined,
+              ctx,
+              args.milestone as string | undefined,
+            )
           : meActor(ctx);
         assertCanQuery(ctx, target);
         ctx.wf.msgs.promoteQueued(target);
@@ -629,14 +837,15 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         if (!m) return err(`找不到消息 ${args.id}`);
         assertCanQuery(ctx, m.to);
         const updated = ctx.wf.msgs.ack(m.id, args.note as string | undefined)!;
+        const replied = ctx.wf.replyDelivery(updated);
         logEvent(ctx.wf.root, {
           role: ctx.role,
           tool: 'message_ack',
           repo: m.repo,
           ok: true,
-          detail: { message: m.id },
+          detail: { message: m.id, orca_reply: replied },
         });
-        return `已 ack ${updated.id}（${updated.status}）${updated.blocking ? '，blocking 已解除' : ''}`;
+        return `已 ack ${updated.id}（${updated.status}）${updated.blocking ? '，blocking 已解除' : ''}${replied ? '，已回复 Orca' : ''}`;
       },
     },
     {
@@ -645,15 +854,33 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         '长轮询等待新消息（默认 30s，最长 120s）。收到后自动标记已读。适合空闲的 plan/todo 会话。',
       roles: READ_ROLES,
       schema: {
-        role: z.enum(['main', 'plan', 'todo', 'ops', 'user']).optional(),
+        role: z.enum(['main', 'plan', 'todo', 'ops', 'test', 'user']).optional(),
         repo: z.string().optional(),
         timeout_ms: z.number().optional(),
+        milestone: z.string().optional().describe('todo lane 的里程碑 id（如 M3）'),
       },
       handler: async (args, ctx) => {
         const target = args.role
-          ? resolveActor(String(args.role), args.repo as string | undefined, ctx)
+          ? resolveActor(
+              String(args.role),
+              args.repo as string | undefined,
+              ctx,
+              args.milestone as string | undefined,
+            )
           : meActor(ctx);
         assertCanQuery(ctx, target);
+        if (ctx.wf.orcaIsEnabled()) {
+          ctx.wf.deliverPending(target);
+          const [next] = ctx.wf.msgs.forActor(target, { unreadOnly: true, limit: 1 });
+          if (next) {
+            const read = ctx.wf.msgs.markRead(next.id)!;
+            return `收到消息：\n${formatMessage(read, { full: true })}`;
+          }
+          return (
+            'Orca 模式：不要用 wait_message 长轮询（会让 Orca 邮件等到本轮结束）。' +
+            'Orca 会唤醒空闲会话；收到通知后用 inbox/read_message/ack_message 处理。'
+          );
+        }
         const timeout = Math.min(Number(args.timeout_ms ?? 30_000), 120_000);
         const deadline = Date.now() + timeout;
         ctx.wf.msgs.ping(target);
@@ -681,14 +908,18 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         refs: z.record(z.string(), z.string()).optional(),
       },
       handler: (args, ctx) => {
-        const targets: Actor[] = ctx.wf.cfg.repos.flatMap((r): Actor[] =>
+        const baseTargets: Actor[] = ctx.wf.cfg.repos.flatMap((r): Actor[] =>
           ctx.wf.repoIsOps(r.id)
             ? [{ role: 'ops' as const, repo: r.id }]
             : [
                 { role: 'plan' as const, repo: r.id },
                 { role: 'todo' as const, repo: r.id },
+                ...(ctx.wf.lanes.active(r.id).some((l) => l.actor.startsWith('test@'))
+                  ? [{ role: 'test' as const, repo: r.id }]
+                  : []),
               ],
         );
+        const targets = baseTargets.flatMap((t) => ctx.wf.fanoutTargets(t));
         const msgs = ctx.wf.msgs.emit({
           from: meActor(ctx),
           to: targets,
@@ -698,7 +929,11 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           refs: (args.refs as Record<string, string>) || {},
           idempotencyBase: `broadcast:${Date.now()}`,
         });
-        return `已广播 ${msgs.length} 条：${msgs.map((m) => m.id).join(', ')}`;
+        let delivered = 0;
+        for (const m of msgs) {
+          if (ctx.wf.deliverMessage(m)?.state === 'delivered') delivered++;
+        }
+        return `已广播 ${msgs.length} 条（Orca 送达 ${delivered}）：${msgs.map((m) => m.id).join(', ')}`;
       },
     },
     {
@@ -761,8 +996,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'evidence_run',
       description:
-        '运行测试、构建或只读检查并自动记录证据（退出码、SHA、tree oid、输出）。禁止用于 ssh/部署/重启/回滚（会被拒绝）；运维变更走 ops_request → 用户批准 → ops_apply，事故用 incident_open。',
-      roles: ['todo', 'plan', 'ops', 'main'],
+        '运行测试、构建或只读检查并自动记录证据（退出码、SHA、tree oid、输出）。禁止用于 ssh/部署/重启/回滚（会被拒绝）；运维变更走 ops_request → main/user 批准 → ops_apply，事故用 incident_open。',
+      roles: ['todo', 'plan', 'ops', 'main', 'test'],
       schema: {
         command: z.string().describe('要执行的命令，如 cargo test --workspace --locked'),
         milestone: msParam,
@@ -783,6 +1018,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         return [
           `${r.id} exit=${r.exitCode} head=${r.head} tree=${r.tree || '(clean)'} dirty=${r.dirty}`,
           `已写入 ${r.evidenceFile}（TODO 不改动）`,
+          ...(r.handoffFile ? [`TDD handoff: ${r.handoffFile}`] : []),
+          ...r.handoffWarnings.map((w) => `注意：${w}`),
           '',
           r.output ? r.output.slice(-2000) : '(no output)',
         ].join('\n');
@@ -826,7 +1063,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         milestone: msParam.optional(),
         repo: repoParam,
         as_role: z
-          .enum(['todo', 'ops', 'plan', 'main'])
+          .enum(['todo', 'ops', 'test', 'plan', 'main'])
           .optional()
           .describe('按哪个角色检查 ACL；默认实现者(todo)，PLAN 验收时用这个看实现方视角'),
       },
@@ -834,9 +1071,9 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const repo = requireRepo(args, ctx);
         const asRole =
           (args.as_role as Role | undefined) ||
-          (ctx.role === 'todo' || ctx.role === 'ops' ? ctx.role : 'plan');
+          (ctx.role === 'todo' || ctx.role === 'ops' || ctx.role === 'test' ? ctx.role : 'plan');
         const r = ctx.wf.scopeCheck(repo, args.milestone as string | undefined, asRole, {
-          enforceAcl: asRole === 'todo' || asRole === 'ops',
+          enforceAcl: asRole === 'todo' || asRole === 'ops' || asRole === 'test',
         });
         const lines = [
           `${r.pass ? 'PASS' : 'FAIL'} ${r.repo}${r.milestone ? '/' + r.milestone : ''}`,
@@ -858,8 +1095,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'commit_request',
       description:
-        '请求提交：校验 scope 后生成一次性审批 id，需要用户执行 mpt-workflow approve <id> [<id>...]。可选 files 只提交所选路径；多个请求可同时存在。',
-      roles: READ_ROLES,
+        '请求提交：校验 scope 后生成一次性审批 id，由 main/user 批准（main 可自批）。可选 files 只提交所选路径；多个请求可同时存在。',
+      roles: ['main', 'plan', 'todo', 'ops', 'user'],
       schema: {
         message: z.string().describe('commit message'),
         repo: repoParam,
@@ -884,7 +1121,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           '',
           r.diffStat,
           '',
-          `请用户执行: mpt-workflow approve ${r.approval.id}`,
+          `请 main/user 执行: mpt-workflow approve ${r.approval.id}（或调用 approve_commit）`,
           '（或在前端看板点“批准提交”）批准后再调用 commit。',
         ].join('\n');
       },
@@ -892,7 +1129,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'commit',
       description: '使用已批准的审批执行本地 commit；不会 push。',
-      roles: READ_ROLES,
+      roles: ['main', 'plan', 'todo', 'ops', 'user'],
       schema: {
         approval: z.string(),
         repo: repoParam,
@@ -900,6 +1137,15 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         const repo = commitRepo(args, ctx);
+        if (ctx.lane) {
+          const a = ctx.wf.approvalFor(String(args.approval));
+          if (!a?.lane_milestone || a.lane_milestone !== ctx.lane) {
+            return err(
+              `当前会话绑定 lane ${ctx.lane}，只能执行该 lane 的提交` +
+                (a?.lane_milestone ? `（${a.id} 属于 ${a.lane_milestone}）` : ''),
+            );
+          }
+        }
         const r = ctx.wf.commitApproved({
           repoId: repo,
           approvalId: String(args.approval),
@@ -908,6 +1154,46 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         });
         if ('dryRun' in r) return `dry-run: ${JSON.stringify(r, null, 2)}`;
         return `已提交 ${repo} @ ${r.head}\n${r.message}`;
+      },
+    },
+    {
+      name: 'commit_approvals',
+      description: '列出待批准的 commit 请求（main/user）。',
+      roles: ['main', 'user'],
+      schema: {},
+      handler: (_args, ctx) => {
+        const list = ctx.wf
+          .approvals()
+          .filter((a) => !a.used_at && !a.canceled_at && !a.superseded_at);
+        if (!list.length) return '没有待批准提交。';
+        return list
+          .map((a) => {
+            const problem = ctx.wf.approvalProblem(a);
+            const state = problem ? `[${problem}]` : '[待批]';
+            return `${a.id} ${state} ${a.repo} · ${a.message.split('\n')[0].slice(0, 100)}`;
+          })
+          .join('\n');
+      },
+    },
+    {
+      name: 'approve_commit',
+      description: '批准一个或多个 commit 请求（main/user；main 可自批）。批准后调用 commit 执行。',
+      roles: ['main', 'user'],
+      schema: {
+        approval: z.string().optional().describe('单个审批 id'),
+        approvals: z.array(z.string()).optional().describe('批量审批 id'),
+      },
+      handler: (args, ctx) => {
+        const ids = Array.isArray(args.approvals)
+          ? (args.approvals as string[])
+          : args.approval
+            ? [String(args.approval)]
+            : [];
+        if (!ids.length) return err('需要 approval 或 approvals');
+        return ctx.wf
+          .approveMany(ids, ctx.role)
+          .map((r) => (r.ok ? `已批准 ${r.id}` : `失败 ${r.id}: ${r.error}`))
+          .join('\n');
       },
     },
     {
@@ -1034,7 +1320,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_request',
       description:
-        '请求一次不可逆运维操作（部署/重启/回滚）的用户审批。除事故窗口外 main 也不能自批；evidence_run/Bash 的远端变更会被拒绝。返回 op id；用户批准后用 ops_apply 执行。',
+        '请求一次不可逆运维操作（部署/重启/回滚）。由 main/user 批准（main 可自批）；evidence_run/Bash 的远端变更会被拒绝。返回 op id；批准后用 ops_apply 执行。',
       roles: ['todo', 'ops', 'main'],
       schema: {
         target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
@@ -1043,7 +1329,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .string()
           .optional()
           .describe('用一句话说明命令做什么、影响什么；批准页会突出显示'),
-        reason: z.string().describe('为什么现在执行；用户批准的依据'),
+        reason: z.string().describe('为什么现在执行；批准的依据'),
         artifact: z.string().optional().describe('artifact 路径和/或 SHA256'),
         rollback: z.string().optional().describe('回滚命令/方案'),
         repo: repoParam,
@@ -1138,6 +1424,29 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
     },
     {
+      name: 'ops_approve',
+      description: '批准一个或多个运维请求（main/user；main 可自批）。批准后调用 ops_apply 执行。',
+      roles: ['main', 'user'],
+      schema: {
+        approval: z.string().optional().describe('单个运维审批 id'),
+        approvals: z.array(z.string()).optional().describe('批量运维审批 id'),
+      },
+      handler: (args, ctx) => {
+        const ids = Array.isArray(args.approvals)
+          ? (args.approvals as string[])
+          : args.approval
+            ? [String(args.approval)]
+            : [];
+        if (!ids.length) return err('需要 approval 或 approvals');
+        const byId = new Map(ctx.wf.opsApprovals().map((a) => [a.id, a]));
+        const items = ids.map((id) => ({ id, hash: byId.get(id)?.content_hash }));
+        return ctx.wf
+          .approveOpsMany(items, ctx.role)
+          .map((r) => (r.ok ? `已批准 ${r.id}` : `失败 ${r.id}: ${r.error}`))
+          .join('\n');
+      },
+    },
+    {
       name: 'incident_open',
       description:
         '开启开发/运维事故窗口（main/user）。窗口内 main 的 ops_request 自动批准；必须写 docs/incidents/ 并在 close 前通过校验。',
@@ -1216,6 +1525,180 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
     },
     {
+      name: 'agent_spawn',
+      description:
+        '通过 Orca 启动受管 worker。main 只能 spawn plan/ops；plan 只能 spawn 同仓 todo/test；todo/test 必须给 milestone。默认使用独立 worktree lane，TDD 按 red→green→verify 交接。',
+      roles: ['main', 'plan', 'user'],
+      schema: {
+        role: z.enum(['plan', 'todo', 'ops', 'test']).describe('要启动的角色'),
+        repo: z.string().describe('仓库 id'),
+        milestone: z.string().optional().describe('todo/test 的里程碑 id（如 M3）'),
+        objective: z.string().optional().describe('本次任务目标/用户决定'),
+        worktree: z
+          .enum(['current', 'lane'])
+          .optional()
+          .describe('current=共享工作区；lane=独立 worktree'),
+        agent: z.string().optional().describe('Orca agent id，默认 claude'),
+        model: z.string().optional(),
+        effort: z.string().optional(),
+        keep_open: z.boolean().optional(),
+        dry_run: z.boolean().optional().describe('只生成 brief，不启动'),
+        allow_overlap: z.boolean().optional().describe('允许与活动 lane 的影响文件重叠'),
+        tdd_phase: z
+          .enum(['red', 'green', 'verify', 'commit'])
+          .optional()
+          .describe('TDD 阶段；test 默认 red/verify，todo 默认 green/commit'),
+        handoff_note: z
+          .string()
+          .optional()
+          .describe(
+            'plan/main 明确接受 red handoff 之后测试文件被修改的原因；不填则 hash 不一致会拒绝交接',
+          ),
+        red_reviewed: z
+          .boolean()
+          .optional()
+          .describe(
+            'plan/main 已审阅 red handoff；TDD 模式下 agent_spawn(todo, tdd_phase="green") 必须为 true',
+          ),
+        environment: z
+          .string()
+          .optional()
+          .describe('Orca environment/host；默认 orca.hosts[repo] 或 orca.environment'),
+      },
+      handler: (args, ctx) => {
+        const res = ctx.wf.spawnAgent({
+          caller: meActor(ctx),
+          role: args.role as 'plan' | 'todo' | 'ops' | 'test',
+          repoId: String(args.repo),
+          milestone: args.milestone as string | undefined,
+          objective: args.objective as string | undefined,
+          worktree: args.worktree as 'current' | 'lane' | undefined,
+          tddPhase: args.tdd_phase as 'red' | 'green' | 'verify' | 'commit' | undefined,
+          handoffNote: args.handoff_note as string | undefined,
+          redReviewed: args.red_reviewed === true,
+          agent: args.agent as string | undefined,
+          model: args.model as string | undefined,
+          effort: args.effort as string | undefined,
+          keepOpen: args.keep_open as boolean | undefined,
+          environment: args.environment as string | undefined,
+          dryRun: Boolean(args.dry_run),
+          allowOverlap: Boolean(args.allow_overlap),
+        });
+        const target = `${args.role}@${args.repo}${args.milestone ? `/${args.milestone}` : ''}`;
+        if (res.dryRun) {
+          return [
+            `dry_run：${target}（reservation ${res.reservation.id}）`,
+            ...res.warnings.map((w) => `注意：${w}`),
+            '',
+            res.brief,
+          ].join('\n');
+        }
+        return [
+          `已启动 ${target}`,
+          res.lane
+            ? `lane ${res.lane.lane_id} · ${res.lane.branch} · ${res.lane.worktree_abs}`
+            : `worktree ${res.worktree}`,
+          res.lane?.dispatch_id ? `dispatch ${res.lane.dispatch_id}` : '',
+          `reservation ${res.reservation.id}（子 agent bootstrap 时必须带上）`,
+          ...res.warnings.map((w) => `注意：${w}`),
+          '',
+          '子 agent 会自己 bootstrap；用 agent_status 查看状态。',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      },
+    },
+    {
+      name: 'agent_stop',
+      description:
+        '停止一个受管 Orca worker。main 可停任意下属；plan 只能停自己仓的 todo。手工终端不能从这里关闭。',
+      roles: ['main', 'plan', 'user'],
+      schema: {
+        role: z.enum(['plan', 'todo', 'ops', 'test']).optional(),
+        repo: z.string().optional(),
+        milestone: z.string().optional(),
+        lane: z.string().optional().describe('lane id（可替代 role/repo/milestone）'),
+        reason: z.string().optional(),
+      },
+      handler: (args, ctx) => {
+        const res = ctx.wf.agentStop({
+          caller: meActor(ctx),
+          role: args.role as Role | undefined,
+          repoId: args.repo as string | undefined,
+          milestone: args.milestone as string | undefined,
+          laneId: args.lane as string | undefined,
+          reason: args.reason as string | undefined,
+        });
+        if (res.stopped) {
+          return `已停止 ${res.lane?.actor ?? res.lane?.lane_id ?? res.dispatch}${res.lane ? `（lane ${res.lane.lane_id}）` : ''}`;
+        }
+        if (res.pending) {
+          return `直接停止被 Orca 拒绝（跨 Run），已向父 agent 发送停止请求。${res.error ?? ''}`;
+        }
+        return err(`停止失败：${res.error ?? '未知'}（dispatch ${res.dispatch ?? '-'}）`);
+      },
+    },
+    {
+      name: 'agent_status',
+      description:
+        '查看 Orca 绑定、lane、worker 状态；refresh=true 读取 worker-list；reconcile=true 把 failed/stopped worker 写回 lane、告警 parent 并 release settled worker。',
+      roles: READ_ROLES,
+      schema: {
+        refresh: z.boolean().optional(),
+        reconcile: z.boolean().optional().describe('把 worker 失败/停止对账进 lane 并 release'),
+      },
+      handler: (args, ctx) =>
+        ctx.wf.agentStatus(Boolean(args.refresh || args.reconcile), Boolean(args.reconcile)),
+    },
+    {
+      name: 'lane_merge',
+      description:
+        '把已提交的 lane 分支合并回 canonical（main/user）。local 先 merge --no-commit，跑 TODO 的「回归命令」/「测试命令」，通过才 commit；record 记录外部已合并的 SHA。',
+      roles: ['main', 'user'],
+      schema: {
+        lane: z.string().optional(),
+        repo: z.string().optional(),
+        milestone: z.string().optional(),
+        mode: z.enum(['local', 'record']).optional(),
+        merged_sha: z.string().optional(),
+        force: z.boolean().optional().describe('跳过回归（仅 main/user，需审计）'),
+      },
+      handler: (args, ctx) => {
+        const lane = ctx.wf.laneMerge({
+          caller: meActor(ctx),
+          laneId: args.lane as string | undefined,
+          repoId: args.repo as string | undefined,
+          milestone: args.milestone as string | undefined,
+          mode: args.mode as 'local' | 'record' | undefined,
+          mergedSha: args.merged_sha as string | undefined,
+          force: Boolean(args.force),
+        });
+        return `lane ${lane.lane_id} 已合并（${lane.merged_sha?.slice(0, 8) ?? '?'}）`;
+      },
+    },
+    {
+      name: 'lane_release',
+      description:
+        '释放已合并 lane 的 worktree/分支。main/plan/user；活动 lane、未提交改动或有 pending approval 时拒绝（main 可 force）。',
+      roles: ['main', 'plan', 'user'],
+      schema: {
+        lane: z.string().optional(),
+        repo: z.string().optional(),
+        milestone: z.string().optional(),
+        force: z.boolean().optional(),
+      },
+      handler: (args, ctx) => {
+        const lane = ctx.wf.laneRelease({
+          caller: meActor(ctx),
+          laneId: args.lane as string | undefined,
+          repoId: args.repo as string | undefined,
+          milestone: args.milestone as string | undefined,
+          force: Boolean(args.force),
+        });
+        return `lane ${lane.lane_id} 已释放`;
+      },
+    },
+    {
       name: 'phase_update',
       description:
         '更新程序阶段状态（默认 active）。激活新阶段时用 accept_previous=true 把旧 active 阶段改为 accepted；仓库之间没有串行锁。',
@@ -1262,7 +1745,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
 
 function requireRepo(args: Record<string, unknown>, ctx: Ctx): string {
   const explicit = typeof args.repo === 'string' ? args.repo : undefined;
-  if (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops') {
+  if (ctx.role === 'plan' || ctx.role === 'todo' || ctx.role === 'ops' || ctx.role === 'test') {
     if (!ctx.repo) throw new Error(`角色 ${ctx.role} 还没有绑定仓库；先 bootstrap(role, repo)`);
     ctx.wf.repoRef(ctx.repo);
     if (explicit && explicit !== ctx.repo) {
@@ -1296,6 +1779,7 @@ function commitRepo(args: Record<string, unknown>, ctx: Ctx): string {
     ctx.role !== 'plan' &&
     ctx.role !== 'todo' &&
     ctx.role !== 'ops' &&
+    ctx.role !== 'test' &&
     sameDir(process.cwd(), ctx.wf.root)
   ) {
     return ROOT_REPO_ID;
@@ -1304,15 +1788,16 @@ function commitRepo(args: Record<string, unknown>, ctx: Ctx): string {
 }
 
 function meActor(ctx: Ctx): Actor {
-  return { role: ctx.role, repo: ctx.repo ?? undefined };
+  return { role: ctx.role, repo: ctx.repo ?? undefined, lane: ctx.lane ?? undefined };
 }
 
-function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
-  if (role === 'plan' || role === 'todo' || role === 'ops') {
+function resolveActor(role: string, repo: string | undefined, ctx: Ctx, milestone?: string): Actor {
+  if (role === 'plan' || role === 'todo' || role === 'ops' || role === 'test') {
     const opsRepo = ctx.wf.cfg.repos.find((r) => r.id === 'ops' || r.id === 'infra')?.id;
     return {
       role,
       repo: repo || ctx.repo || (role === 'ops' ? opsRepo : undefined),
+      lane: role === 'todo' || role === 'test' ? milestone || undefined : undefined,
     };
   }
   return { role: role as Actor['role'] };
@@ -1320,7 +1805,7 @@ function resolveActor(role: string, repo: string | undefined, ctx: Ctx): Actor {
 
 function assertCanQuery(ctx: Ctx, target: Actor): void {
   if (ctx.role === 'main' || ctx.role === 'user') return;
-  if (actorKey(meActor(ctx)) === actorKey(target)) return;
+  if (actorMatches(target, meActor(ctx))) return;
   throw new Error(`角色 ${actorKey(meActor(ctx))} 不能读取 ${actorKey(target)} 的消息`);
 }
 
@@ -1350,14 +1835,23 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
       process.exit(1);
     }
   }
-  if ((role === 'plan' || role === 'todo' || role === 'ops') && !repo) {
+  if ((role === 'plan' || role === 'todo' || role === 'ops' || role === 'test') && !repo) {
     process.stderr.write(`[workflow] 角色 ${role} 必须通过 --repo 或 WF_REPO 绑定仓库\n`);
     process.exit(1);
   }
   // Per-session lease: Claude Code provides CLAUDE_CODE_SESSION_ID; otherwise
   // give this MCP connection its own key (never a machine-wide role file).
   ensureSessionKey();
-  const ctx: Ctx = { wf, role, repo, declared: Boolean(requested) };
+  const initialLane = wf.laneForPath(process.cwd());
+  const ctx: Ctx = {
+    wf,
+    role,
+    repo,
+    lane: initialLane?.milestone ?? null,
+    session: process.env.WF_SESSION,
+    environment: wf.cfg.orca?.environment || 'local',
+    declared: Boolean(requested),
+  };
   // Do not write the machine-wide role lease at startup: several role sessions
   // may run at once. Hooks should get their role from WF_ROLE/WF_REPO; the
   // bootstrap tool may declare it explicitly for single-session use.
@@ -1370,11 +1864,11 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
         '这是多 agent / 多仓开发的工作流状态机。开始任何工作前，先调用 bootstrap 声明本会话角色：',
         'bootstrap(role="main" | "plan" | "todo" | "ops" | "user", repo="<仓库 id>")。',
         '然后调用 status 看全局、next 看下一步。',
-        '规则：不要手改 PLAN.md / TODO-*.md 里的状态（由工具维护）；有歧义用 ask 提问；',
+        '规则：不要手改 PLAN/TODO 里的状态（由工具维护；路径由 doc_layout 决定）；有歧义用 ask 提问；',
         '问题状态：open → answered（提问方应用结论并回写 PLAN/TODO/decisions）→ closed；只 answer 不 close 会一直未闭合。',
         '实现完成必须用 evidence_run 记录证据；验收用 milestone_accept；提交必须先 commit_request，',
-        '部署/重启/回滚用 ops_request 请求用户批准，批准后再 ops_apply；永远不要 push。',
-        '等用户批准后再 commit；永远不要 push。',
+        '部署/重启/回滚用 ops_request 请求 main/user 批准，批准后再 ops_apply；main 可普通 push/merge，其他角色不要 push。',
+        'commit 由 main/user 批准；main 可普通 push/merge，其他角色不要 push。',
         '写文件仍用原生 Edit/Write，但会被角色 ACL 和 git pre-commit 检查。',
       ].join(''),
     },
@@ -1438,6 +1932,27 @@ export async function invokeTool(
         `如果角色不对，重新 bootstrap。`,
     );
   }
+  // A lane-bound worker must not drive another milestone's docs/git. The
+  // Edit hook would refuse the path; MCP tools bypass it, so enforce here.
+  const laneMilestoneTools = new Set([
+    'milestone_claim',
+    'milestone_complete',
+    'milestone_reject',
+    'milestone_accept',
+    'evidence_run',
+    'commit_request',
+    'scope_check',
+  ]);
+  if (ctx.lane && laneMilestoneTools.has(name)) {
+    const requested = typeof args.milestone === 'string' ? args.milestone : undefined;
+    if (requested && requested !== ctx.lane) {
+      return err(`当前会话绑定 lane ${ctx.lane}，不能操作 ${requested}`);
+    }
+    // Omitted milestone must not fall back to another accepted milestone.
+    if (!requested && (name === 'commit_request' || name === 'scope_check')) {
+      args = { ...args, milestone: ctx.lane };
+    }
+  }
   try {
     // program.yaml is shared by several agent processes; pick up edits made by
     // another session without restarting this MCP server.
@@ -1451,6 +1966,13 @@ export async function invokeTool(
     return await t.handler(args, ctx);
   } catch (e) {
     return err(`[${name}] ${(e as Error).message}`);
+  } finally {
+    // Refresh the single-writer liveness on any tool activity (throttled).
+    try {
+      ctx.wf.touchBinding(meActor(ctx));
+    } catch {
+      /* liveness is best-effort */
+    }
   }
 }
 

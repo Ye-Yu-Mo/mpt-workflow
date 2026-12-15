@@ -60,6 +60,48 @@ function fixture(extraRepos: string[] = []) {
   return { root, abs, wf };
 }
 
+/** Boot the dashboard against a workflow and wait for its first render. */
+async function openDashboard(wf: Workflow) {
+  const server = await startWebServer(wf, 0);
+  const base = server.url;
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'src/web/public/index.html'), 'utf8');
+  const errors: Error[] = [];
+  const dom = new JSDOM(html, {
+    url: base + '/',
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    beforeParse(window) {
+      window.fetch = ((input: string | URL, init?: RequestInit) =>
+        fetch(new URL(String(input), base), init)) as typeof window.fetch;
+      window.AbortController =
+        globalThis.AbortController as unknown as typeof window.AbortController;
+      window.matchMedia = ((q: string) => ({
+        matches: false,
+        media: q,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      })) as unknown as typeof window.matchMedia;
+      window.addEventListener('error', (e) => {
+        errors.push((e as ErrorEvent).error || new Error(String(e)));
+      });
+    },
+  });
+  const doc = dom.window.document;
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const hero = doc.querySelector('#hero-num')?.textContent;
+    if (hero && hero !== '–') break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return { server, base, dom, doc, errors };
+}
+
 test('dashboard renders from a live API', async () => {
   const { root, abs, wf } = fixture(['infra']);
   wf.msgs.send({
@@ -580,6 +622,265 @@ test('relay API turns agent messages into pasteable prompts', async () => {
       false,
       'non-deployment repos have no ops target',
     );
+  } finally {
+    await server.close();
+  }
+});
+
+test('dashboard shows lane TDD phase, Orca delivery badges and the agents panel', async () => {
+  const { root, abs, wf } = fixture();
+  const laneAbs = path.join(root, 'lane-M1');
+  fs.mkdirSync(laneAbs, { recursive: true });
+  const lane = wf.lanes.create({
+    lane_id: 'repo-a-M1-demo',
+    repo: 'repo-a',
+    milestone: 'M1',
+    actor: 'todo@repo-a/M1',
+    worktree_abs: laneAbs,
+    branch: 'mpt/repo-a/M1-demo',
+    base_head: git(abs, ['rev-parse', 'HEAD']).trim(),
+    state: 'active',
+    dispatch_id: 'd-lane-1',
+    tdd_phase: 'green',
+  });
+  wf.orcaAgents.bind({
+    actor: 'plan@repo-a',
+    role: 'plan',
+    repo: 'repo-a',
+    mailbox: 'term_plan',
+    dispatch: 'd-plan-1',
+    state: 'idle',
+    last_seen: '2026-12-10T00:00:00.000Z',
+  });
+  wf.orcaAgents.bind({
+    actor: lane.actor,
+    role: 'todo',
+    repo: 'repo-a',
+    milestone: 'M1',
+    mailbox: 'term_lane',
+    dispatch: 'd-lane-1',
+    state: 'working',
+    last_seen: '2026-12-10T00:05:00.000Z',
+  });
+  const ok = wf.msgs.send({
+    from: { role: 'todo', repo: 'repo-a', lane: 'M1' },
+    to: { role: 'plan', repo: 'repo-a' },
+    kind: 'alert',
+    subject: 'lane-delivery-ok',
+    body: 'lane body',
+  });
+  wf.msgs.recordDelivery(ok.message.id, 'orca', {
+    transport: 'orca',
+    mailbox: 'term_plan',
+    state: 'delivered',
+    at: new Date().toISOString(),
+    message_id: 'orca-ok-1',
+  });
+  const failed = wf.msgs.send({
+    from: { role: 'todo', repo: 'repo-a', lane: 'M1' },
+    to: { role: 'plan', repo: 'repo-a' },
+    kind: 'alert',
+    subject: 'lane-delivery-failed',
+    body: 'lane body 2',
+  });
+  wf.msgs.recordDelivery(failed.message.id, 'orca', {
+    transport: 'orca',
+    mailbox: 'term_plan',
+    state: 'failed',
+    at: new Date().toISOString(),
+    error: 'terminal gone',
+  });
+  // 1.14 enables TDD by default, so the fixture needs no orca.tdd setting.
+  const { server, base, dom, doc, errors } = await openDashboard(wf);
+  try {
+    const chip = doc.querySelector('#repos .ms[data-tdd-phase="green"]');
+    assert.ok(chip, 'milestone chip carries the lane TDD phase');
+    assert.match(chip?.textContent || '', /TDD green/);
+
+    const flow = doc.querySelector('#agents [data-tdd-flow="on"]');
+    assert.ok(flow, 'the 1.14 TDD flow is shown by default');
+    assert.match(flow?.textContent || '', /red/);
+    assert.match(flow?.textContent || '', /green/);
+    assert.match(flow?.textContent || '', /verify/);
+    assert.match(flow?.textContent || '', /commit/);
+    assert.match(flow?.textContent || '', /orca\.tdd: false 关闭/);
+    assert.equal(
+      flow?.querySelector('[data-tdd-step="green"]')?.getAttribute('data-active'),
+      'true',
+      'the active phase is highlighted in the flow',
+    );
+
+    const agents = doc.querySelector('#agents');
+    const agentsText = agents?.textContent || '';
+    assert.ok(
+      doc.querySelector('#agents .lane-card[data-lane="repo-a-M1-demo"]'),
+      'lane card rendered',
+    );
+    assert.ok(
+      doc.querySelector('#agents .agent-card[data-actor="plan@repo-a"]'),
+      'agent card rendered',
+    );
+    assert.match(agentsText, /repo-a-M1-demo/);
+    assert.match(agentsText, /TDD green/);
+    assert.match(agentsText, /mpt\/repo-a\/M1-demo/);
+    assert.match(agentsText, new RegExp(laneAbs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(agentsText, /d-lane-1/);
+    assert.match(agentsText, /term_lane/);
+    assert.match(agentsText, /working/);
+
+    const badges = [...doc.querySelectorAll('#relay .delivery-badge')];
+    assert.ok(
+      badges.some(
+        (b) =>
+          b.getAttribute('data-delivery') === 'delivered' && /已送达/.test(b.textContent || ''),
+      ),
+      'delivered badge rendered',
+    );
+    assert.ok(
+      badges.some(
+        (b) => b.getAttribute('data-delivery') === 'failed' && /发送失败/.test(b.textContent || ''),
+      ),
+      'failed delivery badge rendered',
+    );
+    assert.match(doc.querySelector('#relay')?.textContent || '', /邮箱 dispatch:d-plan-1/);
+
+    const overview = (await (await fetch(`${base}/api/overview`)).json()) as { tdd?: boolean };
+    assert.equal(overview.tdd, true, 'overview reports TDD on by default');
+
+    assert.equal(
+      errors.length,
+      0,
+      'no runtime errors: ' + errors.map((e) => e.stack || e.message).join('; '),
+    );
+  } finally {
+    dom.window.close();
+    await server.close();
+  }
+});
+
+test('dashboard keeps TDD neutral when orca.tdd is off', async () => {
+  const { root, abs, wf } = fixture();
+  const laneAbs = path.join(root, 'lane-M1');
+  fs.mkdirSync(laneAbs, { recursive: true });
+  wf.lanes.create({
+    lane_id: 'repo-a-M1-off',
+    repo: 'repo-a',
+    milestone: 'M1',
+    actor: 'todo@repo-a/M1',
+    worktree_abs: laneAbs,
+    branch: 'mpt/repo-a/M1-off',
+    base_head: git(abs, ['rev-parse', 'HEAD']).trim(),
+    state: 'active',
+    tdd_phase: 'green',
+  });
+
+  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  tdd: false\n');
+  wf.refreshConfig();
+
+  const { server, base, dom, doc, errors } = await openDashboard(wf);
+  try {
+    assert.equal(
+      doc.querySelectorAll('[data-tdd-phase]').length,
+      0,
+      'no TDD phase on milestone chips or lane cards when disabled',
+    );
+    assert.equal(doc.querySelectorAll('[data-tdd]').length, 0, 'no TDD badges when disabled');
+    assert.equal(
+      doc.querySelectorAll('[data-tdd-flow]').length,
+      0,
+      'no TDD flow banner when disabled',
+    );
+    const agentsText = doc.querySelector('#agents')?.textContent || '';
+    assert.doesNotMatch(agentsText, /TDD green/);
+    assert.match(agentsText, /TDD 已关闭（orca\.tdd: false）/);
+    assert.match(agentsText, /经典 claim → implement → complete → accept/);
+    assert.ok(
+      doc.querySelector('#agents .lane-card[data-lane="repo-a-M1-off"]'),
+      'lane state still visible without TDD',
+    );
+    const overview = (await (await fetch(`${base}/api/overview`)).json()) as { tdd?: boolean };
+    assert.equal(overview.tdd, false);
+    assert.equal(
+      errors.length,
+      0,
+      'no runtime errors: ' + errors.map((e) => e.stack || e.message).join('; '),
+    );
+  } finally {
+    dom.window.close();
+    await server.close();
+  }
+});
+
+test('dashboard defaults TDD on when the orca block omits tdd', async () => {
+  const { root, wf } = fixture();
+  fs.appendFileSync(path.join(root, '.workflow', 'program.yaml'), '\norca:\n  enabled: true\n');
+  wf.refreshConfig();
+
+  const { server, base, dom, doc, errors } = await openDashboard(wf);
+  try {
+    assert.ok(
+      doc.querySelector('#agents [data-tdd-flow="on"]'),
+      'an orca block without tdd still gets the 1.14 default flow',
+    );
+    assert.match(doc.querySelector('#agents')?.textContent || '', /TDD 流程 · 1\.14 默认/);
+    const overview = (await (await fetch(`${base}/api/overview`)).json()) as { tdd?: boolean };
+    assert.equal(overview.tdd, true);
+    assert.equal(
+      errors.length,
+      0,
+      'no runtime errors: ' + errors.map((e) => e.stack || e.message).join('; '),
+    );
+  } finally {
+    dom.window.close();
+    await server.close();
+  }
+});
+
+test('file API serves docs-layout documents', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-web-docs-'));
+  const abs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(abs, 'docs', 'questions'), { recursive: true });
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'TODO-M1.md'),
+    '# TODO-M1: first\n\n> 状态：待实现\n\n- **影响文件**：\n  - `src/lib.rs`\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'docs', 'questions', 'Q-repo-a-001.md'),
+    '## Q-repo-a-001 [open] to: PLAN\n',
+  );
+  git(abs, ['init', '-q']);
+  git(abs, ['config', 'user.email', 't@example.com']);
+  git(abs, ['config', 'user.name', 't']);
+  git(abs, ['add', '-A']);
+  git(abs, ['commit', '-qm', 'init']);
+  init({ root, program: 'web-docs', repos: ['repo-a'], adopt: true });
+  const { loadConfig, saveConfig } = await import('../src/core/config.js');
+  const cfg = loadConfig(root);
+  if (!cfg) throw new Error('missing config');
+  cfg.doc_layout = 'docs';
+  saveConfig(root, cfg);
+  const wf = new Workflow(root);
+  const server = await startWebServer(wf, 0);
+  try {
+    for (const rel of [
+      'docs/PLAN.md',
+      'docs/TODO-M1.md',
+      'docs/questions/Q-repo-a-001.md',
+      'docs/agent-questions.md',
+    ]) {
+      const res = await fetch(
+        `${server.url}/api/files?repo=repo-a&path=${encodeURIComponent(rel)}`,
+      );
+      assert.equal(res.status, 200, rel);
+    }
+    const leak = await fetch(
+      `${server.url}/api/files?repo=repo-a&path=${encodeURIComponent('../PLAN.md')}`,
+    );
+    assert.notEqual(leak.status, 200);
   } finally {
     await server.close();
   }

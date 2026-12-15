@@ -9,6 +9,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -26,12 +27,158 @@
         ]
       }
     },
+    "agent_spawn": {
+      "roles": [
+        "main",
+        "plan",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "todo",
+              "ops",
+              "test"
+            ],
+            "description": "要启动的角色"
+          },
+          "repo": {
+            "type": "string",
+            "description": "仓库 id"
+          },
+          "milestone": {
+            "description": "todo/test 的里程碑 id（如 M3）",
+            "type": "string"
+          },
+          "objective": {
+            "description": "本次任务目标/用户决定",
+            "type": "string"
+          },
+          "worktree": {
+            "description": "current=共享工作区；lane=独立 worktree",
+            "type": "string",
+            "enum": [
+              "current",
+              "lane"
+            ]
+          },
+          "agent": {
+            "description": "Orca agent id，默认 claude",
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "keep_open": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "description": "只生成 brief，不启动",
+            "type": "boolean"
+          },
+          "allow_overlap": {
+            "description": "允许与活动 lane 的影响文件重叠",
+            "type": "boolean"
+          },
+          "tdd_phase": {
+            "description": "TDD 阶段；test 默认 red/verify，todo 默认 green/commit",
+            "type": "string",
+            "enum": [
+              "red",
+              "green",
+              "verify",
+              "commit"
+            ]
+          },
+          "handoff_note": {
+            "description": "plan/main 明确接受 red handoff 之后测试文件被修改的原因；不填则 hash 不一致会拒绝交接",
+            "type": "string"
+          },
+          "red_reviewed": {
+            "description": "plan/main 已审阅 red handoff；TDD 模式下 agent_spawn(todo, tdd_phase=\"green\") 必须为 true",
+            "type": "boolean"
+          },
+          "environment": {
+            "description": "Orca environment/host；默认 orca.hosts[repo] 或 orca.environment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "repo"
+        ]
+      }
+    },
+    "agent_status": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "refresh": {
+            "type": "boolean"
+          },
+          "reconcile": {
+            "description": "把 worker 失败/停止对账进 lane 并 release",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "agent_stop": {
+      "roles": [
+        "main",
+        "plan",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "todo",
+              "ops",
+              "test"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "milestone": {
+            "type": "string"
+          },
+          "lane": {
+            "description": "lane id（可替代 role/repo/milestone）",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "answer": {
       "roles": [
         "main",
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -54,12 +201,35 @@
         ]
       }
     },
+    "approve_commit": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "description": "单个审批 id",
+            "type": "string"
+          },
+          "approvals": {
+            "description": "批量审批 id",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "ask": {
       "roles": [
         "main",
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -112,6 +282,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -124,12 +295,33 @@
               "plan",
               "todo",
               "ops",
+              "test",
               "user"
             ],
             "description": "本会话角色"
           },
           "repo": {
             "description": "绑定的仓库 id（plan/todo 必填）",
+            "type": "string"
+          },
+          "milestone": {
+            "description": "lane 的里程碑 id（如 M3）",
+            "type": "string"
+          },
+          "mailbox": {
+            "description": "Orca 邮箱（默认自动探测）",
+            "type": "string"
+          },
+          "environment": {
+            "description": "Orca environment/host（默认取 reservation/lane 或 orca.hosts[repo]）",
+            "type": "string"
+          },
+          "takeover": {
+            "description": "接管同 actor 的旧会话",
+            "type": "boolean"
+          },
+          "reservation": {
+            "description": "agent_spawn 生成的角色预留令牌",
             "type": "string"
           }
         },
@@ -177,6 +369,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -219,6 +412,16 @@
         "required": [
           "approval"
         ]
+      }
+    },
+    "commit_approvals": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {}
       }
     },
     "commit_request": {
@@ -292,6 +495,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -305,6 +509,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -328,7 +533,8 @@
         "todo",
         "plan",
         "ops",
-        "main"
+        "main",
+        "test"
       ],
       "input": {
         "type": "object",
@@ -366,6 +572,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -378,6 +585,7 @@
               "plan",
               "todo",
               "ops",
+              "test",
               "user"
             ]
           },
@@ -396,6 +604,10 @@
           },
           "limit": {
             "type": "number"
+          },
+          "milestone": {
+            "description": "todo lane 的里程碑 id（如 M3）",
+            "type": "string"
           }
         }
       }
@@ -485,11 +697,70 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
         "type": "object",
         "properties": {}
+      }
+    },
+    "lane_merge": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "lane": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "milestone": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "record"
+            ]
+          },
+          "merged_sha": {
+            "type": "string"
+          },
+          "force": {
+            "description": "跳过回归（仅 main/user，需审计）",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "lane_release": {
+      "roles": [
+        "main",
+        "plan",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "lane": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "milestone": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "markdown_allow": {
@@ -647,6 +918,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -690,6 +962,28 @@
         "properties": {}
       }
     },
+    "ops_approve": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "description": "单个运维审批 id",
+            "type": "string"
+          },
+          "approvals": {
+            "description": "批量运维审批 id",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "ops_request": {
       "roles": [
         "todo",
@@ -713,7 +1007,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "为什么现在执行；用户批准的依据"
+            "description": "为什么现在执行；批准的依据"
           },
           "artifact": {
             "description": "artifact 路径和/或 SHA256",
@@ -777,6 +1071,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -794,6 +1089,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -821,6 +1117,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -841,6 +1138,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -861,6 +1159,7 @@
             "enum": [
               "todo",
               "ops",
+              "test",
               "plan",
               "main"
             ]
@@ -874,6 +1173,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -885,7 +1185,8 @@
               "main",
               "plan",
               "todo",
-              "ops"
+              "ops",
+              "test"
             ]
           },
           "to_repo": {
@@ -921,6 +1222,10 @@
           },
           "idempotency_key": {
             "type": "string"
+          },
+          "to_milestone": {
+            "description": "todo lane 的里程碑 id（如 M3）",
+            "type": "string"
           }
         },
         "required": [
@@ -935,6 +1240,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -943,6 +1249,10 @@
           "repo": {
             "description": "只看某个仓库",
             "type": "string"
+          },
+          "full": {
+            "description": "展开全部里程碑（默认只显示活跃/未完成）",
+            "type": "boolean"
           }
         }
       }
@@ -953,6 +1263,7 @@
         "plan",
         "todo",
         "ops",
+        "test",
         "user"
       ],
       "input": {
@@ -965,6 +1276,7 @@
               "plan",
               "todo",
               "ops",
+              "test",
               "user"
             ]
           },
@@ -973,6 +1285,10 @@
           },
           "timeout_ms": {
             "type": "number"
+          },
+          "milestone": {
+            "description": "todo lane 的里程碑 id（如 M3）",
+            "type": "string"
           }
         }
       }

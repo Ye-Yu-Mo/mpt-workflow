@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { alternateDocPaths, type DocLayout, docPaths } from './doc-layout.js';
 import { ensureDir, exists, readText, writeAtomic } from './fsutil.js';
 import {
   appendToSection,
@@ -10,7 +11,7 @@ import {
   section,
   splitFrontMatter,
 } from './markdown.js';
-import type { MilestoneStatus, TodoDoc } from './types.js';
+import type { MilestoneStatus, Role, TodoDoc } from './types.js';
 
 const STATUS_MAP: Record<string, MilestoneStatus> = {
   草稿: 'planned',
@@ -89,12 +90,12 @@ export function statusLabel(s: MilestoneStatus): string {
   return STATUS_LABEL[s];
 }
 
-export function listTodoFiles(repoAbs: string): string[] {
+function todoRelsIn(dir: string, prefix: string): string[] | null {
   let names: string[] = [];
   try {
-    names = fs.readdirSync(repoAbs);
+    names = fs.readdirSync(dir);
   } catch {
-    return [];
+    return null;
   }
   return names
     .filter((n) => /^TODO-M\d+\.md$/.test(n))
@@ -102,7 +103,50 @@ export function listTodoFiles(repoAbs: string): string[] {
       const na = Number(/M(\d+)/.exec(a)?.[1] || 0);
       const nb = Number(/M(\d+)/.exec(b)?.[1] || 0);
       return na - nb;
-    });
+    })
+    .map((n) => `${prefix}${n}`);
+}
+
+/**
+ * TODO files for a repo, as repo-relative POSIX paths. `flat` scans the repo
+ * root; `docs` scans `docs/`. A missing/empty configured directory falls back
+ * to the other layout so a half-finished migration stays visible; writes never
+ * use the fallback.
+ */
+export function listTodoFilesDetailed(
+  repoAbs: string,
+  layout: DocLayout = 'flat',
+): { files: string[]; fallback: boolean; mixed: boolean } {
+  const primary = docPaths(layout);
+  const primaryDir = primary.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
+  const primaryPrefix = primary.layout === 'docs' ? 'docs/' : '';
+  const primaryFiles = todoRelsIn(primaryDir, primaryPrefix) ?? [];
+  const alt = alternateDocPaths(layout);
+  const altDir = alt.layout === 'docs' ? path.join(repoAbs, 'docs') : repoAbs;
+  const altPrefix = alt.layout === 'docs' ? 'docs/' : '';
+  const altFiles = todoRelsIn(altDir, altPrefix) ?? [];
+  // A repo can be half-migrated or have a single TODO moved by hand. Merge
+  // both layouts, letting the configured layout win on duplicate milestone ids.
+  const byBase = new Map<string, string>();
+  for (const f of primaryFiles) byBase.set(path.posix.basename(f).toLowerCase(), f);
+  for (const f of altFiles) {
+    const base = path.posix.basename(f).toLowerCase();
+    if (!byBase.has(base)) byBase.set(base, f);
+  }
+  const files = [...byBase.values()].sort((a, b) => {
+    const na = Number(/M(\d+)/.exec(a)?.[1] || 0);
+    const nb = Number(/M(\d+)/.exec(b)?.[1] || 0);
+    return na - nb;
+  });
+  return {
+    files,
+    fallback: primaryFiles.length === 0 && altFiles.length > 0,
+    mixed: primaryFiles.length > 0 && altFiles.length > 0,
+  };
+}
+
+export function listTodoFiles(repoAbs: string, layout: DocLayout = 'flat'): string[] {
+  return listTodoFilesDetailed(repoAbs, layout).files;
 }
 
 function parseFileList(raw: string): string[] {
@@ -151,7 +195,9 @@ function collectFilesUnder(body: string, marker: RegExp): string[] {
 function collectCheckboxes(text: string): string[] {
   const out: string[] = [];
   for (const line of text.split('\n')) {
-    const m = /^\s*-\s*\[\s?\]\s*(.+)$/.exec(line);
+    // Accepted TODOs are ticked; keep those items so the contract still parses
+    // and the TODO can be edited (e.g. its regression command) after accept.
+    const m = /^\s*-\s*\[(?: |x|X)\]\s*(.+)$/.exec(line);
     if (m) out.push(m[1].trim());
   }
   return out;
@@ -190,6 +236,19 @@ export function parseTodo(fileAbs: string): TodoDoc | null {
     (fm.data.phase ? String(fm.data.phase) : undefined) ||
     /程序阶段[：:]\s*`?([Pp]\d+)`?/.exec(body)?.[1];
 
+  const fmTest = fm.data.test_command ?? fm.data.testCommand;
+  const fmRegression = fm.data.regression_command ?? fm.data.regressionCommand;
+  const bodyTest = /^\s*-\s*\*\*测试命令\*\*\s*[：:]\s*`?([^`\n]+)`?/m.exec(body)?.[1]?.trim();
+  const bodyRegression = /^\s*-\s*\*\*回归命令\*\*\s*[：:]\s*`?([^`\n]+)`?/m
+    .exec(body)?.[1]
+    ?.trim();
+  const testCommand =
+    typeof fmTest === 'string' && fmTest.trim() ? fmTest.trim() : bodyTest || undefined;
+  const regressionCommand =
+    typeof fmRegression === 'string' && fmRegression.trim()
+      ? fmRegression.trim()
+      : bodyRegression || undefined;
+
   const allowed = new Set<string>();
   for (const f of collectFilesUnder(body, /\*\*影响文件\*\*/)) allowed.add(f);
   for (const f of collectFilesUnder(body, /\*\*允许的既有文件改动\*\*/)) allowed.add(f);
@@ -221,6 +280,8 @@ export function parseTodo(fileAbs: string): TodoDoc | null {
     sha,
     allowedFiles: [...allowed],
     acceptance,
+    testCommand,
+    regressionCommand,
     body,
     frontMatter: fm.data,
   };
@@ -234,10 +295,18 @@ export interface PlanDoc {
   phase?: string;
   milestoneIds: string[];
   milestoneTitles: Record<string, string>;
+  /** True when the configured layout file was missing and discovery used the
+   *  other layout (a half-finished migration). Never used for writes. */
+  fallback?: boolean;
 }
 
-export function parsePlan(repoAbs: string): PlanDoc | null {
-  const file = path.join(repoAbs, 'PLAN.md');
+export function parsePlan(repoAbs: string, layout: DocLayout = 'flat'): PlanDoc | null {
+  const paths = docPaths(layout);
+  const alt = alternateDocPaths(layout);
+  const primaryFile = path.join(repoAbs, ...paths.planRel.split('/'));
+  const altFile = path.join(repoAbs, ...alt.planRel.split('/'));
+  const fallback = !exists(primaryFile) && alt.planRel !== paths.planRel && exists(altFile);
+  const file = fallback ? altFile : primaryFile;
   if (!exists(file)) return null;
   const raw = readText(file);
   const fm = splitFrontMatter(raw);
@@ -274,6 +343,7 @@ export function parsePlan(repoAbs: string): PlanDoc | null {
     phase,
     milestoneIds: ids,
     milestoneTitles: titles,
+    ...(fallback ? { fallback: true } : {}),
   };
 }
 
@@ -355,7 +425,7 @@ export function validateTodoText(raw: string, fileAbs: string): string[] {
 
   const acceptanceText = section(body, /验收标准/) || '';
   if (!acceptanceText || !collectCheckboxes(acceptanceText).length) {
-    errors.push('`## 验收标准` 下至少需要一个 `- [ ]` 可执行检查项');
+    errors.push('`## 验收标准` 下至少需要一个 `- [ ]` 或 `- [x]` 检查项');
   }
   return errors;
 }
@@ -369,6 +439,10 @@ export interface EvidenceEntry {
   tree: string;
   dirty: boolean;
   outputTail: string;
+  /** Lane id that produced this evidence; absent for canonical evidence. */
+  lane?: string;
+  /** Role that ran the evidence command. */
+  role?: Role;
 }
 
 /** Tracked evidence log: one JSON object per line. */
@@ -395,6 +469,8 @@ export function parseEvidenceFile(repoAbs: string, milestone: string): EvidenceE
         tree: String(r.tree ?? ''),
         dirty: Boolean(r.dirty),
         outputTail: String(r.output ?? r.outputTail ?? ''),
+        lane: r.lane ? String(r.lane) : undefined,
+        role: r.role ? (String(r.role) as Role) : undefined,
       });
     } catch {
       /* ignore a corrupt line */
@@ -420,6 +496,8 @@ export function appendEvidenceFile(
     tree: entry.tree,
     dirty: entry.dirty,
     output: entry.outputTail,
+    ...(entry.lane ? { lane: entry.lane } : {}),
+    ...(entry.role ? { role: entry.role } : {}),
   });
   writeAtomic(file, `${prev}${line}\n`);
   return file;

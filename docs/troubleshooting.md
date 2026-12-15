@@ -35,7 +35,7 @@ The ACL is enforced by hooks, and the role is self-declared:
 
 - Every agent session must run `bootstrap(role="plan"|"todo"|"main", repo=...)`
   or start with `WF_ROLE` / `WF_REPO`.
-- No role declared → the pre-tool hook only blocks `git push`; file writes are
+- No role declared → the pre-tool hook only blocks commit/push; file writes are
   not checked.
 - Hooks are not installed → run `mpt-workflow init --install-hooks`.
 - `--no-verify` and `WF_ALLOW_COMMIT=1` bypass the guardrails by design; so does
@@ -99,13 +99,13 @@ The `pretool` hook validates these files before writing. Common messages and fix
 
 ## Commit is refused
 
-- `审批 ... 尚未由用户批准`: the human must approve the one-shot approval:
-  `mpt-workflow approve ap-...` or the dashboard.
+- `审批 ... 尚未批准`: main/user must approve the one-shot approval:
+  `mpt-workflow approve ap-...`, MCP `approve_commit`, or the dashboard.
 - `工作区内容已变化`: a legacy approval (created before 1.1) had its worktree
   changed. Re-request and approve again. New approvals bind an immutable staged
   tree; worktree/staged changes after the request are not part of it.
-- `分支在请求后已前进`: another commit landed after the request. Re-run
-  `commit_request` on the new HEAD.
+- `文件已被其他提交修改`: another commit touched the same paths after the
+  request. Re-run `commit_request`; disjoint advances are overlaid automatically.
 - `审批 ... 已被 ... 取代`: a newer `commit_request` retired this approval. Use
   the new id (`mpt-workflow commit <new-id>`).
 - `暂存区内容已变化`: a legacy staged-hash check failed. Re-request and

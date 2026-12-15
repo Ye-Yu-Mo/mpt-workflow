@@ -15,19 +15,22 @@ const CLI = path.resolve(process.cwd(), 'dist/cli.js');
  * updating this file and the changelog together.
  */
 const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
-  bootstrap: { roles: 'main,plan,todo,ops,user', inputs: ['role', 'repo'] },
-  status: { roles: 'main,plan,todo,ops,user', inputs: ['repo'] },
-  next: { roles: 'main,plan,todo,ops,user', inputs: [] },
-  doctor: { roles: 'main,plan,todo,ops,user', inputs: [] },
-  questions: { roles: 'main,plan,todo,ops,user', inputs: ['to', 'status', 'blocking', 'all'] },
+  bootstrap: {
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['role', 'repo', 'milestone', 'mailbox', 'environment', 'takeover', 'reservation'],
+  },
+  status: { roles: 'main,plan,todo,ops,test,user', inputs: ['repo', 'full'] },
+  next: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
+  doctor: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
+  questions: { roles: 'main,plan,todo,ops,test,user', inputs: ['to', 'status', 'blocking', 'all'] },
   ask: {
-    roles: 'main,plan,todo,ops,user',
+    roles: 'main,plan,todo,ops,test,user',
     inputs: ['to', 'context', 'blocking', 'blocking_note', 'options', 'recommendation', 'repo'],
   },
-  answer: { roles: 'main,plan,todo,ops,user', inputs: ['id', 'answer', 'resolution'] },
-  close: { roles: 'main,plan,todo,ops,user', inputs: ['id', 'resolution'] },
+  answer: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'answer', 'resolution'] },
+  close: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'resolution'] },
   send_message: {
-    roles: 'main,plan,todo,ops,user',
+    roles: 'main,plan,todo,ops,test,user',
     inputs: [
       'to',
       'to_repo',
@@ -38,35 +41,41 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
       'blocking',
       'expires_at',
       'idempotency_key',
+      'to_milestone',
     ],
   },
   inbox: {
-    roles: 'main,plan,todo,ops,user',
-    inputs: ['role', 'repo', 'unread_only', 'include_acked', 'kind', 'limit'],
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['role', 'repo', 'unread_only', 'include_acked', 'kind', 'limit', 'milestone'],
   },
-  read_message: { roles: 'main,plan,todo,ops,user', inputs: ['id'] },
-  ack_message: { roles: 'main,plan,todo,ops,user', inputs: ['id', 'note'] },
-  wait_message: { roles: 'main,plan,todo,ops,user', inputs: ['role', 'repo', 'timeout_ms'] },
+  read_message: { roles: 'main,plan,todo,ops,test,user', inputs: ['id'] },
+  ack_message: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'note'] },
+  wait_message: {
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['role', 'repo', 'timeout_ms', 'milestone'],
+  },
   broadcast: { roles: 'main', inputs: ['kind', 'subject', 'body', 'refs'] },
-  presence: { roles: 'main,plan,todo,ops,user', inputs: ['session'] },
-  escalate: { roles: 'main,plan,todo,ops,user', inputs: ['id', 'reason'] },
+  presence: { roles: 'main,plan,todo,ops,test,user', inputs: ['session'] },
+  escalate: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'reason'] },
   milestone_claim: { roles: 'todo,ops,main', inputs: ['milestone', 'repo'] },
   milestone_complete: { roles: 'todo,ops,main', inputs: ['milestone', 'repo'] },
   evidence_run: {
-    roles: 'todo,plan,ops,main',
+    roles: 'todo,plan,ops,main,test',
     inputs: ['command', 'milestone', 'repo', 'cwd', 'timeout_ms'],
   },
   milestone_accept: { roles: 'plan,main', inputs: ['milestone', 'repo', 'note', 'force'] },
   milestone_reject: { roles: 'plan,main', inputs: ['milestone', 'reason', 'repo'] },
-  scope_check: { roles: 'main,plan,todo,ops,user', inputs: ['milestone', 'repo', 'as_role'] },
+  scope_check: { roles: 'main,plan,todo,ops,test,user', inputs: ['milestone', 'repo', 'as_role'] },
   commit_request: {
     roles: 'main,plan,todo,ops,user',
     inputs: ['message', 'repo', 'milestone', 'files'],
   },
   commit: { roles: 'main,plan,todo,ops,user', inputs: ['approval', 'repo', 'dry_run'] },
+  commit_approvals: { roles: 'main,user', inputs: [] },
+  approve_commit: { roles: 'main,user', inputs: ['approval', 'approvals'] },
   commit_whitelist: { roles: 'main,user', inputs: ['action', 'paths'] },
   incident_open: { roles: 'main,user', inputs: ['kind', 'summary', 'severity', 'ttl_minutes'] },
-  incident_status: { roles: 'main,plan,todo,ops,user', inputs: [] },
+  incident_status: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
   incident_close: { roles: 'main,user', inputs: ['id', 'summary'] },
   incident_abort: { roles: 'main,user', inputs: ['id', 'reason'] },
   markdown_allow: {
@@ -87,7 +96,41 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     ],
   },
   ops_apply: { roles: 'todo,ops,main,user', inputs: ['approval', 'repo'] },
+  ops_approve: { roles: 'main,user', inputs: ['approval', 'approvals'] },
   ops_approvals: { roles: 'todo,ops,main,user', inputs: [] },
+  agent_spawn: {
+    roles: 'main,plan,user',
+    inputs: [
+      'role',
+      'repo',
+      'milestone',
+      'objective',
+      'worktree',
+      'agent',
+      'model',
+      'effort',
+      'keep_open',
+      'dry_run',
+      'allow_overlap',
+      'tdd_phase',
+      'handoff_note',
+      'red_reviewed',
+      'environment',
+    ],
+  },
+  agent_stop: {
+    roles: 'main,plan,user',
+    inputs: ['role', 'repo', 'milestone', 'lane', 'reason'],
+  },
+  agent_status: { roles: 'main,plan,todo,ops,test,user', inputs: ['refresh', 'reconcile'] },
+  lane_merge: {
+    roles: 'main,user',
+    inputs: ['lane', 'repo', 'milestone', 'mode', 'merged_sha', 'force'],
+  },
+  lane_release: {
+    roles: 'main,plan,user',
+    inputs: ['lane', 'repo', 'milestone', 'force'],
+  },
   phase_update: { roles: 'main,user', inputs: ['phase', 'status', 'accept_previous'] },
 };
 
@@ -125,6 +168,9 @@ phases:
   assert.equal(cfg.phases[0].title, 'P1');
   assert.equal(cfg.phases[0].status, 'planned');
   assert.deepEqual(cfg.phases[0].exit_criteria, []);
+  // doc_layout is additive; absent means flat.
+  assert.equal(cfg.doc_layout, undefined);
+  assert.equal(cfg.repos[0].doc_layout, undefined);
 });
 
 test('generated schemas match the tool inventory', () => {

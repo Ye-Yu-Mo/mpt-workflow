@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { type DocLayout, docPaths } from './doc-layout.js';
 import { realPath, relTo, within } from './fsutil.js';
 import { matchGlob } from './glob.js';
 import { isMarkdownPath } from './markdown-allow.js';
@@ -55,6 +56,8 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'root', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.mpt-root' },
+      { base: 'repo', glob: '.mpt-lane.json' },
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
@@ -81,6 +84,8 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'root', glob: '**' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.mpt-root' },
+      { base: 'repo', glob: '.mpt-lane.json' },
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
@@ -96,10 +101,54 @@ export const ACL: Record<Role, RoleAcl> = {
       { base: 'root', glob: '**' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.mpt-root' },
+      { base: 'repo', glob: '.mpt-lane.json' },
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: 'docs/evidence/**' },
+    ],
+  },
+
+  test: {
+    // The test agent owns tests and acceptance evidence, not production source.
+    // Any path that is not a test pattern falls through to deny.
+    allow: [
+      { base: 'repo', glob: 'tests/**' },
+      { base: 'repo', glob: 'test/**' },
+      { base: 'repo', glob: 'spec/**' },
+      { base: 'repo', glob: '__tests__/**' },
+      { base: 'repo', glob: 'e2e/**' },
+      { base: 'repo', glob: 'integration/**' },
+      { base: 'repo', glob: 'testdata/**' },
+      { base: 'repo', glob: 'fixtures/**' },
+      { base: 'repo', glob: 'benches/**' },
+      { base: 'repo', glob: '**/*.test.*' },
+      { base: 'repo', glob: '**/*.spec.*' },
+      { base: 'repo', glob: '**/*_test.*' },
+      { base: 'repo', glob: '**/test_*.py' },
+      { base: 'repo', glob: 'docs/test-reports/**' },
+      // The test worker records the red-phase handoff; nothing else under docs.
+      { base: 'repo', glob: 'docs/milestones/**/handoff.md' },
+    ],
+    deny: [
+      { base: 'root', glob: '**' },
+      { base: 'repo', glob: 'PLAN.md' },
+      { base: 'repo', glob: 'TODO-*.md' },
+      // High-level documents are owned by plan/main.
+      { base: 'repo', glob: 'docs/decisions/**' },
+      { base: 'repo', glob: 'docs/proposals/**' },
+      { base: 'repo', glob: 'docs/architecture.md' },
+      { base: 'repo', glob: 'docs/contracts/**' },
+      { base: 'repo', glob: '.claude/**' },
+      { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.mpt-root' },
+      { base: 'repo', glob: '.mpt-lane.json' },
+      { base: 'repo', glob: '.git/**' },
+      { base: 'repo', glob: '.workflow/**' },
+      { base: 'repo', glob: 'docs/agent-questions.md' },
+      { base: 'repo', glob: 'docs/evidence/**' },
+      { base: 'repo', glob: 'docs/milestones/**/handoff.md' },
     ],
   },
 
@@ -108,13 +157,21 @@ export const ACL: Record<Role, RoleAcl> = {
     deny: [
       { base: 'repo', glob: 'PLAN.md' },
       { base: 'repo', glob: 'TODO-*.md' },
+      // High-level documents are owned by plan/main; deny wins over `**`.
+      { base: 'repo', glob: 'docs/decisions/**' },
+      { base: 'repo', glob: 'docs/proposals/**' },
+      { base: 'repo', glob: 'docs/architecture.md' },
+      { base: 'repo', glob: 'docs/contracts/**' },
       { base: 'root', glob: '**' },
       { base: 'repo', glob: '.claude/**' },
       { base: 'repo', glob: '.mcp.json' },
+      { base: 'repo', glob: '.mpt-root' },
+      { base: 'repo', glob: '.mpt-lane.json' },
       { base: 'repo', glob: '.git/**' },
       { base: 'repo', glob: '.workflow/**' },
       { base: 'repo', glob: 'docs/agent-questions.md' },
       { base: 'repo', glob: 'docs/evidence/**' },
+      { base: 'repo', glob: 'docs/milestones/**/handoff.md' },
     ],
   },
 };
@@ -165,6 +222,11 @@ export function resolveScope(
   return { scope: 'outside', normalized: toPosix(real) };
 }
 
+export interface AclOptions {
+  /** Map docs-layout PLAN/TODO/questions paths onto the frozen flat rules. */
+  docLayout?: DocLayout;
+}
+
 export function checkAcl(
   role: Role,
   absPath: string,
@@ -173,6 +235,7 @@ export function checkAcl(
   repoAbs: string,
   allRepos: { id: string; abs: string }[] = [],
   mainMarkdownAllow: string[] = [],
+  opts: AclOptions = {},
 ): AclDecision {
   const acl = ACL[role];
   const { scope, normalized, ownerRepo } = resolveScope(absPath, root, repoId, repoAbs, allRepos);
@@ -193,7 +256,15 @@ export function checkAcl(
 
   // Filesystems on macOS/Windows are case-insensitive. Fold both sides so
   // `.Claude/settings.json` cannot slip past the `.claude/**` deny rule.
-  const matchPath = normalized.toLowerCase();
+  // In the docs layout, PLAN/TODO/questions map onto their frozen flat names
+  // so the rule table does not need a second copy.
+  const canonical = docPaths(opts.docLayout ?? 'flat').canonicalRel(normalized);
+  // `docs/questions/**` is mpt-reserved in every layout; a half-migrated repo
+  // must not let an agent hand-edit the per-question files.
+  const guarded = canonical.toLowerCase().startsWith('docs/questions/')
+    ? 'docs/agent-questions.md'
+    : canonical;
+  const matchPath = guarded.toLowerCase();
   const matches = (r: AclRule) => r.base === scope && matchGlob(matchPath, r.glob.toLowerCase());
 
   // main may write extra Markdown from a global whitelist, but never in the
@@ -204,6 +275,7 @@ export function checkAcl(
     '.mcp.json',
     '.workflow/**',
     'docs/agent-questions.md',
+    'docs/questions/**',
     'docs/evidence/**',
   ].some((g) => matchGlob(matchPath, g));
   if (

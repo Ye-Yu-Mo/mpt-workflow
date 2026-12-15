@@ -1,5 +1,6 @@
 import YAML from 'yaml';
 import { configPath, SCHEMA_VERSION } from './config.js';
+import type { DocLayout } from './doc-layout.js';
 import { exists, readText, writeAtomic } from './fsutil.js';
 import { withLock } from './state.js';
 
@@ -47,6 +48,30 @@ export function previewConfigMigration(root: string): ConfigMigration {
   doc.set('schema_version', SCHEMA_VERSION);
   doc.delete('root');
   return { changes, before, after: doc.toString({ lineWidth: 0 }) };
+}
+
+/** Apply the preview under no lock; callers already hold `program`. */
+export function applyConfigPreviewUnlocked(root: string, preview: ConfigMigration): boolean {
+  if (preview.changes.length === 0) return false;
+  writeAtomic(configPath(root), preview.after);
+  return true;
+}
+
+/**
+ * Set `doc_layout` on the YAML document, preserving comments and unrelated
+ * keys. No lock; callers hold `program`. Returns true when the file changed.
+ */
+export function setProgramDocLayoutUnlocked(root: string, layout: DocLayout): boolean {
+  const p = configPath(root);
+  if (!exists(p)) throw new Error(`缺少 ${p}`);
+  const doc = YAML.parseDocument(readText(p));
+  if (doc.errors.length > 0) {
+    throw new Error(`program.yaml 不是合法 YAML: ${doc.errors[0].message}`);
+  }
+  if (doc.get('doc_layout') === layout) return false;
+  doc.set('doc_layout', layout);
+  writeAtomic(p, doc.toString({ lineWidth: 0 }));
+  return true;
 }
 
 /** Apply the preview when `apply` is true; returns what happened. */

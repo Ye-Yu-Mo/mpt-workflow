@@ -19,7 +19,7 @@ Refused for agents (1.10+):
 - `crontab` changes, `kill`, `chown/chmod`, `apply_*.sh`, `deploy*.sh`;
 - `git push` and HTTP write requests.
 
-Use `ops_request` -> user approval -> `ops_apply` for mutations.
+Use `ops_request` -> main/user approval -> `ops_apply` for mutations.
 
 ## Acceptance
 
@@ -39,9 +39,9 @@ Check:
 
 1. `commit_request(repo=..., message=..., files=[...])` builds a temporary
    index and a staged tree; it does not touch the real index.
-2. The user reviews the diff and approves.
+2. main/user reviews the diff and approves (main may self-approve).
 3. `commit(approval=...)` commits exactly that tree.
-4. Never push. The user pushes.
+4. main may do a normal push/merge; other roles never push; never --force.
 
 If the approval is stale, re-run `commit_request`; do not try to force it.
 Partial commits use `files=[...]`; renamed files need both old and new paths.

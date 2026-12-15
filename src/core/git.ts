@@ -11,6 +11,30 @@ export interface GitResult {
   code: number;
 }
 
+const DANGEROUS_GIT_ENV = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+  'GIT_CEILING_DIRECTORIES',
+];
+
+/**
+ * Build a git environment for an explicit `-C` target. Inherited GIT_DIR /
+ * GIT_WORK_TREE retarget `-C` (dangerous in hooks and lane commits), while
+ * GIT_INDEX_FILE is load-bearing for the pre-commit temp index and is kept.
+ */
+function gitEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...(extra || {}) };
+  for (const key of DANGEROUS_GIT_ENV) delete env[key];
+  if (extra?.GIT_INDEX_FILE !== undefined) env.GIT_INDEX_FILE = extra.GIT_INDEX_FILE;
+  else if (process.env.GIT_INDEX_FILE) env.GIT_INDEX_FILE = process.env.GIT_INDEX_FILE;
+  return env;
+}
+
 export function git(
   repoAbs: string,
   args: string[],
@@ -21,7 +45,7 @@ export function git(
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
       input: opts.input,
-      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      env: gitEnv(opts.env),
       maxBuffer: 32 * 1024 * 1024,
     });
     return { ok: true, out, err: '', code: 0 };

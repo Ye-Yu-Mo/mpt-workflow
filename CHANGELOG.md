@@ -7,6 +7,257 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Heterogeneous agent collaboration: Codex can act as `main` while Claude Code
+  or dsh act as development agents. `orca.spawn.agents` maps roles to Orca agent
+  ids (call-level `agent_spawn(agent=...)` wins; `orca.spawn.agent` remains the
+  fallback). `init` and lane worktree preparation write a managed `AGENTS.md`
+  rules block (excluded via `.git/info/exclude` by default), and the new
+  `mpt-workflow agent-setup` command prints copy-paste MCP registration snippets
+  for Codex (`~/.codex/config.toml`) and dsh (`@deepseek-ai/dsh-mcp-client`
+  profile patch) without editing user-global configs. In Orca terminals,
+  `ORCA_TERMINAL_HANDLE` / pane env is used as a stable session key so
+  `bootstrap` and the git pre-commit hook resolve the same role lease for
+  non-Claude agents. `doctor` reports missing `AGENTS.md` guides and the
+  configured agent map. See `docs/heterogeneous-agents.md`.
+- `docs/support-scope.md` now documents Codex and dsh as supported
+  collaborators with cooperative enforcement (MCP ACL, git pre-commit scope and
+  approval snapshots); Claude Code keeps full `PreToolUse` hook enforcement.
+
+### Changed
+
+- Out-of-order plans are first-class: `currentMilestone` now prefers active work
+  (`implementing` > `review` > `rejected` > `todo_ready` > planned with a TODO >
+  backlog) with PLAN order as the tie-break, instead of the numerically lowest
+  unfinished milestone. `next` surfaces **all** active milestones, so a
+  TODO-less planned row or an accepted-but-uncommitted milestone no longer
+  hides implementing/review work.
+- Pre-commit scope uses the lane's milestone when bound, otherwise the active
+  milestone whose `影响文件` list covers the staged files; a milestone with no
+  TODO can no longer silently disable the file-list check.
+- MCP `status` defaults to active/unfinished milestones; pass `full=true` to
+  expand the complete history. CLI `status` gains `--full`.
+- Orca mail is now liveness-aware: a dead/absent dispatch falls back to the
+  binding's terminal/chat mailbox, and a failed dispatch send retries the
+  terminal once. The delivery record keeps `fallback_from`, `held` and
+  `receipt` (stored/held), and `deliverPending` re-resolves the mailbox on each
+  retry instead of hammering a dead dispatch.
+- Non-blocking alerts are sent as Orca `status` (stored, no reply expected);
+  blocking alerts stay `question`, and only question/handoff deliveries are
+  auto-replied on ack. This removes the question-to-finished-dispatch failures
+  and the reply ceremony for routine alerts. The dashboard badge shows
+  “已入队” for held mail and the fallback source.
+- Worker lifecycle is now hybrid: `plan`/`ops`/`todo` stay open by default
+  (`test` is disposable per red/verify). In TDD, accept flips the lane to
+  `commit` and `next` asks plan to message the existing todo worker instead of
+  spawning a new commit worker.
+- `agent_stop`, `lane_release` and lane reuse release the settled Orca worker
+  (`worker-release`). `agent_status(refresh=true)` shows worker
+  state/liveness/attention/next; `agent_status(reconcile=true)` writes
+  failed/stopped workers back into the lane, alerts the parent and releases the
+  terminal. `doctor` summarizes attention/failed/reclaimable workers.
+- Multi-machine support: `orca.hosts` maps a repo to a paired Orca environment;
+  lanes/bindings/reservations record `environment`. Mail to a remote binding
+  uses `--on`, worktree/repo commands use `--environment`, and remote lane
+  liveness uses `worker-show --on`. The supported model is one control host plus
+  a shared workspace at the same absolute path (no independent-clone federation).
+- A half-migrated `doc_layout` is now readable: `status`/`next` merge TODO
+  files from both the configured and alternate layout (configured wins on a
+  duplicate milestone id), `todoPath` falls back to the alternate file when the
+  configured path is missing, and `doctor` reports `doc-layout-mixed`. This
+  fixes a moved TODO being shown as `planned` with a "rewrite TODO-M1"
+  suggestion.
+- `gc` now also retires terminal old Orca bindings, unclaimed reservations,
+  `orca/outbox` copies and released/failed lane records under the same
+  `--older-than` cutoff (dry-run by default). It also removes stale per-session
+  role leases, keeping the current session's lease.
+- `main` role rules and the Orca/main-intake skills now state **parallel-first**
+  (split by repo/impact files; serialize only real file/host/manifest
+  conflicts) and **session hygiene** (reconcile workers, close completed
+  terminals, run `gc --apply` at milestone/phase boundaries).
+- Orca-enabled workspaces now default to the **strict** message hierarchy even
+  when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
+  `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via
+  `main`. Only blocking/incident escalations may go `todo`/`test -> main`.
+  `orca.hierarchy: legacy` is the explicit opt-out.
+- `next` recommends `main` for pending commit approval; `user` is the explicit
+  exception path (production ops, protected paths, contract changes).
+- When Orca is enabled, `status` and `doctor` report the effective hierarchy;
+  `doctor` warns when it is `legacy`.
+
+### Security
+
+- Agent Bash and `evidence_run` refuse direct Orca CLI mutations. Agents may
+  only use `worker_done`, `orchestration reply/check` and read-only queries;
+  `send` of other types, `worker-start/stop/release`, `worktree` mutations and
+  `repo add` must go through the mpt tools. This keeps the strict ladder and
+  approval queue from being bypassed.
+
+## [1.15.1] - 2026-12-11
+
+### 1.15.1 — fixes
+
+- `bootstrap` accepts the `milestone` context for a todo/test worker spawned
+  with `worktree="current"` (no lane): it is used for reservation matching
+  instead of demanding a registered lane. A lane inferred from the worktree
+  still fails closed when it is not registered; plan/ops may carry a milestone
+  only as reservation context.
+
+## [1.15.0] - 2026-12-11
+
+### 1.15 — documentation layout (Phase 2)
+
+1.15.0 adds an opt-in documents layout, a migration command, and Orca session
+naming. The default layout and all existing workspaces are unchanged.
+
+- Added optional `doc_layout: flat | docs` in `program.yaml`, with a per-repo
+  override. `flat` stays the default; existing workspaces are unchanged.
+- In `docs` layout, PLAN/TODO live under `docs/` and each question is a file in
+  `docs/questions/<id>.md`; `docs/agent-questions.md` becomes a generated,
+  deterministic index. Formats, status labels and ACLs are unchanged.
+- `mpt-workflow migrate --docs` previews the conversion; `--apply` moves
+  PLAN/TODO, splits the question board, regenerates the index and sets
+  `doc_layout: docs` (no auto-commit, idempotent, journaled rollback).
+- Discovery falls back read-only to the other layout for half-migrated repos;
+  `doctor` reports `doc-layout-mixed` and invalid `doc_layout` values.
+- Added a docs-layout example and coverage for ACL, hooks, questions, lanes,
+  file API and migration.
+- Orca terminal tabs are named `repo · role · progress` on `bootstrap` and
+  `agent_spawn` via `orca terminal rename`; `orca.session_names: false`
+  disables it.
+- An accepted TODO can be edited again: validation accepts ticked `- [x]`
+  acceptance items and `parseTodo` retains them, so changing its regression
+  command is no longer refused by the hook.
+
+## [1.14.0] - 2026-12-10
+
+### 1.14 — TDD default flow
+
+1.14 promotes the `test` role and the TDD flow (red → green → verify → commit)
+from preview to the default milestone flow for non-ops repos. TDD is on by
+default: `orca.tdd: false` disables it for the program, a TODO frontmatter
+`tdd: false` opts one milestone out, and ops repos are exempt. 1.14.0 also
+ships the 1.13 Orca orchestration and worktree-lane work below.
+
+#### Added
+
+- TDD is the default 1.14 flow for non-ops milestones. `plan` spawns `test`
+  (red) → `todo` (green) → `test` (verify) → `todo` (commit), then accepts.
+- A `red_reviewed=true` gate on
+  `agent_spawn(todo, tdd_phase="green")`: the core refuses the green spawn
+  until plan has reviewed the red handoff.
+- Dashboard and CLI show the TDD flow and current phase prominently when TDD is
+  on (lane cards, milestone chips, Agents/Lanes panel, `status`, `orca status`
+  and `orca lane list`); `orca.tdd: false` keeps the neutral classic display.
+- JSDOM and CLI coverage for the 1.14 default, an `orca` block that omits
+  `tdd`, and the explicit `orca.tdd: false` opt-out.
+
+#### Changed
+
+- Reject → the same todo worker reworks in the same lane and `tdd_phase` resets
+  to `green`. A verify failure goes through the same plan-led reject/rework
+  path; mpt never reruns verify until it turns green. Flaky tests are reported
+  to plan, who decides whether to quarantine them.
+- READMEs, `docs/document-hierarchy.md`, `docs/orca-smoke.md`,
+  `docs/architecture.md`, `docs/design-1.0-contract.md`, `ROADMAP.md`, the
+  Orca/milestone-loop skills and the plugin evals describe the promoted flow
+  and the `red_reviewed` gate.
+
+#### Fixed
+
+- `evidence_run` refuses mutating `git` commands and the pre-commit hook
+  rejects commits launched from an evidence command. A scoped read-only `git`
+  shim on `PATH` is defense in depth: it guards the workspace, the repo
+  under evidence and configured component repos (throwaway repos created by
+  tests still work), but absolute `/usr/bin/git`, a custom interpreter or a
+  cleared environment can bypass it; the hook and the approval flow remain
+  authoritative. Evidence is not an unapproved commit channel.
+- `lane_merge` merges only the approved `committed_sha`, runs the regression
+  under a per-repo lock, aborts only its own merge, and the pre-commit hook
+  validates the merge's second parent and file set (so a `main` committer is
+  not blocked by its source ACL).
+- TDD handoff hashes are frozen in the lane runtime and `handoff.md` is denied
+  to `todo`/`test`; editing or deleting the document cannot re-baseline tests.
+- Failed lanes stay visible, block a duplicate lane, and can be released;
+  repo-less `send_message` targets are rejected; actor liveness refreshes on
+  tool activity; failed Orca deliveries retry a bounded number of times.
+- A lane-bound session cannot operate another milestone; dashboard approvals
+  use the lane worktree for `worktree_changed`; dashboard ack replies to Orca.
+
+### 1.13 — Orca orchestration, worktree lanes and documentation Phase 1
+
+1.13 ships Orca orchestration, worktree lanes and documentation Phase 1
+(`docs/decisions`, `docs/proposals`, `docs/milestones`, ACL/owner rules). The
+`test` role and TDD flow were a 1.14 preview, behind `orca.tdd: true`; the 1.13
+default was `false`.
+
+#### Added
+
+- Orca-native orchestration: `bootstrap` registers the terminal/chat mailbox,
+  one live writer per actor, spawn reservations, Orca mail delivery with the
+  existing relay format, and `ack_message` replies.
+- New MCP tools: `agent_spawn`, `agent_stop`, `agent_status`, `lane_merge`,
+  `lane_release`.
+- `test` role and the TDD flow as a 1.14 preview (`orca.tdd: true`): plan spawns
+  `test` (red) → `todo` (green) → `test` (verify) → `todo` (commit), then plan
+  accepts. `test` writes tests only. With the 1.13 default (`false`), the classic
+  todo flow remains primary; the red/green/verify gates are dormant.
+- Per-milestone worktree lanes: one lane per `(repo, milestone)`, `.mpt-root` /
+  `.mpt-lane.json` discovery, lane-aware ACL/hooks/evidence/approvals, state
+  overlay, and `Mpt-Lane` commit trailers.
+- Optional `orca` block in `program.yaml` (`enabled`, `hierarchy`, `lanes`,
+  `tdd`, spawn/mail settings). Outside Orca behavior is unchanged; `tdd`
+  defaults to `false` in 1.13 (1.14 preview).
+- `scripts/orca-smoke.mjs`: dependency-free Orca smoke. It dry-runs by default
+  and `--live` exercises a disposable temp umbrella/repo, `orca repo add`, a
+  lane worktree, pointer preparation, a trivial supervised worker,
+  stop/release and worktree cleanup. See `docs/orca-smoke.md`.
+- `MPT_NO_ORCA=1` disables Orca detection for tests and offline sessions;
+  `ORCA_CLI_COMMAND` overrides the CLI. Both are now documented in the READMEs
+  and the 1.0 contract.
+
+#### Changed
+
+- `bootstrap`, `send_message`, `inbox`, `wait_message` and `evidence_run`
+  gained optional lane/Orca inputs/roles. Optional inputs are appended last.
+- Approvals record `lane_id`/`worktree_abs`/`branch`; commit scope and the
+  pre-commit hook validate the lane worktree. Lane commits use a per-lane lock.
+- `status`/`next`/CLI/dashboard show lanes, agents and Orca delivery state.
+- `lane_merge` now runs the TODO's `回归命令`/`测试命令` on a `merge --no-commit`
+  candidate tree and only records the merge when it exits 0 and leaves no
+  unstaged/untracked changes. A TODO without a command is refused unless
+  main/user explicitly `force`; the force is audited.
+- The READMEs, `docs/design-1.0-contract.md` and `ROADMAP.md` document the
+  `test` role and TDD flow, `agent_spawn`/`agent_stop`/`agent_status`/
+  `lane_merge`/`lane_release`, worktree lanes with `.mpt-root` /
+  `.mpt-lane.json`, the state overlay, the `orca` config block and
+  `MPT_NO_ORCA`.
+
+#### Fixed
+
+- Git operations strip inherited `GIT_DIR`/`GIT_WORK_TREE` so `-C` cannot be
+  retargeted; `GIT_INDEX_FILE` remains inherited for pre-commit approval checks.
+- Stale approvals are superseded per `(repo, lane, milestone)` only; canonical
+  approvals keep the multiple-pending behavior.
+
+## [1.12.8] - 2026-12-10
+
+### Added
+
+- `main` may approve commit and ops requests, including its own. New MCP tools:
+  `commit_approvals` (list pending), `approve_commit`, and `ops_approve`.
+  Approvals record `approved_by: main` in the audit log.
+
+### Changed
+
+- `main` may run a normal `git push`, `git merge` and `gh pr merge`.
+  `--force` / `--force-with-lease` / `+refspec` pushes are still refused, and
+  other agent roles still cannot push.
+- Bootstrap rules, skills, READMEs, ops docs and the tool contract now reflect
+  main's approval and push authority. The user remains the highest authority and
+  can still approve from the dashboard or CLI.
+
 ## [1.12.7] - 2026-12-09
 
 ### Added
@@ -824,7 +1075,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.1...HEAD
+[1.15.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.0...v1.15.1
+[1.15.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.14.0...v1.15.0
+[1.14.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.8...v1.14.0
+[1.12.8]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.7...v1.12.8
 [1.12.7]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.6...v1.12.7
 [1.12.6]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.5...v1.12.6
 [1.12.5]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.12.4...v1.12.5

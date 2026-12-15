@@ -3,6 +3,8 @@
 | Document | What it covers |
 |---|---|
 | [architecture.md](architecture.md) | Layers, state machines, ACL, enforcement, evidence, messaging, storage, rejected alternatives |
+| [document-hierarchy.md](document-hierarchy.md) | Decisions/proposals/milestones ownership, ACL boundaries and the 1.14 TDD handoff (default flow) |
+| [orca-smoke.md](orca-smoke.md) | Disposable real-Orca smoke: dry run by default, `--live` for a temp repo/worktree/worker |
 | [design-1.0-contract.md](design-1.0-contract.md) | What 1.0 freezes: MCP tools, `program.yaml`, Markdown contracts, CLI, hooks; change policy and migration |
 | [upgrade-1.0.md](upgrade-1.0.md) | Upgrading a 0.x workspace: `migrate`, `schema_version`, verification and rollback |
 | [deprecation.md](deprecation.md) | 1.0 deprecation policy and ledger |
@@ -10,7 +12,8 @@
 | [design-notes-v0.1.md](design-notes-v0.1.md) | Original design draft (Chinese). Some paths refer to the source project's umbrella repo. |
 | [requirements-agent-messaging-v0.1.md](requirements-agent-messaging-v0.1.md) | Original messaging requirements (Chinese), as received |
 | [platform-support.md](platform-support.md) | Supported platforms and the native-Windows gap |
-| [support-scope.md](support-scope.md) | Chinese-first language policy; Claude Code as the only supported client |
+| [support-scope.md](support-scope.md) | Chinese-first language policy; Claude Code hook support and Codex/dsh collaboration boundary |
+| [heterogeneous-agents.md](heterogeneous-agents.md) | Codex main / Claude Code and dsh development agents: agent mapping, AGENTS.md, MCP snippets and no-hook enforcement boundary |
 | [releasing.md](releasing.md) | Version bump, tag, npm publish and release workflow |
 | [troubleshooting.md](troubleshooting.md) | Role/ACL, hooks, blocking questions and alerts, commits, evidence, dashboard and `gc` |
 | [performance.md](performance.md) | Synthetic load benchmark, numbers and scaling notes |
