@@ -13,6 +13,7 @@ larger feature surface.
       role lease between bootstrap and git pre-commit.
 - [x] Document the cooperative (MCP ACL + pre-commit + approvals) enforcement
       boundary for agents without PreToolUse hooks.
+- [x] Release 1.16.0 (Codex main / Claude Code and dsh development agents).
 
 ## 1.13 — Orca orchestration, worktree lanes and docs Phase 1
 
