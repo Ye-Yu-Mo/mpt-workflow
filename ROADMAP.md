@@ -3,6 +3,17 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## Next — heterogeneous agents
+
+- [x] Codex main + Claude Code / dsh development agents: `orca.spawn.agents`
+      per-role mapping with per-call override.
+- [x] Managed `AGENTS.md` in umbrella/repos/lanes and `mpt-workflow agent-setup`
+      snippets for user-level Codex and dsh MCP registration.
+- [x] Orca terminal/pane session key fallback so non-Claude agents share the
+      role lease between bootstrap and git pre-commit.
+- [x] Document the cooperative (MCP ACL + pre-commit + approvals) enforcement
+      boundary for agents without PreToolUse hooks.
+
 ## 1.13 — Orca orchestration, worktree lanes and docs Phase 1
 
 - [x] Orca identity/mailbox binding, single-writer leases and spawn reservations.

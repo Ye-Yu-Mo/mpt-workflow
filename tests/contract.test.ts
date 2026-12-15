@@ -17,9 +17,9 @@ const CLI = path.resolve(process.cwd(), 'dist/cli.js');
 const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   bootstrap: {
     roles: 'main,plan,todo,ops,test,user',
-    inputs: ['role', 'repo', 'milestone', 'mailbox', 'takeover', 'reservation'],
+    inputs: ['role', 'repo', 'milestone', 'mailbox', 'environment', 'takeover', 'reservation'],
   },
-  status: { roles: 'main,plan,todo,ops,test,user', inputs: ['repo'] },
+  status: { roles: 'main,plan,todo,ops,test,user', inputs: ['repo', 'full'] },
   next: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
   doctor: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
   questions: { roles: 'main,plan,todo,ops,test,user', inputs: ['to', 'status', 'blocking', 'all'] },
@@ -115,13 +115,14 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
       'tdd_phase',
       'handoff_note',
       'red_reviewed',
+      'environment',
     ],
   },
   agent_stop: {
     roles: 'main,plan,user',
     inputs: ['role', 'repo', 'milestone', 'lane', 'reason'],
   },
-  agent_status: { roles: 'main,plan,todo,ops,test,user', inputs: ['refresh'] },
+  agent_status: { roles: 'main,plan,todo,ops,test,user', inputs: ['refresh', 'reconcile'] },
   lane_merge: {
     roles: 'main,user',
     inputs: ['lane', 'repo', 'milestone', 'mode', 'merged_sha', 'force'],

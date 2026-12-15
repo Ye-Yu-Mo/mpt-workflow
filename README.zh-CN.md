@@ -59,6 +59,8 @@ mpt-workflow web --root /path/to/workspace --port 7788
 | `.workflow/program.yaml` | 程序、仓库、阶段、契约（**进 git，可 review**） |
 | `.workflow/.gitignore` | `runtime/` 本地状态不进 git |
 | `<root>/.mcp.json`、`<每个仓>/.mcp.json` | 给 Claude Code 注册 MCP server（写了 `.git/info/exclude`，不污染 diff） |
+| `<root>/AGENTS.md`、`<repo>/AGENTS.md` | 给 Codex/dsh 等工作流规则（managed block；默认也写入 `.git/info/exclude`） |
+| `.workflow/runtime/agent-setup/` | Codex/dsh 的 MCP 注册片段（gitignored，`agent-setup` 重新生成） |
 | `<repo>/docs/agent-questions.md` | 缺失时补一份空问答板 |
 
 ### 文档布局
@@ -81,6 +83,9 @@ mpt-workflow init --root /path/to/workspace --install-hooks
 ```
 
 会写 `.claude/settings.json`（每个仓 + 根目录）和 `.git/hooks/pre-commit`。
+Codex / dsh 等非 Claude agent 的 MCP 注册与协作说明见
+[docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md)，
+按 `mpt-workflow agent-setup --root <workspace>` 的提示手工注册（不改你的全局配置）。
 
 ## 每天怎么用
 
@@ -138,12 +143,17 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
 - **只有 alert**：其他消息类型会被直接拒绝；审批请求不再生成消息，看板直接列待批准项。
 - **问答后通知**：`ask` 创建问题后、`answer` 回答后，用 alert 通知对方 agent；发给 `user` 的问题只看看板，不发消息。
 - **不丢**：offline 时 `queued`，下一次 `bootstrap`/`inbox` 变 `unread`；消息只增不删。
+- **Orca-first 投递**：发送前检查 dispatch 是否 live；dead dispatch 回退 terminal/chat 邮箱，dispatch 发送失败会再试一次 terminal。非 blocking 用 Orca `status`（只存储、不要求回复），blocking 用 `question`，只有 question/handoff 在 ack 时自动 reply。receipt 记录 `stored`/`held`；看板对 held 显示“已入队”和回退来源。
 - **blocking**：未 ack 时接收方不能 `milestone_claim/complete/accept/reject`；`next` 会把它排在最前。
 - **超时**：blocking 默认 45 分钟过期，过期后自动升级一条 alert 给 main。
 - **幂等**：带 `idempotency_key` 的重复发送只产生一条。
-- **ACL**：`plan → main` 或 `todo@同仓`；`todo → plan@同仓` 或 `main`；
-  `ops → main`；`main`/`user` 可发给任意 agent。跨仓必须经 main。
-  任何角色都不能给 user 发消息。
+- **ACL（严格阶梯）**：Orca 启用时默认 strict：`plan → main` 或 `todo@同仓`；
+  `todo`/`test → plan@同仓`；`ops → main`；`main`/`user` 可发给任意 agent。
+  `todo`/`test → main` 只允许 blocking 或 incident 升级。跨仓必须经 main。
+  任何角色都不能给 user 发消息。`orca.hierarchy: legacy` 可显式退回旧行为。
+- **直接 Orca CLI 受限**：agent 只允许 `worker_done`、`orchestration reply/check`
+  和只读查询；其他 send、worker-start/stop/release、worktree 变更、repo add
+  必须走 mpt 工具，避免绕过阶梯和审批。
 - **唤醒另一个 agent**：交互式 Claude Code 会话无法被本进程注入文本。用看板
   **中转站**：它按收件人汇总未处理的 alert，并生成含 bootstrap、消息 ID、ack
   步骤的提示词，复制到对应会话即可。
@@ -177,11 +187,13 @@ claim/complete/accept/reject。
 
 ### 2. 主 agent（main）
 
-- `status` / `next` / `doctor` —— 全局视图。
+- `status` / `next` / `doctor` —— 全局视图。`status` 默认只展开活跃/未完成里程碑；MCP 用 `full=true`、CLI 用 `--full` 展开全部。`next` 会列出所有活跃里程碑，并优先 implementing/review，而不是没有 TODO 的 planned backlog。
 - `phase_update(phase="P2")` —— 更新阶段状态。阶段之间仍然串行，仓库之间不设锁；多个仓可以同时开发。
 - `ask(to="user", ...)` —— 需要用户拍板时提问。
 - 写伞仓 `docs/`、`CLAUDE.md`、`decisions` —— 直接用 Edit/Write，不需要经过工具。
-- 提交伞仓文档：`commit_request(repo="root")` → main/user 批准（可自批）→ `commit(repo="root")`。
+- 提交伞仓文档：`commit_request(repo="root")` → main 批准（可自批；user 为例外）→ `commit(repo="root")`。
+- **严格阶梯**：只接受 plan/ops 的汇报；todo/test 只能经 plan 中转，仅 blocking/incident 可直达 main。
+- **main 承担绝大多数批准**：routine commit/ops 可自批；user 只处理生产 ops、受保护路径、契约变更等显式例外。
 - 可批准 commit/ops（含自批）、普通 `git push`、`git merge` 和 `gh pr merge`；`--force` push 会被拒绝。
 - **不写源码**（hook 会拦）。
 
@@ -256,15 +268,17 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
 - `agent_spawn` 的授权阶梯：`main` 只能 spawn `plan`/`ops`，`plan` 只能在本仓
   spawn `todo`/`test`。`agent_spawn(dry_run=true)` 只返回 brief，不创建任何东西。
 - TDD 是 1.14 非 ops 里程碑的默认流程：test red → todo green → test verify →
-  todo commit → plan accept → 用户批准 commit → `lane_merge` → `lane_release`。
+  plan accept → todo commit → 用户批准 commit → `lane_merge` → `lane_release`。
   plan 先审阅 red handoff，再调用
   `agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`；
-  没有 `red_reviewed=true` 时核心会拒绝 green spawn。验收被打回时，同一个 todo
-  worker 在原 lane 返工，`tdd_phase` 重置为 green；verify 失败也走 plan 主导的
-  reject/rework。mpt 不会自动“重跑 verify 直到 green”；偶发失败测试只上报，
-  由 plan 决定是否隔离。设置 `orca.tdd: false` 或 TODO frontmatter
-  `tdd: false` 时，todo 仍走原来的 claim → implement → complete → accept 流程，
-  test 只在显式 spawn 时使用；ops 仓不受 TDD 约束。
+  没有 `red_reviewed=true` 时核心会拒绝 green spawn。todo worker 在 lane 内长驻：
+  accept 后由 plan 用 `send_message` 让它执行 `commit_request`，不再 spawn 新的
+  commit worker。验收被打回时，同一个 todo worker 在原 lane 返工，`tdd_phase`
+  重置为 green；verify 失败也走 plan 主导的 reject/rework。mpt 不会自动“重跑
+  verify 直到 green”；偶发失败测试只上报，由 plan 决定是否隔离。设置
+  `orca.tdd: false` 或 TODO frontmatter `tdd: false` 时，todo 仍走原来的
+  claim → implement → complete → accept 流程，test 只在显式 spawn 时使用；
+  ops 仓不受 TDD 约束。
 - 每个 `(repo, milestone)` 最多一个开放的 worktree lane。lane 有自己的分支、TODO
   状态、证据、审批快照和提交（commit message 带 `Mpt-Lane` / `Mpt-Milestone`
   trailer）。worktree 内的 `.mpt-root` 指向伞仓根，`.mpt-lane.json` 记录
@@ -273,7 +287,9 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   lane 状态叠加到 canonical：合并前 lane 的 TODO 优先，合并后 canonical 优先。
 - `agent_stop`（main/plan/user）从注册表解析 dispatch，从不接受任意 id；跨 Run
   停止被拒时回退为请父 plan 停止。`agent_status` 列出绑定、lane 和 Orca worker；
-  `lane_merge`（main/user）把 lane 分支合入 canonical；`lane_release` 删除
+  `refresh=true` 追加 worker state/liveness/attention，`reconcile=true` 把
+  failed/stopped worker 写回 lane、告警 parent 并 release terminal。`lane_merge`
+  （main/user）把 lane 分支合入 canonical；`lane_release` 先 release worker，再删除
   worktree 和分支，活动 worker、未提交改动、待处理审批或未合并 lane 都会被拒绝
   （main/user 可 `force`）。
 
@@ -284,6 +300,8 @@ orca:
   enabled: auto          # auto | true | false；auto 依赖 Orca 环境变量
   cli: orca              # 可选 CLI 覆盖
   environment: local     # Orca environment
+  hosts:                 # 可选：按仓库覆盖 environment/host
+    repo-a: vps-1
   hierarchy: strict      # strict | legacy
   lanes: true            # todo/test 使用每里程碑 worktree lane
   lanes_for_ops: false   # 除非显式开启，ops 仓不走 lane
@@ -291,8 +309,12 @@ orca:
   tdd: true              # 1.14 默认；false 回到经典流程
   spawn:                 # agent_spawn 默认值
     agent: claude
+    agents:              # 按角色覆盖 Orca agent id；单次 agent_spawn(agent=...)
+      main: codex        # 优先于这里（main 由用户手工启动）
+      todo: claude
+      test: dsh
     worktree: lane       # current | lane
-    keep_open: true      # plan/ops 默认保留；todo/test 总是释放
+    keep_open: true      # 默认保留；test 一次性释放，todo/plan/ops 长驻
   mail:
     type: question
     priority_blocking: high
@@ -302,6 +324,15 @@ orca:
 `MPT_NO_ORCA=1` 会完全关闭 Orca 探测（测试/离线）：消息留在 mpt 队列，
 `agent_spawn` 直接拒绝。项目级 `orca.enabled: false` 效果相同；
 `orca.enabled: true` 跳过环境探测。
+
+Orca 启用时，消息层级默认 **strict**，即使没有写 `orca:` 块；`hierarchy: legacy`
+是显式退出。routine commit/ops 由 main 批准（含自批），user 只处理例外。agent
+不能直接调用 Orca 变更命令，只能 `worker_done`、`reply/check` 和只读查询。
+
+**多机器。** `orca.hosts` 把仓库映射到配对的 Orca environment；lane 记录自己的
+`environment`。邮件用 `--on <environment>`，worktree 命令用 `--environment`。
+支持的模式是**单控制主机 + 同一绝对路径的共享工作区**：canonical 状态、审批和
+证据留在控制主机，远程主机只跑 lane worker。独立 clone 的联邦工作区暂不支持。
 
 `scripts/orca-smoke.mjs` 是零依赖的一次性 Orca 冒烟脚本：默认 dry-run，只打印
 计划和命令；`--live` 才会创建临时伞仓/仓库/lane/worker 并清理。`--live` 会真正
@@ -513,14 +544,14 @@ mpt-workflow doctor                          # 运行时体积 + 失效 CLI 路�
 mpt-workflow migrate                         # 预览 1.0 配置迁移
 mpt-workflow migrate --apply                 # 写入 schema_version，删除机器相关的 root
 mpt-workflow gc                              # dry-run，只报告
-mpt-workflow gc --apply                      # 消息超过 1000 条时退役最旧的已处理消息；清理旧审批/presence/lock
+mpt-workflow gc --apply                      # 消息超过 1000 条时退役最旧的已处理消息；清理旧审批/presence/lock、过期 Orca 绑定/reservation/outbox/lane
 mpt-workflow gc --apply --max-messages 5000  # 提高消息总量上限
 mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整证据日志
 ```
 
 `gc` 默认不删除，`--apply` 才执行。未读消息和待批准审批永远不会被删除；
 消息按总量退役：活跃消息超过 `--max-messages`（默认 1000）时，从最旧的已处理消息开始删除，未读/未 ack 的不动。
-审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。
+审批和 presence 仍按 `--older-than`（默认 30 天）处理；证据默认保留，只有显式 `--evidence-days` 才清理。同一个截止时间也会清理终态 Orca 绑定、未 claim 的 reservation、`orca/outbox` 邮件副本、已 released/failed 的 lane 记录，以及过期的 per-session 角色 lease（保留当前会话）。
 
 ## 语言与客户端
 
@@ -528,10 +559,13 @@ mpt-workflow gc --apply --evidence-days 90   # 同时删除 90 天前的完整�
 英文 README 用于发现项目。我们不做“只翻译一半”的 UI；完整 locale 层是 1.0 之后
 按需求决定的事情。
 
-**当前只支持 Claude Code**：它提供 `PreToolUse` / `SessionStart` hook，是角色 ACL
-和提交门禁真正的执行边界。其他 MCP stdio 客户端可以连上，但不在支持范围内；没有
-这些 hook 时，只有 MCP 工具和 git pre-commit 还有约束力。详见
-[docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md)。
+**Claude Code 是完整 hook 支持的客户端**：`PreToolUse` / `SessionStart` hook 是
+角色 ACL 和命令拦截的真正执行边界（`--install-hooks`）。**Codex / dsh 已支持协作接入**：
+它们通过用户级 MCP 注册 + 项目 `AGENTS.md` + 角色映射参与同一流程（Codex 可作 main，
+Claude Code / dsh 可作开发 agent），但没有默认 `PreToolUse` hook 时只有 MCP 工具
+ACL、git pre-commit scope 和审批快照兜底；其他 MCP stdio 客户端仍不在支持范围内。
+详见 [docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md)
+与 [docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md)。
 
 ## 与现有文档系统的关系
 

@@ -83,9 +83,9 @@ Three principles:
    `Edit`/`Write`, which never touches MCP. Real enforcement is a
    `PreToolUse` hook (blocks out-of-role writes and `git push`) plus a
    `pre-commit` hook (scope check).
-3. **main/user approve, the machine remembers.** Commits use a one-shot
-   approval bound to an immutable staged snapshot; alerts and status survive
-   restarts and new sessions.
+3. **main approves routinely, user is the exception, the machine remembers.**
+   Commits use a one-shot approval bound to an immutable staged snapshot;
+   alerts and status survive restarts and new sessions.
 
 ## Requirements
 
@@ -93,9 +93,10 @@ Three principles:
 - git
 - macOS, Linux, or WSL2. Native Windows is not supported yet — see
   [docs/platform-support.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/platform-support.md).
-- [Claude Code](https://claude.com/claude-code) — the supported MCP client and
-  hook host. Other MCP stdio clients can connect, but hook-based enforcement is
-  Claude Code-specific.
+- [Claude Code](https://claude.com/claude-code) — full hook support (the
+  enforcement host). Codex and dsh can also collaborate through the same MCP
+  server with user-level MCP registration + project `AGENTS.md`; see
+  [docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md).
 
 ## Language and clients
 
@@ -104,12 +105,16 @@ descriptions and server instructions are Chinese. The English README is for
 discovery. We do not ship half-translations; a full locale layer is a
 demand-driven, post-1.0 option.
 
-**Claude Code is the supported client.** It provides the `PreToolUse` /
-`SessionStart` hooks that enforce the role ACL and commit gate. Other MCP stdio
-clients are not documented yet: without those hooks, only the MCP tools and the
-git pre-commit hook enforce anything. See
-[docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md) for the reasoning and what would
-change it.
+**Claude Code has full hook support.** It provides the `PreToolUse` /
+`SessionStart` hooks that enforce the role ACL and command gate. **Codex and dsh
+are supported collaborators**: they connect to the same MCP server (registered
+in the user-level agent config), read the project `AGENTS.md`, and inherit
+per-role agent mapping (`orca.spawn.agents`); Codex can act as `main` while
+Claude Code or dsh act as development agents. Without Claude Code's
+`PreToolUse` hooks, enforcement falls back to the MCP tool ACL, the git
+pre-commit scope check and approval snapshots. See
+[docs/heterogeneous-agents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/heterogeneous-agents.md)
+and [docs/support-scope.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/support-scope.md).
 
 ## Install
 
@@ -181,6 +186,8 @@ source checkout, `./scripts/demo.sh` does the same.
 | `.workflow/program.yaml` | program, repos, phases, contracts — **tracked in git** |
 | `.workflow/.gitignore` | keeps `runtime/` out of git |
 | `<root>/.mcp.json`, `<repo>/.mcp.json` | registers the MCP server (excluded via `.git/info/exclude`) |
+| `<root>/AGENTS.md`, `<repo>/AGENTS.md` | workflow rules for Codex/dsh (managed block; excluded via `.git/info/exclude` by default) |
+| `.workflow/runtime/agent-setup/` | Codex/dsh MCP registration snippets (gitignored; regenerate with `agent-setup`) |
 | `<repo>/docs/agent-questions.md` | created only if missing |
 | `.claude/settings.json` | only with `--install-hooks` |
 | `.git/hooks/pre-commit` | only with `--install-hooks` |
@@ -211,7 +218,14 @@ mpt-workflow migrate --docs --apply    # move files and set doc_layout
 | `user` | `user` | everything (final authority) | — |
 
 On Orca, the delegation ladder is enforced: `main` spawns only `plan`/`ops`;
-`plan` spawns `todo`/`test` in its own repo. In 1.14 the `test` role and the
+`plan` spawns `todo`/`test` in its own repo. Messages and questions follow the
+same **strict** ladder: `todo`/`test` only reach `plan@same-repo`, `plan`
+reaches `main` or `todo`/`test@same-repo`, `ops` reaches `main`, and cross-repo
+traffic goes through `main`. Only a blocking or incident escalation may go
+`todo`/`test -> main` directly. This is the default whenever Orca is enabled;
+set `orca.hierarchy: legacy` to opt out. `main` makes the vast majority of
+routine commit/ops approvals (including its own); `user` is the explicit
+exception path. In 1.14 the `test` role and the
 TDD flow (red → green → verify → commit) are the normal flow for non-ops
 milestones and are **on by default**; the classic `todo` claim → implement →
 complete → accept path is used when TDD is disabled. `orca.tdd: false` turns
@@ -253,10 +267,12 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   from git. One open lane is allowed per `(repo, milestone)`; the status overlay
   prefers the lane's TODO until the lane is merged.
 - TDD is the 1.14 default for non-ops milestones: test red → todo green → test
-  verify → todo commit → plan accept → user-approved commit → `lane_merge` →
-  `lane_release`. `plan` reviews the red handoff and must pass
+  verify → plan accept → todo commit → lane_merge → lane_release. `plan`
+  reviews the red handoff and must pass
   `agent_spawn(todo, milestone=..., tdd_phase="green", red_reviewed=true)`;
-  without `red_reviewed=true` the core refuses the green spawn. Rejecting a
+  without `red_reviewed=true` the core refuses the green spawn. The todo worker
+  is long-lived for its lane: after accept, plan messages it to run
+  `commit_request` rather than spawning a commit-phase worker. Rejecting a
   milestone sends the same todo worker back to rework in the same lane, and its
   `tdd_phase` resets to `green`; a verify failure goes through the same
   plan-led reject/rework path. mpt never reruns verify until it turns green;
@@ -266,10 +282,13 @@ main ──spawn──▶ plan ──spawn──▶ test (red) ──hand-off─
   explicitly spawned; ops repos are exempt.
 - `agent_stop` resolves the dispatch from the registry (never an arbitrary id);
   a cross-Run refusal falls back to asking the parent plan. `agent_status`
-  lists bindings, lanes and Orca workers; `lane_merge` (main/user) merges the
-  lane branch into canonical after running the TODO's `回归命令`/`测试命令`
-  (`git merge --no-commit` → regression → commit; no command requires main
-  `force`); `lane_release` removes the worktree and branch.
+  lists bindings, lanes and Orca workers; `refresh=true` adds worker
+  state/liveness/attention, and `reconcile=true` writes failed/stopped workers
+  back into the lane, alerts the parent and releases the terminal. `lane_merge`
+  (main/user) merges the lane branch into canonical after running the TODO's
+  `回归命令`/`测试命令` (`git merge --no-commit` → regression → commit; no
+  command requires main `force`); `lane_release` releases the worker and removes
+  the worktree and branch.
 
 Enable/disable in `.workflow/program.yaml`:
 
@@ -278,6 +297,8 @@ orca:
   enabled: auto          # auto | true | false; auto detects Orca env vars
   cli: orca              # optional CLI override
   environment: local     # Orca environment selector
+  hosts:                 # optional per-repo environment/host override
+    repo-a: vps-1
   hierarchy: strict      # strict | legacy
   lanes: true            # per-milestone worktree lanes for todo/test
   lanes_for_ops: false   # never lane the ops repo unless explicitly enabled
@@ -285,8 +306,12 @@ orca:
   tdd: true              # 1.14 default; set false for the classic flow
   spawn:                 # defaults for agent_spawn
     agent: claude
+    agents:              # per-role Orca agent id (call-level agent=... wins)
+      main: codex        # main is launched manually; used as the setup hint
+      todo: claude
+      test: dsh
     worktree: lane       # current | lane
-    keep_open: true      # plan/ops; todo/test always release
+    keep_open: true      # default; test workers release, todo/plan/ops stay open
   mail:
     type: question
     priority_blocking: high
@@ -297,6 +322,21 @@ Set `MPT_NO_ORCA=1` to disable Orca detection entirely (tests and offline
 sessions): mail stays in the mpt queue and `agent_spawn` refuses. The
 project-level `orca.enabled: false` has the same effect; `enabled: true` skips
 environment detection.
+
+When Orca is enabled, the message hierarchy defaults to **strict** even if the
+`orca:` block is absent; `hierarchy: legacy` is the explicit opt-out. Routine
+commit/ops approvals are `main`'s job (including self-approval); `user` is the
+exception path for production ops, protected paths and contract changes. Agents
+cannot use direct Orca CLI mutations—only `worker_done`, `orchestration
+reply/check` and read-only queries are allowed; everything else goes through the
+mpt tools.
+
+**Multi-machine.** `orca.hosts` maps a repo to a paired Orca environment; a lane
+records its `environment`. Mail uses `--on <environment>`; worktree commands use
+`--environment`. The supported model is **one control host plus a shared
+workspace at the same absolute path**: canonical state, approvals and evidence
+stay on the control host, remote hosts only run lane workers. Independent
+clones/federated workspaces are not supported yet.
 
 `scripts/orca-smoke.mjs` is a dependency-free disposable smoke for the Orca
 repo/worktree/worker primitives. It dry-runs by default and only mutates Orca
@@ -336,7 +376,10 @@ session.
 
 `status` reports **当前会话** (this session's role/repo), every repo's state, and
 the loaded `program.yaml` version hash and timestamp. Repos advance in parallel;
-there is no global active-repo lock. `program.yaml` is reloaded when its
+there is no global active-repo lock. `status` defaults to active/unfinished
+milestones; pass `full=true` (MCP) or `--full` (CLI) for the complete history.
+`next` surfaces every active milestone and prefers `implementing`/`review` work
+over a TODO-less planned backlog row. `program.yaml` is reloaded when its
 mtime/size changes, so another agent's edit is visible without restarting the
 server.
 
@@ -348,8 +391,8 @@ todo   milestone_claim(M3)
 todo   ... code ...
 todo   evidence_run("cargo test --workspace --locked")
 todo   milestone_complete(M3)     → plan sees it in status/next
-plan   milestone_accept(M3)       → main/user see it in status/next
-main/user reviews the diff, clicks Approve or calls approve_commit
+plan   milestone_accept(M3)       → main sees it in status/next
+main   reviews the diff, clicks Approve or calls approve_commit (user: exception)
 agent  commit_request → commit    (local commit; main may push/merge)
 ```
 
@@ -363,7 +406,8 @@ based on derived state. Evidence is written to the tracked
 ```
 agent: commit_request(message="feat: ...")
    → builds a review snapshot in a temporary index, returns a one-shot approval id
-main/user: approve in the dashboard, `mpt-workflow approve ...`, or MCP `approve_commit`
+main: approve in the dashboard, `mpt-workflow approve ...`, or MCP `approve_commit`
+       (routine approvals are main's; `user` is the exception path)
        (or `mpt-workflow cancel ap-xxx --reason "..."` to retire it)
 agent: commit(approval="ap-xxx")   (MCP tool)
    → applies the snapshot; if HEAD moved, only disjoint files may proceed
@@ -529,7 +573,7 @@ milestone state live in the dashboard, `status`, `next` and `questions`.
 
 ```text
 todo → plan@same-repo   "API behavior is inconsistent; need a decision"
-todo → main             "build environment is broken; cannot continue"
+todo → main (blocking)  "build environment is broken; cannot continue"   # escalation only
 ops  → main             "deploy failed and rolled back"
 main → any agent        "pause this milestone and handle the incident"
 ```
@@ -549,14 +593,28 @@ mpt-workflow watch --role main
 - **At-least-once.** A message is a file on disk; a failed wake-up never loses it.
   Offline recipients see `queued`, promoted to `unread` on their next
   `bootstrap`/`inbox`.
+- **Orca-first delivery.** Before sending, the live dispatch is checked and a
+  dead one falls back to the terminal/chat mailbox; a failed dispatch send is
+  retried once on the terminal. Non-blocking alerts use Orca `status`
+  (stored, no reply), blocking alerts use `question`, and only
+  question/handoff deliveries are auto-replied on ack. Receipts record
+  `stored`/`held`; the dashboard shows “已入队” for held mail and the fallback
+  source.
 - **Blocking** alerts prevent `milestone_claim/complete/accept/reject` until
   acknowledged. Blocking questions gate the same operations from the Markdown
   question file.
 - **Expiry.** Blocking alerts expire after 45 minutes by default and escalate
   to `main`.
-- **Send ACL.** `plan → main` or `todo@same-repo`; `todo → plan@same-repo` or
-  `main`; `ops → main`; `main`/`user` may alert any agent. No role can message
-  `user`. Cross-repo traffic goes through `main`.
+- **Send ACL.** Strict when Orca is enabled: `plan → main` or
+  `todo`/`test@same-repo`; `todo`/`test → plan@same-repo`; `ops → main`;
+  `main`/`user` may alert any agent. A `todo`/`test -> main` message is allowed
+  only as a blocking or incident escalation. No role can message `user`.
+  Cross-repo traffic goes through `main`.
+- **Direct Orca CLI** is restricted for agents: only `worker_done`,
+  `orchestration reply/check` and read-only queries are allowed. Mutations
+  (`send` of other types, `worker-start/stop/release`, `worktree` changes,
+  `repo add`) must go through the mpt tools, so the strict ladder and approval
+  queue cannot be bypassed.
 - **Waking another agent.** An interactive Claude Code session cannot be
   injected with text from this process. Use the dashboard **relay station**: it
   groups pending alerts per recipient and generates a prompt with the bootstrap
@@ -600,7 +658,8 @@ mpt-workflow migrate                         # preview the 1.0 config migration
 mpt-workflow migrate --apply                 # add schema_version, drop machine-specific root
 mpt-workflow gc                              # dry run: list eligible state
 mpt-workflow gc --apply                      # retire processed messages above 1,000;
-                                             # clean old approvals/presence/locks
+                                             # clean old approvals/presence/locks and
+                                             # stale Orca bindings/reservations/outbox/lanes
 mpt-workflow gc --apply --max-messages 5000  # raise the message-count cap
 mpt-workflow gc --apply --evidence-days 90   # also delete full evidence logs older than 90 days
 ```
@@ -610,6 +669,9 @@ pending approvals. Messages are retired by total count: above `--max-messages`
 (default 1000), the oldest processed messages go first and unread/unacked ones
 are kept. Approvals and presence use `--older-than` (default 30 days); evidence
 logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
+The same cutoff retires terminal Orca bindings, unclaimed reservations, `orca/outbox`
+mail copies and released/failed lane records, plus stale per-session role
+leases (the current session is kept).
 
 ## MCP tools
 
@@ -626,7 +688,7 @@ logs are kept unless `--evidence-days` is set (the TODO keeps a truncated tail).
 | `commit_request` / `commit` | main, plan, todo, ops, user (root: main/user) | request approval, commit with it |
 | `agent_spawn` | main, plan, user | start a supervised Orca worker; main→plan/ops, plan→todo/test |
 | `agent_stop` | main, plan, user | stop a registered subordinate (main any, plan its todo/test) |
-| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; merge and release worktree lanes |
+| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; `refresh`/`reconcile` worker health; merge and release worktree lanes |
 | `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |

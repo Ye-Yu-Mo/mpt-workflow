@@ -7,6 +7,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Heterogeneous agent collaboration: Codex can act as `main` while Claude Code
+  or dsh act as development agents. `orca.spawn.agents` maps roles to Orca agent
+  ids (call-level `agent_spawn(agent=...)` wins; `orca.spawn.agent` remains the
+  fallback). `init` and lane worktree preparation write a managed `AGENTS.md`
+  rules block (excluded via `.git/info/exclude` by default), and the new
+  `mpt-workflow agent-setup` command prints copy-paste MCP registration snippets
+  for Codex (`~/.codex/config.toml`) and dsh (`@deepseek-ai/dsh-mcp-client`
+  profile patch) without editing user-global configs. In Orca terminals,
+  `ORCA_TERMINAL_HANDLE` / pane env is used as a stable session key so
+  `bootstrap` and the git pre-commit hook resolve the same role lease for
+  non-Claude agents. `doctor` reports missing `AGENTS.md` guides and the
+  configured agent map. See `docs/heterogeneous-agents.md`.
+- `docs/support-scope.md` now documents Codex and dsh as supported
+  collaborators with cooperative enforcement (MCP ACL, git pre-commit scope and
+  approval snapshots); Claude Code keeps full `PreToolUse` hook enforcement.
+
+### Changed
+
+- Out-of-order plans are first-class: `currentMilestone` now prefers active work
+  (`implementing` > `review` > `rejected` > `todo_ready` > planned with a TODO >
+  backlog) with PLAN order as the tie-break, instead of the numerically lowest
+  unfinished milestone. `next` surfaces **all** active milestones, so a
+  TODO-less planned row or an accepted-but-uncommitted milestone no longer
+  hides implementing/review work.
+- Pre-commit scope uses the lane's milestone when bound, otherwise the active
+  milestone whose `影响文件` list covers the staged files; a milestone with no
+  TODO can no longer silently disable the file-list check.
+- MCP `status` defaults to active/unfinished milestones; pass `full=true` to
+  expand the complete history. CLI `status` gains `--full`.
+- Orca mail is now liveness-aware: a dead/absent dispatch falls back to the
+  binding's terminal/chat mailbox, and a failed dispatch send retries the
+  terminal once. The delivery record keeps `fallback_from`, `held` and
+  `receipt` (stored/held), and `deliverPending` re-resolves the mailbox on each
+  retry instead of hammering a dead dispatch.
+- Non-blocking alerts are sent as Orca `status` (stored, no reply expected);
+  blocking alerts stay `question`, and only question/handoff deliveries are
+  auto-replied on ack. This removes the question-to-finished-dispatch failures
+  and the reply ceremony for routine alerts. The dashboard badge shows
+  “已入队” for held mail and the fallback source.
+- Worker lifecycle is now hybrid: `plan`/`ops`/`todo` stay open by default
+  (`test` is disposable per red/verify). In TDD, accept flips the lane to
+  `commit` and `next` asks plan to message the existing todo worker instead of
+  spawning a new commit worker.
+- `agent_stop`, `lane_release` and lane reuse release the settled Orca worker
+  (`worker-release`). `agent_status(refresh=true)` shows worker
+  state/liveness/attention/next; `agent_status(reconcile=true)` writes
+  failed/stopped workers back into the lane, alerts the parent and releases the
+  terminal. `doctor` summarizes attention/failed/reclaimable workers.
+- Multi-machine support: `orca.hosts` maps a repo to a paired Orca environment;
+  lanes/bindings/reservations record `environment`. Mail to a remote binding
+  uses `--on`, worktree/repo commands use `--environment`, and remote lane
+  liveness uses `worker-show --on`. The supported model is one control host plus
+  a shared workspace at the same absolute path (no independent-clone federation).
+- A half-migrated `doc_layout` is now readable: `status`/`next` merge TODO
+  files from both the configured and alternate layout (configured wins on a
+  duplicate milestone id), `todoPath` falls back to the alternate file when the
+  configured path is missing, and `doctor` reports `doc-layout-mixed`. This
+  fixes a moved TODO being shown as `planned` with a "rewrite TODO-M1"
+  suggestion.
+- `gc` now also retires terminal old Orca bindings, unclaimed reservations,
+  `orca/outbox` copies and released/failed lane records under the same
+  `--older-than` cutoff (dry-run by default). It also removes stale per-session
+  role leases, keeping the current session's lease.
+- `main` role rules and the Orca/main-intake skills now state **parallel-first**
+  (split by repo/impact files; serialize only real file/host/manifest
+  conflicts) and **session hygiene** (reconcile workers, close completed
+  terminals, run `gc --apply` at milestone/phase boundaries).
+- Orca-enabled workspaces now default to the **strict** message hierarchy even
+  when `program.yaml` has no `orca:` block: `todo`/`test -> plan@same-repo`,
+  `plan -> main` or `todo`/`test@same-repo`, `ops -> main`, cross-repo via
+  `main`. Only blocking/incident escalations may go `todo`/`test -> main`.
+  `orca.hierarchy: legacy` is the explicit opt-out.
+- `next` recommends `main` for pending commit approval; `user` is the explicit
+  exception path (production ops, protected paths, contract changes).
+- When Orca is enabled, `status` and `doctor` report the effective hierarchy;
+  `doctor` warns when it is `legacy`.
+
+### Security
+
+- Agent Bash and `evidence_run` refuse direct Orca CLI mutations. Agents may
+  only use `worker_done`, `orchestration reply/check` and read-only queries;
+  `send` of other types, `worker-start/stop/release`, `worktree` mutations and
+  `repo add` must go through the mpt tools. This keeps the strict ladder and
+  approval queue from being bypassed.
+
 ## [1.15.1] - 2026-12-11
 
 ### 1.15.1 — fixes

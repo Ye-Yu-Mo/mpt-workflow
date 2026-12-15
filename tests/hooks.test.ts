@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { loadConfig, saveConfig } from '../src/core/config.js';
+import { setRoleLease } from '../src/core/session.js';
 import { Workflow } from '../src/core/workflow.js';
 
 const CLI = path.resolve(process.cwd(), 'dist/cli.js');
@@ -95,6 +96,17 @@ test('installed pre-commit hook accepts a disjoint approval after HEAD moved', {
   assert.match(git(abs, ['show', 'HEAD:PLAN.md']), /plan note/);
 });
 
+test('pre-commit uses the milestone whose impact list covers the staged files', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { abs } = twoMilestoneFixture();
+  // M1 is implementing (would be current), but this change belongs to M2.
+  fs.writeFileSync(path.join(abs, 'src/b.rs'), 'b changed\n');
+  git(abs, ['add', '-A']);
+  git(abs, ['commit', '-qm', 'feat(M2): b'], { WF_ROLE: 'todo', WF_REPO: 'repo-a' });
+  assert.match(git(abs, ['log', '-1', '--format=%s']), /feat\(M2\): b/);
+});
+
 test('installed pre-commit hook blocks files outside the TODO list', {
   skip: !fs.existsSync(CLI),
 }, () => {
@@ -168,6 +180,42 @@ function hookStatus(
     const err = e as { status?: number; stderr?: string };
     return { status: err.status ?? -1, stderr: String(err.stderr ?? '') };
   }
+}
+
+function twoMilestoneFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-hook-multi-'));
+  const abs = path.join(root, 'repo-a');
+  fs.mkdirSync(path.join(abs, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(abs, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(abs, 'PLAN.md'),
+    '# PLAN: repo-a\n\n| M | 名称 |\n|---|---|\n| M1 | first |\n| M2 | second |\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'TODO-M1.md'),
+    '# TODO-M1: first\n\n> 状态：实现中\n\n- **影响文件**：\n  - `src/a.rs`\n\n## 验收标准\n\n- [ ] ok\n',
+  );
+  fs.writeFileSync(
+    path.join(abs, 'TODO-M2.md'),
+    '# TODO-M2: second\n\n> 状态：待验收\n\n- **影响文件**：\n  - `src/b.rs`\n\n## 验收标准\n\n- [ ] ok\n',
+  );
+  fs.writeFileSync(path.join(abs, 'src/a.rs'), 'a\n');
+  fs.writeFileSync(path.join(abs, 'src/b.rs'), 'b\n');
+  for (const args of [
+    ['init', '-q'],
+    ['config', 'user.email', 't@example.com'],
+    ['config', 'user.name', 't'],
+    ['add', '-A'],
+    ['commit', '-qm', 'init'],
+  ]) {
+    git(abs, args);
+  }
+  execFileSync(
+    process.execPath,
+    [CLI, 'init', '--root', root, '--repo', 'repo-a', '--install-hooks'],
+    { encoding: 'utf8' },
+  );
+  return { root, abs };
 }
 
 function twoRepoFixture() {
@@ -273,6 +321,88 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
   });
   assert.equal(rootCommit.status, 2);
   assert.match(rootCommit.stderr, /MCP/);
+});
+
+test('pretool blocks direct Orca mutations but allows worker_done/read', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  for (const command of [
+    'orca orchestration send --to dispatch:ctx_x --type question --subject x',
+    'orca orchestration send --to dispatch:ctx_x --type status --subject x',
+    'orca orchestration send --to dispatch:ctx_x --subject x',
+    '/opt/homebrew/bin/orca orchestration send --type handoff --subject x',
+    'orca orchestration worker-start --spec-file /tmp/x --worktree current --agent claude',
+    'orca orchestration worker-stop --dispatch ctx_x',
+    'orca orchestration worker-release --dispatch ctx_x',
+    'orca orchestration worker-keep-open --dispatch ctx_x',
+    'orca orchestration task-create --spec x',
+    'orca worktree create --repo id:r --name n',
+    'orca worktree rm --worktree path:/tmp/wt',
+    'orca worktree set --worktree active --workspace-status completed',
+    'orca repo add --path /tmp/repo',
+    'orca agent send abc hello',
+    'orca terminal send --terminal term_x hello',
+  ]) {
+    const r = hookStatus('todo', 'repo-a', a, 'Bash', { command });
+    assert.equal(r.status, 2, command);
+    assert.match(r.stderr, /direct Orca|Orca 变更/, command);
+  }
+  // main is bound by the same mutation boundary; the mpt tools are the path.
+  assert.equal(
+    hookStatus('main', null, root, 'Bash', {
+      command:
+        'orca orchestration worker-start --spec-file /tmp/x --worktree current --agent claude',
+    }).status,
+    2,
+  );
+
+  for (const command of [
+    'orca orchestration send --type worker_done --outcome succeeded --subject "done"',
+    'orca orchestration send --subject done --type=worker_done --outcome succeeded',
+    'orca orchestration check --peek --json',
+    'orca orchestration reply --id msg-1 --body "ok"',
+    'orca orchestration worker-list --json',
+    'orca orchestration worker-show --dispatch ctx_x --json',
+    'orca orchestration worker-read --dispatch ctx_x --json',
+    'orca worktree list --json',
+    'orca repo list --json',
+    'orca agent list --json',
+    'orca terminal list --json',
+    'orca status --json',
+    'orca skills get orca-cli',
+  ]) {
+    assert.equal(hookStatus('todo', 'repo-a', a, 'Bash', { command }).status, 0, command);
+  }
+});
+
+test('pretool checks real redirects but ignores heredoc code', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { a } = twoRepoFixture();
+  const heredoc = `cat > tests/generated.rs <<'EOF'
+fn f() -> Runtime {}
+fn g() => Result<BrokerAdapter, ThsMirrorOrder> {}
+let ok = filled > 0 && n >= 2;
+systemctl restart x
+git commit -m x
+orca orchestration send --type question
+EOF`;
+  assert.equal(hookStatus('test', 'repo-a', a, 'Bash', { command: heredoc }).status, 0, heredoc);
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', {
+      command: "bash <<'EOF'\ngit commit -m x\nEOF",
+    }).status,
+    2,
+  );
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', { command: 'echo x 2> src/lib.rs' }).status,
+    0,
+  );
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', { command: 'echo x > ../outside.txt' }).status,
+    2,
+  );
 });
 
 test('main may push and merge normally but not force-push', { skip: !fs.existsSync(CLI) }, () => {
@@ -773,4 +903,53 @@ test('plan can edit an accepted TODO whose checkboxes are ticked', {
     content,
   });
   assert.equal(r.status, 0, r.stderr);
+});
+
+test('pre-commit resolves the role lease from Orca terminal env (no Claude session id)', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, abs } = fixture();
+  const previous: Record<string, string | undefined> = {};
+  const setEnv = (vars: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(vars)) {
+      previous[k] = process.env[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  try {
+    setEnv({
+      WF_ROLE: undefined,
+      WF_REPO: undefined,
+      WF_SESSION: undefined,
+      CLAUDE_CODE_SESSION_ID: undefined,
+      MPT_NO_ORCA: '',
+      ORCA_TERMINAL_HANDLE: 'term_codex_main',
+      ORCA_AGENT_PANE: undefined,
+      ORCA_PANE_KEY: undefined,
+    });
+    setRoleLease(root, { role: 'todo', repo: 'repo-a' });
+    fs.writeFileSync(path.join(abs, 'src/extra.rs'), 'fn g() {}\n');
+    git(abs, ['add', '-A']);
+    const env = { ...process.env } as Record<string, string>;
+    try {
+      execFileSync('git', ['commit', '-qm', 'feat: extra'], {
+        cwd: abs,
+        encoding: 'utf8',
+        env,
+      });
+      assert.fail(
+        'pre-commit should have blocked the out-of-scope file via the Orca session lease',
+      );
+    } catch (e) {
+      const err = e as { status?: number; stderr?: string };
+      assert.equal(err.status, 1);
+      assert.match(String(err.stderr), /影响文件/);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

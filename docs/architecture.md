@@ -80,6 +80,16 @@ approval stays bound to exactly the tree the user reviewed.
 Transitions are implemented in `Workflow` (`src/core/workflow.ts`) and exposed by
 both MCP tools and the CLI, so there is one implementation.
 
+A repo may have several in-flight milestones, and PLAN order is a priority hint,
+not a numeric sequence. `currentMilestone` is the highest-priority unfinished
+milestone (`implementing` > `review` > `rejected` > `todo_ready` > planned with
+a TODO > planned backlog), tie-broken by PLAN order and then the milestone
+number. `next` surfaces **every** active milestone, so a TODO-less planned row
+or an accepted-but-uncommitted milestone cannot hide implementation work. The
+pre-commit scope check uses the lane's milestone when bound; otherwise it
+chooses the active milestone whose `影响文件` list covers the staged files, so a
+milestone without a TODO no longer silently disables the check.
+
 **Question**: `open → answered → closed`, or `canceled`; `applied` remains as a
 legacy derived state for hand-written files. The asker owns the final step:
 apply the answer to `PLAN.md`/`TODO-Mn.md`/`decisions`, then `close`; an
@@ -110,10 +120,23 @@ outside Orca the queue + dashboard relay behave exactly as before.
   results are stored on the message; failure falls back to the queue.
   `ack_message` calls `orca orchestration reply` for question deliveries. Do not
   long-poll `wait_message` in Orca mode: Orca wakes idle sessions.
+- **Heterogeneous agents.** Orca can launch different agent types (Claude Code,
+  Codex, dsh, ...). Roles are agent-agnostic: a role's agent id comes from
+  `agent_spawn(agent=...)` > `orca.spawn.agents[role]` > `orca.spawn.agent` >
+  `claude`. Claude Code gets `.mcp.json` + `PreToolUse` hooks; Codex and dsh get
+  a managed `AGENTS.md` block (written by `init`/lane preparation) and copy-paste
+  MCP snippets from `mpt-workflow agent-setup` (user-level configs are not
+  edited). Inside Orca, `ORCA_TERMINAL_HANDLE`/pane env is a stable session key
+  so `bootstrap` and the git pre-commit hook resolve the same role lease without
+  Claude Code's session id. Without Claude Code hooks, enforcement is the MCP
+  ACL + git pre-commit scope/ACL + approval snapshots (cooperative), not
+  tool-call interception.
 - **Delegation.** `main` spawns `plan`/`ops`; `plan` spawns `todo`/`test`.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
-  falls back to asking the parent. Long-lived plan/ops use `--keep-open`;
-  todo/test workers are disposable.
+  falls back to asking the parent. Long-lived plan/ops/todo use `--keep-open`;
+  `test` workers are disposable per phase. `agent_status(reconcile=true)`
+  writes failed/stopped worker state back into the lane, alerts the parent and
+  releases the settled terminal.
 - **TDD (1.14 default; non-ops milestones).** TDD is on by default for non-ops
   milestones. `orca.tdd: false` disables it, a TODO frontmatter `tdd: false`
   opts one milestone out, and ops repos are exempt. Plan spawns `test` (red),
@@ -139,6 +162,15 @@ outside Orca the queue + dashboard relay behave exactly as before.
   overlays lane state on canonical; `lane_merge`/`lane_release` finalize it.
   Approvals store the lane/worktree/branch and fail closed if the worktree or
   branch changed.
+
+**Multi-machine.** `orca.hosts` maps a repo to a paired Orca environment and
+each lane records its `environment`. Mail to a remote binding uses
+`--on <environment>`; worktree/worker commands use the server selector, and
+remote lane liveness is read with `worker-show --on`. The supported topology is
+one control host plus a shared workspace at the same absolute path: canonical
+state and `.workflow` stay on the control host, remote hosts run lane workers
+only. Independent clones/federated workspaces are out of scope until a remote
+state API exists.
 
 Lane runtime state lives under `.workflow/runtime/orca/` and
 `.workflow/runtime/lanes/`; it is not a second source of truth.
@@ -173,7 +205,17 @@ through the guarded path. The MCP process seeds its role/repo from
 `WF_ROLE`/`WF_REPO` (or `bootstrap`), requires `plan`/`todo` to stay inside the
 bound repo, and the hooks fail closed on an invalid role or malformed config.
 Agent Bash `git commit`/`git push` and CLI `approve`/`commit` are refused; an
-agent commits through the MCP tool after the human approval.
+agent commits through the MCP tool after main/user approval (main routinely
+self-approves; user handles exceptions).
+
+On Orca, messages and questions follow the **strict** ladder:
+`todo`/`test -> plan@same-repo`, `plan -> main` or `todo`/`test@same-repo`,
+`ops -> main`, and cross-repo traffic via `main`. A `todo`/`test -> main`
+message is allowed only as a blocking or incident escalation. Strict is the
+default whenever Orca is enabled; `orca.hierarchy: legacy` is the explicit
+opt-out. Direct Orca CLI mutations are refused for agents; only `worker_done`,
+`orchestration reply/check` and read-only queries are allowed, so the ladder
+and approval queue cannot be bypassed from Bash.
 
 The role is **self-declared**: the MCP process is per-session (stdio), so
 `bootstrap(role, repo)` scopes that process. It prevents accidental
@@ -219,7 +261,9 @@ it:
    through `ops_request`/`ops_apply`. `evidence_run` applies the same check.
    Exit code 2 blocks the call and feeds the reason back to the model.
 2. **git `pre-commit` hook**: checks staged files against the current
-   milestone's declared file list (only for the `todo` role) and the ACL. When
+   milestone's declared file list (only for the `todo` role) and the ACL.
+   This is the role-check backstop for Codex/dsh sessions that have no
+   `PreToolUse` hook; see [heterogeneous-agents.md](heterogeneous-agents.md). When
    the MCP commit runs, it sets `WF_APPROVAL_ID` and a temporary index; the hook
    then validates that the committed files are exactly the approved set and
    skips the committer's ACL. `WF_ALLOW_PATHS` can exempt individual paths;
@@ -284,11 +328,17 @@ JSON file per message, which keeps inspection and recovery trivial at this
 volume; a SQLite store would be a drop-in replacement behind the same interface
 if the volume ever justifies it.
 
-- **Send ACL** mirrors the role model: `todo@repo/Mn → plan@repo`,
-  `test@repo/Mn → plan@repo`, `todo/test → main` (strict: escalation only),
-  `plan → main`, `plan → todo/test@repo`, `main → ops`, `ops → main`; `main`,
-  `user` and `system` may alert any agent. No role may send to `user`;
-  user-addressed messages are rejected. Cross-repo traffic goes through `main`.
+- **Send ACL** mirrors the role model. With Orca enabled the default is strict:
+  `todo@repo/Mn → plan@repo`, `test@repo/Mn → plan@repo`, `plan → main`,
+  `plan → todo/test@repo`, `main → ops`, `ops → main`; `main`, `user` and
+  `system` may alert any agent. `todo`/`test → main` is allowed only as a
+  blocking or incident escalation. `orca.hierarchy: legacy` restores the old
+  direct-to-main rule. No role may send to `user`; user-addressed messages are
+  rejected. Cross-repo traffic goes through `main`.
+- **Direct Orca CLI** is limited for agents to `worker_done`,
+  `orchestration reply/check` and read-only queries. `send` of any other type,
+  `worker-start/stop/release`, `worktree` mutations and `repo add` are refused
+  by the Bash hook and by `evidence_run`; the mpt tools are the only path.
 - **One kind.** `send_message`/`broadcast` accept only `alert`. Workflow
   transitions do not emit messages.
 - **Idempotency** is keyed by an explicit `idempotency_key`.
@@ -297,6 +347,13 @@ if the volume ever justifies it.
   transitions independently of messages.
 - **Expiry** is lazy: evaluated on `status`/`inbox`/`next`/`bootstrap`/`wait`.
   Expired blockers produce an escalation alert to `main`.
+- **Orca delivery is liveness-aware.** The mailbox is resolved before each send:
+  a live supervised dispatch wins; a dead/absent dispatch falls back to the
+  binding's terminal or chat mailbox, and a failed dispatch send retries the
+  terminal once. The delivery record keeps `fallback_from`, `held` and
+  `receipt` (stored/held). Non-blocking alerts use Orca `status` (stored, no
+  reply); blocking alerts use `question`; only question/handoff deliveries are
+  auto-replied on ack. `deliverPending` re-resolves the mailbox on each retry.
 - **Wake-up** is best-effort: a SessionStart hook injects unread/blocking
   summaries, and agents can long-poll with `wait_message`. Message delivery
   never depends on a wake-up succeeding.

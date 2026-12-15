@@ -27,8 +27,8 @@ output is human-facing and may be reworded; agents must not parse it.
 
 | Tool | Roles | Input fields |
 |---|---|---|
-| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `takeover`, `reservation` |
-| `status` | all | `repo` |
+| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `environment`, `takeover`, `reservation` |
+| `status` | all | `repo`, `full` |
 | `next` | all | — |
 | `doctor` | all | — |
 | `questions` | all | `to`, `status`, `blocking`, `all` |
@@ -64,9 +64,9 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
-| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note` |
+| `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note`, `environment` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
-| `agent_status` | all | `refresh` |
+| `agent_status` | all | `refresh`, `reconcile` |
 | `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force` |
 | `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
 
@@ -127,13 +127,15 @@ orca?:                     # optional; Orca control-plane integration
   enabled?: auto | true | false
   cli?: string
   environment?: string     # default local
+  hosts?: Record<string, string>  # per-repo environment/host override
   hierarchy?: strict | legacy
   lanes?: boolean
   lanes_for_ops?: boolean
   auto_add_repos?: boolean
   tdd?: boolean            # default true in 1.14; false disables the TDD flow
   session_names?: boolean   # default true; rename Orca terminal tabs on bootstrap/spawn
-  spawn?: { agent?: string; plan?: worker|agent; ops?: worker|agent;
+  spawn?: { agent?: string; agents?: Record<role, string>;
+            plan?: worker|agent; ops?: worker|agent;
             todo?: worker|lane; worktree?: current|lane; keep_open?: boolean;
             timeout_ms?: number }
   mail?: { type?: question|handoff|status; priority_blocking?: high|urgent;
@@ -141,9 +143,22 @@ orca?:                     # optional; Orca control-plane integration
   timeout_ms?: number
 ```
 
-`orca.timeout_ms` bounds Orca CLI calls. `spawn.timeout_ms` and
+`orca.timeout_ms` bounds Orca CLI calls. `spawn.agents` (additive, optional)
+maps roles (`main`, `plan`, `todo`, `test`, `ops`) to Orca agent ids; a
+call-level `agent_spawn(agent=...)` overrides it and `spawn.agent` remains the
+fallback. `spawn.timeout_ms` and
 `mail.timeout_ms` are accepted by the normalizer but are not currently read;
 they are reserved for later use.
+
+When Orca is enabled, `hierarchy` defaults to `strict` even if the `orca:`
+block is absent; `hierarchy: legacy` is the explicit opt-out. Strict means
+`todo`/`test -> plan@same-repo`, `plan -> main` or `todo`/`test@same-repo`,
+`ops -> main`, and cross-repo via `main`; only blocking/incident escalations
+may go `todo`/`test -> main`. Direct Orca CLI mutations from agent sessions
+(other than `worker_done`, `orchestration reply/check` and read-only queries)
+are refused by the hooks and by `evidence_run`; the mpt tools are the only
+mutation path. Routine commit/ops approvals are `main`'s by default (including
+self-approval); `user` is the exception path.
 
 - `root` is runtime state, not configuration; it is not written back.
 - Unknown keys and hand-written comments are preserved on mutation.
@@ -199,7 +214,7 @@ Commands, positional arguments and flags are frozen:
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
 `approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
 `commit`, `role`, `orca` (`orca status`, `orca stop`,
-`orca lane list|merge|release`), `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
+`orca lane list|merge|release`), `agent-setup`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.
 
 `migrate` accepts `--docs` in addition to `--apply`: it previews or applies the

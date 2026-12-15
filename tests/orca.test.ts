@@ -77,17 +77,35 @@ if (args[0] === 'repo' && args[1] === 'list') {
   out({ ok: true, result: { repos: [{ id: 'orca-repo-1', path: process.env.FAKE_REPO_PATH }] } });
 }
 if (args[0] === 'orchestration' && args[1] === 'send') {
-  out({ ok: true, result: { messageId: 'orca-msg-1' } });
+  const to = after('--to') || '';
+  if (process.env.FAKE_FAIL_DISPATCH === '1' && to.startsWith('dispatch:')) {
+    process.stderr.write('error: dispatch_inactive: Dispatch is completed');
+    process.exit(1);
+  }
+  if (process.env.FAKE_SEND_FAIL) {
+    process.stderr.write(process.env.FAKE_SEND_FAIL);
+    process.exit(1);
+  }
+  const result = { messageId: 'orca-msg-1' };
+  if (process.env.FAKE_SEND_HELD) result.warnings = [{ code: 'recipient_delivery_held' }];
+  out({ ok: true, result });
 }
 if (args[0] === 'orchestration' && args[1] === 'reply') out({ ok: true });
 if (args[0] === 'orchestration' && args[1] === 'worker-start') {
   out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term_fake_1' } } } });
 }
 if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
-if (args[0] === 'orchestration' && args[1] === 'worker-show') out({ ok: true, result: { worker: { state: process.env.FAKE_WORKER_STATE || 'stopped' } } });
+if (args[0] === 'orchestration' && args[1] === 'worker-show') {
+  const d = after('--dispatch');
+  const live = (process.env.FAKE_LIVE_DISPATCH || '').split(',').filter(Boolean).includes(d);
+  out({ ok: true, result: { worker: { state: live ? 'working' : (process.env.FAKE_WORKER_STATE || 'stopped'), liveness: live ? 'live' : 'unverifiable' } } });
+}
 if (args[0] === 'terminal' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
 if (args[0] === 'chat' && args[1] === 'rename') out({ ok: true, result: { renamed: true } });
-if (args[0] === 'orchestration' && args[1] === 'worker-list') out({ ok: true, result: { workers: [] } });
+if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+  out({ ok: true, result: { workers: process.env.FAKE_WORKERS ? JSON.parse(process.env.FAKE_WORKERS) : [] } });
+}
+if (args[0] === 'orchestration' && args[1] === 'worker-release') out({ ok: true, result: { released: true } });
 if (args[0] === 'worktree' && args[1] === 'create') {
   out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
 }
@@ -366,6 +384,175 @@ test('Orca identity and mail use the fake CLI without shell interpolation', asyn
   );
 });
 
+test('mail falls back to the terminal when the dispatch is dead', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_LIVE_DISPATCH: 'other-live',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        dispatch: 'd-dead',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.mailbox, 'term_live');
+      const calls = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      const send = calls.find((a) => a[0] === 'orchestration' && a[1] === 'send');
+      assert.equal(send?.[send.indexOf('--to') + 1], 'term_live');
+      assert.equal(send?.[send.indexOf('--type') + 1], 'status');
+    },
+  );
+});
+
+test('mail prefers a live dispatch and uses question for blocking alerts', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_LIVE_DISPATCH: 'd-live',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        dispatch: 'd-live',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'blocked',
+        blocking: true,
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.mailbox, 'dispatch:d-live');
+      const calls = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      const send = calls.find((a) => a[0] === 'orchestration' && a[1] === 'send');
+      assert.equal(send?.[send.indexOf('--to') + 1], 'dispatch:d-live');
+      assert.equal(send?.[send.indexOf('--type') + 1], 'question');
+    },
+  );
+});
+
+test('a failed dispatch send falls back to the terminal mailbox', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_LIVE_DISPATCH: 'd-live',
+      FAKE_FAIL_DISPATCH: '1',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        dispatch: 'd-live',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.mailbox, 'term_live');
+      assert.equal(delivery?.fallback_from, 'dispatch:d-live');
+      assert.match(delivery?.error ?? '', /dispatch_inactive/);
+    },
+  );
+});
+
+test('held receipts are recorded and status mail is not auto-replied', async () => {
+  const { root, repoAbs } = repoFixture();
+  const log = path.join(root, 'orca.log');
+  const cli = fakeOrca(root);
+  await withEnvAsync(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      ORCA_TERMINAL_HANDLE: undefined,
+      FAKE_ORCA_LOG: log,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_SEND_HELD: '1',
+    },
+    async () => {
+      const wf = new Workflow(root);
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_live',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'status',
+      });
+      const delivery = wf.deliverMessage(message);
+      assert.equal(delivery?.state, 'delivered');
+      assert.equal(delivery?.held, true);
+      assert.equal(delivery?.receipt, 'held');
+      const stored = wf.msgs.get(message.id);
+      assert.ok(stored);
+      stored.ack_note = 'handled';
+      assert.equal(wf.replyDelivery(stored), false);
+      const calls = fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l).args as string[]);
+      assert.equal(
+        calls.some((a) => a[0] === 'orchestration' && a[1] === 'reply'),
+        false,
+      );
+    },
+  );
+});
+
 test('agent_spawn authority and dry-run brief', () => {
   const { root, repoAbs } = repoFixture();
   const cli = fakeOrca(root);
@@ -531,7 +718,14 @@ test('test role writes tests but not source, and TDD hands the lane over', async
           .programStatus()
           .next.map((n) => n.action)
           .join('\n'),
-        /spawn todo（commit）/,
+        /请 todo 提交/,
+      );
+      assert.match(
+        wf
+          .programStatus()
+          .next.map((n) => n.action)
+          .join('\n'),
+        /评审并 commit/,
       );
       const commit = wf.spawnAgent({
         caller: { role: 'plan', repo: 'repo-a' },
@@ -925,6 +1119,10 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       const rename = calls.find((c) => c.args[0] === 'terminal' && c.args[1] === 'rename');
       assert.ok(rename, 'spawn names the worker tab');
       assert.equal(rename?.args[rename.args.indexOf('--title') + 1], 'repo-a · todo · M1');
+      const start = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-start',
+      );
+      assert.ok(start?.args.includes('--keep-open'), 'todo is long-lived for its lane');
 
       const stopped = wf.agentStop({
         caller: { role: 'main' },
@@ -933,6 +1131,164 @@ test('agent_spawn creates a lane and starts a fake worker; agent_stop stops it',
       });
       assert.equal(stopped.stopped, true);
       assert.equal(wf.lanes.get(res.lane!.lane_id)?.state, 'stopped');
+      const afterStop = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const release = afterStop.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-release',
+      );
+      assert.ok(release, 'agent_stop releases the settled worker');
+      assert.equal(release?.args[release.args.indexOf('--dispatch') + 1], 'd-fake-1');
+    },
+  );
+});
+
+test('multi-machine environment flows to worktree, worker and mail commands', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-calls.jsonl');
+  const laneAbs = path.join(root, 'remote-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'remote-lane', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
+    },
+    () => {
+      const wf = new Workflow(root);
+      if (wf.cfg.orca) wf.cfg.orca.tdd = false;
+      const res = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        environment: 'vps-1',
+      });
+      assert.equal(res.lane?.environment, 'vps-1');
+      assert.equal(res.reservation.environment, 'vps-1');
+
+      wf.registerBinding({
+        actor: { role: 'plan', repo: 'repo-a' },
+        mailbox: 'term_plan',
+        environment: 'vps-1',
+        session: 'sess-plan',
+      });
+      const { message } = wf.msgs.send({
+        from: { role: 'todo', repo: 'repo-a' },
+        to: { role: 'plan', repo: 'repo-a' },
+        kind: 'alert',
+        subject: 'remote',
+      });
+      assert.equal(wf.deliverMessage(message)?.state, 'delivered');
+
+      wf.agentStop({ caller: { role: 'main' }, laneId: res.lane!.lane_id });
+
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const worktree = calls.find((c) => c.args[0] === 'worktree' && c.args[1] === 'create');
+      assert.equal(worktree?.args[worktree.args.indexOf('--environment') + 1], 'vps-1');
+      const start = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-start',
+      );
+      assert.equal(start?.args[start.args.indexOf('--on') + 1], 'vps-1');
+      const send = calls.find((c) => c.args[0] === 'orchestration' && c.args[1] === 'send');
+      assert.equal(send?.args[send.args.indexOf('--on') + 1], 'vps-1');
+      assert.equal(send?.args.includes('--environment'), false);
+      const stop = calls.find((c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-stop');
+      assert.equal(stop?.args[stop.args.indexOf('--on') + 1], 'vps-1');
+      const release = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-release',
+      );
+      assert.equal(release?.args[release.args.indexOf('--on') + 1], 'vps-1');
+    },
+  );
+});
+
+test('agent_status(reconcile) marks a failed worker and releases it', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-calls.jsonl');
+  const laneAbs = path.join(root, 'fake-lane-reconcile');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'fake-lane-reconcile', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
+      FAKE_WORKERS: JSON.stringify([
+        {
+          dispatchId: 'd-fake-1',
+          state: 'failed',
+          liveness: 'exited',
+          attention: ['failure'],
+          lastError: 'The worker agent exited',
+          next: 'orca orchestration worker-release --dispatch d-fake-1',
+          terminalState: 'reclaimable',
+        },
+        {
+          dispatchId: 'd-orphan',
+          state: 'failed',
+          liveness: 'exited',
+          attention: ['failure'],
+          lastError: 'orphan worker exited',
+          next: 'orca orchestration worker-release --dispatch d-orphan',
+          terminalState: 'reclaimable',
+        },
+      ]),
+    },
+    () => {
+      const wf = new Workflow(root);
+      if (wf.cfg.orca) wf.cfg.orca.tdd = false;
+      const res = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+      });
+      assert.ok(res.lane);
+      const text = wf.agentStatus(true, true);
+      assert.match(text, /Reconciled: .*failed/);
+      assert.equal(wf.lanes.get(res.lane!.lane_id)?.state, 'failed');
+      assert.match(wf.lanes.get(res.lane!.lane_id)?.error ?? '', /agent exited/);
+      const alerts = wf.msgs.forActor({ role: 'plan', repo: 'repo-a' });
+      assert.ok(
+        alerts.some((m) => /d-fake-1/.test(m.body) && /failure/.test(m.body)),
+        'parent gets a failure alert',
+      );
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.args[0] === 'orchestration' &&
+            c.args[1] === 'worker-release' &&
+            c.args[c.args.indexOf('--dispatch') + 1] === 'd-fake-1',
+        ),
+        'failed worker is released',
+      );
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.args[0] === 'orchestration' &&
+            c.args[1] === 'worker-release' &&
+            c.args[c.args.indexOf('--dispatch') + 1] === 'd-orphan',
+        ),
+        'orphan reclaimable worker is released',
+      );
+      assert.match(text, /orphan workers released: 1/);
     },
   );
 });
@@ -1458,4 +1814,67 @@ test('orca.session_names=false disables session renaming', () => {
   assert.equal(out, false);
   assert.ok(!fs.existsSync(log));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('orca.spawn.agents selects per-role agent ids and call override wins', () => {
+  const { root, repoAbs } = repoFixture();
+  const cfg = loadConfig(root);
+  assert.ok(cfg);
+  cfg.orca = {
+    ...(cfg.orca || {}),
+    enabled: true,
+    tdd: false,
+    spawn: {
+      agent: 'claude',
+      agents: { main: 'codex', plan: 'codex', todo: 'dsh', test: 'claude' },
+    },
+  };
+  saveConfig(root, cfg);
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-agent-map.jsonl');
+  const laneAbs = path.join(root, 'agent-map-lane');
+  git(repoAbs, ['worktree', 'add', '-q', '-b', 'agent-map-lane', laneAbs, 'HEAD']);
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_WORKTREE_PATH: laneAbs,
+      FAKE_ORCA_LOG: callLog,
+    },
+    () => {
+      const wf = new Workflow(root);
+      const plan = wf.spawnAgent({
+        caller: { role: 'main' },
+        role: 'plan',
+        repoId: 'repo-a',
+        dryRun: true,
+      });
+      assert.equal(plan.agent, 'codex');
+      const override = wf.spawnAgent({
+        caller: { role: 'main' },
+        role: 'plan',
+        repoId: 'repo-a',
+        agent: 'claude',
+        dryRun: true,
+      });
+      assert.equal(override.agent, 'claude');
+      const todo = wf.spawnAgent({
+        caller: { role: 'plan', repo: 'repo-a' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+      });
+      assert.equal(todo.agent, 'dsh');
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const start = calls.find(
+        (c) => c.args[0] === 'orchestration' && c.args[1] === 'worker-start',
+      );
+      assert.equal(start?.args[start.args.indexOf('--agent') + 1], 'dsh');
+    },
+  );
 });

@@ -114,6 +114,85 @@ test('gc apply deletes only eligible state', () => {
   assert.ok(r.runtimeBytesAfter <= r.runtimeBytesBefore);
 });
 
+test('gc retires old Orca bindings, reservations, outbox and released lanes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-gc-orca-'));
+  const rt = runtimeDir(root);
+  const agentsFile = path.join(rt, 'orca/agents.json');
+  writeJson(agentsFile, {
+    agents: {
+      'todo@repo-a': { state: 'stopped', last_seen: OLD },
+      'plan@repo-a': { state: 'working', last_seen: OLD, dispatch: 'd-live' },
+      'plan@repo-b': { state: 'bound', last_seen: OLD },
+    },
+    reservations: {
+      'res-old': { created_at: OLD },
+      'res-new': { created_at: NOW, claimed_at: NOW },
+    },
+  });
+  const outbox = path.join(rt, 'orca/outbox');
+  fs.mkdirSync(outbox, { recursive: true });
+  const oldMail = path.join(outbox, 'mail-old.md');
+  const newMail = path.join(outbox, 'mail-new.md');
+  fs.writeFileSync(oldMail, 'old');
+  fs.writeFileSync(newMail, 'new');
+  const oldDate = new Date(OLD);
+  fs.utimesSync(oldMail, oldDate, oldDate);
+
+  const lanes = path.join(rt, 'lanes');
+  writeJson(path.join(lanes, 'repo-a-M1-old.json'), {
+    lane_id: 'repo-a-M1-old',
+    state: 'released',
+    updated_at: OLD,
+  });
+  fs.mkdirSync(path.join(lanes, 'repo-a-M1-old'), { recursive: true });
+  writeJson(path.join(lanes, 'repo-a-M1-active.json'), {
+    lane_id: 'repo-a-M1-active',
+    state: 'active',
+    updated_at: OLD,
+  });
+
+  const dry = runGc(root, { olderThanDays: 30, apply: false });
+  assert.deepEqual(dry.orca.bindings, ['todo@repo-a']);
+  assert.deepEqual(dry.orca.reservations, ['res-old']);
+  assert.equal(dry.orca.outbox.length, 1);
+  assert.equal(dry.orca.lanes.length, 1);
+  assert.ok(fs.existsSync(oldMail));
+
+  const applied = runGc(root, { olderThanDays: 30, apply: true });
+  assert.equal(applied.apply, true);
+  const doc = JSON.parse(fs.readFileSync(agentsFile, 'utf8')) as {
+    agents: Record<string, unknown>;
+    reservations: Record<string, unknown>;
+  };
+  assert.ok(!doc.agents['todo@repo-a']);
+  assert.ok(doc.agents['plan@repo-a']);
+  assert.ok(doc.agents['plan@repo-b'], 'a manual no-dispatch binding is kept');
+  assert.ok(!doc.reservations['res-old']);
+  assert.ok(doc.reservations['res-new']);
+  assert.ok(!fs.existsSync(oldMail));
+  assert.ok(fs.existsSync(newMail));
+  assert.ok(!fs.existsSync(path.join(lanes, 'repo-a-M1-old.json')));
+  assert.ok(!fs.existsSync(path.join(lanes, 'repo-a-M1-old')));
+  assert.ok(fs.existsSync(path.join(lanes, 'repo-a-M1-active.json')));
+});
+
+test('gc retires stale session leases and keeps the new one', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-gc-sessions-'));
+  const dir = path.join(runtimeDir(root), 'sessions');
+  const oldLease = path.join(dir, 'aaaaaaaaaaaaaaaa.json');
+  const newLease = path.join(dir, 'bbbbbbbbbbbbbbbb.json');
+  writeJson(oldLease, { role: 'plan', repo: 'repo-a', at: OLD });
+  writeJson(newLease, { role: 'todo', repo: 'repo-a', at: NOW });
+
+  const dry = runGc(root, { olderThanDays: 30, apply: false });
+  assert.equal(dry.sessions.total, 2);
+  assert.deepEqual(dry.sessions.removable, [oldLease]);
+
+  runGc(root, { olderThanDays: 30, apply: true });
+  assert.ok(!fs.existsSync(oldLease));
+  assert.ok(fs.existsSync(newLease));
+});
+
 test('gc keeps processed messages while the store is under the count cap', () => {
   const { root, msgDir } = fixture();
   const r = runGc(root, { maxMessages: 10, olderThanDays: 30, apply: true });

@@ -3,7 +3,14 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { normalizeDocLayout } from './doc-layout.js';
 import { ensureDir, exists, isDir, readText, realPath, writeAtomic } from './fsutil.js';
-import type { OrcaConfig, ProgramConfig, RepoConfig } from './types.js';
+import {
+  type OrcaConfig,
+  type ProgramConfig,
+  type RepoConfig,
+  SPAWN_AGENT_ROLES,
+  type SpawnAgentMap,
+  type SpawnAgentRole,
+} from './types.js';
 
 export const WORKFLOW_DIR = '.workflow';
 export const CONFIG_FILE = 'program.yaml';
@@ -60,6 +67,21 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
   const mail = cfg.mail && typeof cfg.mail === 'object' ? cfg.mail : {};
   const enabled = cfg.enabled === false ? false : cfg.enabled === true ? true : 'auto';
   const hierarchy = cfg.hierarchy === 'legacy' ? 'legacy' : 'strict';
+  const hosts: Record<string, string> = {};
+  if (cfg.hosts && typeof cfg.hosts === 'object' && !Array.isArray(cfg.hosts)) {
+    for (const [repo, env] of Object.entries(cfg.hosts)) {
+      if (typeof env === 'string' && env.trim()) hosts[repo] = env.trim();
+    }
+  }
+  const agents: SpawnAgentMap = {};
+  const rawAgents =
+    spawn.agents && typeof spawn.agents === 'object' && !Array.isArray(spawn.agents)
+      ? (spawn.agents as Record<string, unknown>)
+      : {};
+  for (const role of SPAWN_AGENT_ROLES) {
+    const value = rawAgents[role];
+    if (typeof value === 'string' && value.trim()) agents[role] = value.trim();
+  }
   return {
     enabled,
     cli: typeof cfg.cli === 'string' && cfg.cli.trim() ? cfg.cli.trim() : undefined,
@@ -67,6 +89,7 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
       typeof cfg.environment === 'string' && cfg.environment.trim()
         ? cfg.environment.trim()
         : 'local',
+    hosts: Object.keys(hosts).length ? hosts : undefined,
     hierarchy,
     lanes: typeof cfg.lanes === 'boolean' ? cfg.lanes : true,
     lanes_for_ops: typeof cfg.lanes_for_ops === 'boolean' ? cfg.lanes_for_ops : false,
@@ -75,6 +98,7 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
     session_names: typeof cfg.session_names === 'boolean' ? cfg.session_names : true,
     spawn: {
       agent: typeof spawn.agent === 'string' && spawn.agent.trim() ? spawn.agent.trim() : 'claude',
+      agents: Object.keys(agents).length ? agents : undefined,
       plan: spawn.plan === 'agent' ? 'agent' : 'worker',
       ops: spawn.ops === 'agent' ? 'agent' : 'worker',
       todo: spawn.todo === 'worker' ? 'worker' : 'lane',
@@ -92,6 +116,20 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
     timeout_ms:
       typeof cfg.timeout_ms === 'number' && cfg.timeout_ms > 0 ? cfg.timeout_ms : undefined,
   };
+}
+
+/** Pick the Orca agent id for a role: call override > role map > default agent. */
+export function resolveSpawnAgent(
+  role: SpawnAgentRole,
+  explicit: string | undefined,
+  cfg?: OrcaConfig,
+): string {
+  const override = explicit?.trim();
+  if (override) return override;
+  const mapped = cfg?.spawn?.agents?.[role]?.trim();
+  if (mapped) return mapped;
+  const fallback = cfg?.spawn?.agent?.trim();
+  return fallback || 'claude';
 }
 
 export function normalizeConfig(cfg: ProgramConfig, root: string): ProgramConfig {
@@ -215,6 +253,7 @@ export interface LanePointer {
   actor: string;
   worktree_id?: string;
   branch?: string;
+  environment?: string;
 }
 
 /**

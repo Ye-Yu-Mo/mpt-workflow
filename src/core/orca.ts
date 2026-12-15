@@ -53,6 +53,8 @@ export interface Reservation {
   parent?: string;
   dispatch?: string;
   mailbox?: string;
+  /** Orca environment/host for the worker (default: local). */
+  environment?: string;
   created_at: string;
   claimed_at?: string;
 }
@@ -418,6 +420,8 @@ export interface OrcaMailInput {
   taskId?: string;
   dispatchId?: string;
   forMessage?: string;
+  /** Target Orca environment/host; non-local uses `--on`. */
+  environment?: string;
   cfg?: OrcaConfig;
   timeoutMs?: number;
 }
@@ -442,11 +446,12 @@ function writeBodyFile(root: string, prefix: string, body: string): string {
 
 export function sendOrcaMail(input: OrcaMailInput): OrcaMailResult {
   const bodyFile = writeBodyFile(input.root, 'mail', input.body);
-  const args = [
-    'orchestration',
-    'send',
-    '--environment',
-    input.cfg?.environment || 'local',
+  const env = input.environment || input.cfg?.environment || 'local';
+  const args = ['orchestration', 'send'];
+  // Paired servers use `--on` for mail; local keeps the explicit environment.
+  if (env && env !== 'local') args.push('--on', env);
+  else args.push('--environment', 'local');
+  args.push(
     '--to',
     input.to,
     '--type',
@@ -456,7 +461,7 @@ export function sendOrcaMail(input: OrcaMailInput): OrcaMailResult {
     '--body-file',
     bodyFile,
     '--json',
-  ];
+  );
   if (input.priority) args.push('--priority', input.priority);
   if (input.threadId) args.push('--thread-id', input.threadId);
   if (input.taskId) args.push('--task-id', input.taskId);
@@ -504,10 +509,13 @@ export function ensureOrcaRepo(input: {
   canonical: string;
   cfg?: OrcaConfig;
   explicitId?: string;
+  environment?: string;
   timeoutMs?: number;
 }): { id?: string; error?: string; raw?: unknown } {
   if (input.explicitId) return { id: input.explicitId };
-  const list = runOrca(['repo', 'list', '--json'], {
+  const envArgs =
+    input.environment && input.environment !== 'local' ? ['--environment', input.environment] : [];
+  const list = runOrca(['repo', 'list', ...envArgs, '--json'], {
     cfg: input.cfg,
     timeoutMs: input.timeoutMs,
   });
@@ -524,7 +532,7 @@ export function ensureOrcaRepo(input: {
   if (!(input.cfg?.auto_add_repos ?? true)) {
     return { error: `Orca 未注册仓库 ${input.canonical}；先运行 orca repo add --path ...` };
   }
-  const added = runOrca(['repo', 'add', '--path', input.canonical, '--json'], {
+  const added = runOrca(['repo', 'add', '--path', input.canonical, ...envArgs, '--json'], {
     cfg: input.cfg,
     timeoutMs: input.timeoutMs,
   });
@@ -542,13 +550,16 @@ export function createLaneWorktree(input: {
   name: string;
   baseBranch: string;
   branch: string;
+  environment?: string;
   cfg?: OrcaConfig;
   timeoutMs?: number;
 }): { worktree?: OrcaWorktree; error?: string; raw?: unknown; failedStage?: string } {
+  const environment = input.environment || input.cfg?.environment || 'local';
   const repo = ensureOrcaRepo({
     canonical: input.canonical,
     cfg: input.cfg,
     explicitId: input.repoId,
+    environment,
     timeoutMs: input.timeoutMs,
   });
   if (!repo.id) return { error: repo.error || '无法注册 Orca 仓库', raw: repo.raw };
@@ -557,7 +568,7 @@ export function createLaneWorktree(input: {
       'worktree',
       'create',
       '--environment',
-      input.cfg?.environment || 'local',
+      environment,
       '--repo',
       `id:${repo.id}`,
       '--name',
@@ -617,14 +628,16 @@ export function startWorker(input: {
   /** Terminal tab title applied after start (creation flags are rejected for
    *  existing worktrees, so this uses `terminal rename`). */
   displayName?: string;
+  /** Orca environment/host; non-local uses `--on`. */
+  environment?: string;
   cfg?: OrcaConfig;
   timeoutMs?: number;
 }): { worker?: OrcaWorkerStart; error?: string; raw?: unknown; failedStage?: string } {
-  const args = [
-    'orchestration',
-    'worker-start',
-    '--environment',
-    input.cfg?.environment || 'local',
+  const env = input.environment || input.cfg?.environment || 'local';
+  const args = ['orchestration', 'worker-start'];
+  if (env && env !== 'local') args.push('--on', env);
+  else args.push('--environment', 'local');
+  args.push(
     '--spec-file',
     input.specFile,
     '--worktree',
@@ -632,7 +645,7 @@ export function startWorker(input: {
     '--agent',
     input.agent,
     '--json',
-  ];
+  );
   if (input.keepOpen) args.push('--keep-open');
   if (input.model) {
     args.push('--model', input.model);
@@ -730,15 +743,30 @@ export function renameChat(
   return { ok: res.ok, error: res.ok ? undefined : res.error };
 }
 
+function workerEnvArgs(environment?: string): string[] {
+  return environment && environment !== 'local' ? ['--on', environment] : [];
+}
+
 export function stopWorker(
   _root: string,
   dispatch: string,
   cfg?: OrcaConfig,
+  environment?: string,
 ): { ok: boolean; error?: string; raw?: unknown } {
-  const res = runOrca(['orchestration', 'worker-stop', '--dispatch', dispatch, '--json'], {
-    cfg,
-    timeoutMs: orcaConfigTimeout(cfg),
-  });
+  const res = runOrca(
+    [
+      'orchestration',
+      'worker-stop',
+      '--dispatch',
+      dispatch,
+      ...workerEnvArgs(environment),
+      '--json',
+    ],
+    {
+      cfg,
+      timeoutMs: orcaConfigTimeout(cfg),
+    },
+  );
   return { ok: res.ok, error: res.ok ? undefined : res.error, raw: res.json };
 }
 
@@ -746,27 +774,52 @@ export function releaseWorker(
   _root: string,
   dispatch: string,
   cfg?: OrcaConfig,
+  environment?: string,
 ): { ok: boolean; error?: string; raw?: unknown } {
-  const res = runOrca(['orchestration', 'worker-release', '--dispatch', dispatch, '--json'], {
-    cfg,
-    timeoutMs: orcaConfigTimeout(cfg),
-  });
+  const res = runOrca(
+    [
+      'orchestration',
+      'worker-release',
+      '--dispatch',
+      dispatch,
+      ...workerEnvArgs(environment),
+      '--json',
+    ],
+    {
+      cfg,
+      timeoutMs: orcaConfigTimeout(cfg),
+    },
+  );
   return { ok: res.ok, error: res.ok ? undefined : res.error, raw: res.json };
 }
 
 export function showWorker(
   dispatch: string,
   cfg?: OrcaConfig,
+  environment?: string,
 ): { ok: boolean; json?: unknown; error?: string } {
-  const res = runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'], {
-    cfg,
-    timeoutMs: orcaConfigTimeout(cfg),
-  });
+  const res = runOrca(
+    [
+      'orchestration',
+      'worker-show',
+      '--dispatch',
+      dispatch,
+      ...workerEnvArgs(environment),
+      '--json',
+    ],
+    {
+      cfg,
+      timeoutMs: orcaConfigTimeout(cfg),
+    },
+  );
   return { ok: res.ok, json: res.json, error: res.ok ? undefined : res.error };
 }
 
-export function listWorkers(cfg?: OrcaConfig): { ok: boolean; json?: unknown; error?: string } {
-  const res = runOrca(['orchestration', 'worker-list', '--json'], {
+export function listWorkers(
+  cfg?: OrcaConfig,
+  environment?: string,
+): { ok: boolean; json?: unknown; error?: string } {
+  const res = runOrca(['orchestration', 'worker-list', ...workerEnvArgs(environment), '--json'], {
     cfg,
     timeoutMs: orcaConfigTimeout(cfg),
   });
@@ -793,6 +846,7 @@ export function writeLaneIdentity(input: {
   actor: string;
   worktreeId?: string;
   branch?: string;
+  environment?: string;
 }): void {
   writeRootPointer(input.worktreeAbs, input.root);
   writeLanePointer(input.worktreeAbs, {
@@ -803,6 +857,7 @@ export function writeLaneIdentity(input: {
     actor: input.actor,
     worktree_id: input.worktreeId,
     branch: input.branch,
+    environment: input.environment,
   });
 }
 

@@ -45,9 +45,19 @@ export interface RepoConfig {
   doc_layout?: DocLayout;
 }
 
+/** Roles a worker can run as; `main` is usually launched manually. */
+export type SpawnAgentRole = 'main' | 'plan' | 'todo' | 'test' | 'ops';
+
+export const SPAWN_AGENT_ROLES: readonly SpawnAgentRole[] = ['main', 'plan', 'todo', 'test', 'ops'];
+
+/** Per-role Orca agent ids (e.g. main=codex, todo=claude, test=dsh). */
+export type SpawnAgentMap = Partial<Record<SpawnAgentRole, string>>;
+
 export interface OrcaSpawnConfig {
   /** Orca agent id used for spawned workers (default: claude). */
   agent?: string;
+  /** Optional per-role agent id override; falls back to `agent`. */
+  agents?: SpawnAgentMap;
   /** plan/ops are long-lived; todo is a disposable per-milestone worker. */
   plan?: 'worker' | 'agent';
   ops?: 'worker' | 'agent';
@@ -69,6 +79,8 @@ export interface OrcaConfig {
   enabled?: boolean | 'auto';
   cli?: string;
   environment?: string;
+  /** Per-repo Orca environment/host override, e.g. `{ repo-a: vps-1 }`. */
+  hosts?: Record<string, string>;
   hierarchy?: 'strict' | 'legacy';
   lanes?: boolean;
   lanes_for_ops?: boolean;
@@ -109,6 +121,8 @@ export interface LaneState {
   branch: string;
   base_head: string;
   state: LanePhase;
+  /** Orca environment/host this lane runs on (default: local). */
+  environment?: string;
   dispatch_id?: string;
   run_id?: string;
   parent?: string;
@@ -156,6 +170,8 @@ export interface AgentBinding {
   takeover?: boolean;
   /** Reservation token this binding claimed. */
   reservation?: string;
+  /** Orca environment/host this binding belongs to. */
+  environment?: string;
 }
 
 export interface PhaseConfig {

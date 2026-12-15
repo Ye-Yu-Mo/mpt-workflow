@@ -54,12 +54,20 @@ that is already covered by a closed question and an existing TODO.
 7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
    coordination. Implementers write code.
 8. **Delegate through the ladder.** On Orca, main spawns `plan`/`ops` only;
-   `plan` spawns `todo` and `test`. Main must not spawn `todo`/`test` directly,
-   and deployment handoffs still go main -> ops.
-9. **Ack alerts first.** On receiving an alert, `read_message(id)` then
-   `ack_message(id)` before continuing. An unacked blocking alert is a stop
-   condition.
-10. **Deployment is a main-to-ops decision.** An implementation agent that
+   `plan` spawns `todo` and `test`. Messages follow the same strict ladder:
+   `todo`/`test` report to `plan@same-repo`, only blocking/incident escalations
+   reach `main` directly. Main must not spawn `todo`/`test` directly, and
+   deployment handoffs still go main -> ops.
+   **Parallel-first:** split by repo and impact files, start every independent
+   lane now, and serialize only true file/host/manifest conflicts. Clean up
+   completed terminals and stale sessions at each milestone/phase boundary.
+9. **Main approves routinely; the user is the exception.** Main self-approves
+   routine commit/ops requests. Escalate to the user only for production ops,
+   protected paths, contract changes or an explicit user-owned decision.
+10. **Ack alerts first.** On receiving an alert, `read_message(id)` then
+    `ack_message(id)` before continuing. An unacked blocking alert is a stop
+    condition.
+11. **Deployment is a main-to-ops decision.** An implementation agent that
     finishes work needing deploy/restart/rollback reports directly to main with
     repo, milestone, SHA, target, artifact, rollback and verification. Do not
     send it back and forth through todo or plan; main decides whether to call

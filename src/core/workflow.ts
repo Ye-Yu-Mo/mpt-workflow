@@ -5,7 +5,13 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { checkAcl } from './acl.js';
 import { type Actor, actorKey, sessionTitle } from './actors.js';
-import { gitMutationReason, opsMutationMessage, opsMutationReason } from './command-guard.js';
+import {
+  gitMutationReason,
+  opsMutationMessage,
+  opsMutationReason,
+  orcaMutationMessage,
+  orcaMutationReason,
+} from './command-guard.js';
 import {
   configPath,
   evidenceDir,
@@ -13,10 +19,12 @@ import {
   loadConfig,
   ROOT_REPO_ID,
   readRootPointer,
+  resolveSpawnAgent,
   runtimeDir,
   saveConfig,
 } from './config.js';
 import {
+  alternateDocPaths,
   type DocLayout,
   type DocPaths,
   docPaths,
@@ -117,6 +125,7 @@ import {
   type DeliveryRecord,
   type Message,
   MessageStore,
+  parseActor,
   relayPrompt,
 } from './messages.js';
 import {
@@ -137,6 +146,7 @@ import {
   type OrcaIdentity,
   orcaEnabled,
   type Reservation,
+  releaseWorker,
   removeWorktree,
   renameChat,
   renameTerminal,
@@ -172,6 +182,7 @@ import type {
   LaneState,
   MilestoneLaneInfo,
   MilestoneState,
+  MilestoneStatus,
   NextAction,
   ProgramConfig,
   ProgramStatus,
@@ -189,6 +200,55 @@ export interface RepoRef {
 
 const MS_ID_RE = /^M\d+$/;
 
+/**
+ * Work priority for an in-flight milestone. Active implementation is more
+ * urgent than review, then rework/ready; a planned milestone with a TODO is
+ * more actionable than a backlog row without one. PLAN order is the tie-break
+ * so an explicit plan order still wins inside the same status.
+ */
+const WORK_RANK: Record<MilestoneStatus, number> = {
+  implementing: 0,
+  review: 1,
+  rejected: 2,
+  todo_ready: 3,
+  planned: 4,
+  accepted: 6,
+  committed: 7,
+};
+
+export function milestoneWorkRank(m: Pick<MilestoneState, 'status' | 'todoFile'>): number {
+  if (m.status === 'planned') return m.todoFile ? 4 : 5;
+  return WORK_RANK[m.status];
+}
+
+function milestoneNumber(id: string): number {
+  return Number(/\d+/.exec(id)?.[0] ?? Number.MAX_SAFE_INTEGER);
+}
+
+export function sortMilestonesForWork<T extends MilestoneState>(
+  milestones: T[],
+  planOrder: string[] = [],
+): T[] {
+  const order = new Map(planOrder.map((id, i) => [id, i]));
+  return [...milestones].sort((a, b) => {
+    const ra = milestoneWorkRank(a);
+    const rb = milestoneWorkRank(b);
+    if (ra !== rb) return ra - rb;
+    const oa = order.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+    const ob = order.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
+    return milestoneNumber(a.id) - milestoneNumber(b.id);
+  });
+}
+
+export function pickCurrentMilestone<T extends MilestoneState>(
+  milestones: T[],
+  planOrder: string[] = [],
+): T | null {
+  const unfinished = milestones.filter((m) => !['accepted', 'committed'].includes(m.status));
+  return sortMilestonesForWork(unfinished, planOrder)[0] ?? null;
+}
+
 export class Workflow {
   root: string;
   cfg: ProgramConfig;
@@ -204,6 +264,8 @@ export class Workflow {
   private cfgError?: string;
   /** Request-scoped cache used by the web overview endpoint. */
   private gitCache?: Map<string, GitInfo>;
+  /** Short-lived Orca dispatch liveness cache (mail resolution). */
+  private workerLiveCache = new Map<string, { live: boolean | null; at: number }>();
 
   constructor(root: string, cfg?: ProgramConfig) {
     this.root = path.resolve(root);
@@ -330,6 +392,16 @@ export class Workflow {
     };
   }
 
+  /**
+   * Effective message hierarchy. Orca enabled defaults to `strict` (the
+   * documented main -> plan -> todo ladder); `orca.hierarchy: legacy` is the
+   * explicit opt-out. Outside Orca the queue/relay keeps the legacy matrix.
+   */
+  hierarchyMode(): 'strict' | 'legacy' {
+    if (!this.orcaIsEnabled()) return 'legacy';
+    return this.cfg.orca?.hierarchy === 'legacy' ? 'legacy' : 'strict';
+  }
+
   /** Message store for this program (lazy). */
   get msgs(): MessageStore {
     if (!this._msgs) {
@@ -337,7 +409,7 @@ export class Workflow {
         root: this.root,
         project: this.cfg.program,
         repos: this.cfg.repos.map((r) => r.id),
-        strict: this.cfg.orca?.hierarchy === 'strict',
+        strict: this.hierarchyMode() === 'strict',
       });
     }
     return this._msgs;
@@ -588,6 +660,7 @@ export class Workflow {
     parent?: string;
     session?: string;
     reservation?: string;
+    environment?: string;
     takeover?: boolean;
   }): AgentBinding {
     const key = actorKey(input.actor);
@@ -611,6 +684,7 @@ export class Workflow {
       parent: input.parent,
       session: input.session,
       reservation: input.reservation,
+      environment: input.environment,
       last_seen: isoNow(),
       takeover: Boolean(input.takeover),
     });
@@ -639,18 +713,78 @@ export class Workflow {
     return [actor];
   }
 
-  /** Orca mailbox for an actor, preferring a supervised dispatch. */
-  private mailboxFor(actor: Actor): string | null {
+  /**
+   * Live/​dead/unknown liveness for a supervised dispatch. Unknown is kept
+   * distinct so delivery can try the dispatch first and fall back on failure.
+   */
+  private dispatchLiveness(dispatch: string, environment?: string): boolean | null {
+    if (!this.orcaIsEnabled()) return false;
+    const cached = this.workerLiveCache.get(dispatch);
+    if (cached && Date.now() - cached.at < 5_000) return cached.live;
+    const info = showWorker(dispatch, this.cfg.orca, environment);
+    let live: boolean | null = null;
+    if (info.ok) {
+      const text = JSON.stringify(info.json ?? {});
+      if (/"liveness"\s*:\s*"live"/i.test(text)) live = true;
+      else if (/"liveness"\s*:\s*"(?:exited|released|unverifiable)"/i.test(text)) live = false;
+      else {
+        const state = /"state"\s*:\s*"([^"]+)"/i.exec(text)?.[1] ?? '';
+        live = /^(working|running|busy|needs_input|waiting|queued|ready)$/i.test(state);
+      }
+    }
+    this.workerLiveCache.set(dispatch, { live, at: Date.now() });
+    return live;
+  }
+
+  /**
+   * Orca mailbox for an actor. Prefer a live supervised dispatch, then the
+   * terminal/chat mailbox; a dead dispatch must not shadow a retained terminal.
+   */
+  private mailboxFor(actor: Actor): {
+    to: string;
+    kind: 'dispatch' | 'terminal' | 'chat';
+    mailbox?: string;
+    environment?: string;
+  } | null {
     const binding = this.orcaAgents.get(actorKey(actor));
     if (!binding) return null;
-    return binding.dispatch ? `dispatch:${binding.dispatch}` : (binding.mailbox ?? null);
+    if (binding.dispatch) {
+      const live = this.dispatchLiveness(binding.dispatch, binding.environment);
+      if (live !== false) {
+        return {
+          to: `dispatch:${binding.dispatch}`,
+          kind: 'dispatch',
+          mailbox: binding.mailbox,
+          environment: binding.environment,
+        };
+      }
+    }
+    if (binding.mailbox) {
+      const kind = binding.mailbox.startsWith('term_') ? 'terminal' : 'chat';
+      return {
+        to: binding.mailbox,
+        kind,
+        mailbox: binding.mailbox,
+        environment: binding.environment,
+      };
+    }
+    return null;
+  }
+
+  private static heldReceipt(raw: unknown): boolean {
+    const text = JSON.stringify(raw ?? '').toLowerCase();
+    return (
+      text.includes('recipient_delivery_held') ||
+      /"held"\s*:\s*true/.test(text) ||
+      /"receipt"\s*:\s*"held"/.test(text)
+    );
   }
 
   /** Best-effort Orca delivery; the mpt message is already persisted. */
   deliverMessage(message: Message): DeliveryRecord | null {
     if (!this.orcaIsEnabled()) return null;
-    const to = this.mailboxFor(message.to);
-    if (!to) return null;
+    const target = this.mailboxFor(message.to);
+    if (!target) return null;
     const recipient = message.to;
     let repoAbs = this.root;
     try {
@@ -669,38 +803,62 @@ export class Workflow {
       messages: [message],
       channel: 'orca',
     });
+    // Only blocking/actionable mail wakes an agent with a question; routine
+    // alerts are status, which Orca stores without expecting a reply.
     const type: 'question' | 'handoff' | 'status' | 'escalation' =
       message.refs.escalated_by || message.from.role === 'system'
         ? 'escalation'
         : message.blocking
           ? (this.cfg.orca?.mail?.type ?? 'question')
-          : 'question';
+          : message.refs.handoff
+            ? 'handoff'
+            : 'status';
     const priority: 'normal' | 'high' | 'urgent' =
       type === 'escalation'
         ? 'urgent'
         : message.blocking
           ? (this.cfg.orca?.mail?.priority_blocking ?? 'high')
           : 'normal';
-    const sent = sendOrcaMail({
-      root: this.root,
-      to,
-      type,
-      subject: `[mpt ${message.id}] ${message.subject}`,
-      body,
-      priority,
-      threadId: message.id,
-      dispatchId: this.orcaAgents.get(actorKey(recipient))?.dispatch,
-      cfg: this.cfg.orca,
-    });
+    const send = (to: string) =>
+      sendOrcaMail({
+        root: this.root,
+        to,
+        type,
+        subject: `[mpt ${message.id}] ${message.subject}`,
+        body,
+        priority,
+        threadId: message.id,
+        dispatchId: this.orcaAgents.get(actorKey(recipient))?.dispatch,
+        environment: target.environment,
+        cfg: this.cfg.orca,
+      });
+    let sent = send(target.to);
+    const firstError = sent.error;
+    let used = target.to;
+    let fallbackFrom: string | undefined;
+    if (!sent.ok && target.kind === 'dispatch' && target.mailbox) {
+      fallbackFrom = target.to;
+      used = target.mailbox;
+      sent = send(used);
+    }
+    const held = sent.ok && Workflow.heldReceipt(sent.raw);
+    const deliveryError = fallbackFrom
+      ? sent.ok
+        ? firstError
+        : [firstError, sent.error].filter(Boolean).join('; ')
+      : sent.error;
     const record: DeliveryRecord = {
       transport: 'orca',
-      mailbox: to,
+      mailbox: used,
       message_id: sent.messageId,
       type,
       state: sent.ok ? 'delivered' : 'failed',
       at: isoNow(),
       attempts: (message.deliveries?.orca?.attempts ?? 0) + 1,
-      error: sent.error,
+      error: deliveryError,
+      held: held || undefined,
+      receipt: sent.ok ? (held ? 'held' : 'stored') : undefined,
+      fallback_from: fallbackFrom,
     };
     this.msgs.recordDelivery(message.id, 'orca', record);
     logEvent(this.root, {
@@ -710,9 +868,12 @@ export class Workflow {
       ok: sent.ok,
       detail: {
         message: message.id,
-        to,
+        to: used,
+        type,
         orca_message: sent.messageId,
         error: sent.error,
+        held,
+        fallback_from: fallbackFrom,
       },
     });
     return record;
@@ -722,6 +883,8 @@ export class Workflow {
   replyDelivery(message: Message): boolean {
     const delivery = message.deliveries?.orca;
     if (!delivery?.message_id || delivery.state === 'replied') return false;
+    // Status mail is one-way; only question/handoff expect a reply.
+    if (delivery.type && delivery.type !== 'question' && delivery.type !== 'handoff') return false;
     const note = message.ack_note ? `：${message.ack_note}` : '';
     const reply = replyOrcaMail({
       root: this.root,
@@ -749,6 +912,29 @@ export class Workflow {
   }
 
   /* --------------------------- delegation ----------------------------- */
+
+  /** Release a settled worker's terminal; idempotent and best-effort. */
+  private releaseWorkerBestEffort(dispatch?: string, environment?: string): boolean {
+    if (!dispatch || !this.orcaIsEnabled()) return false;
+    try {
+      const res = releaseWorker(this.root, dispatch, this.cfg.orca, environment);
+      logEvent(this.root, {
+        role: 'system',
+        tool: 'orca_worker_release',
+        ok: res.ok,
+        detail: { dispatch, error: res.error },
+      });
+      return res.ok;
+    } catch (e) {
+      logEvent(this.root, {
+        role: 'system',
+        tool: 'orca_worker_release',
+        ok: false,
+        detail: { dispatch, error: (e as Error).message },
+      });
+      return false;
+    }
+  }
 
   private assertSpawnAuthority(
     caller: Actor,
@@ -792,6 +978,9 @@ export class Workflow {
       `你是 ${who}，由 ${actorKey(input.caller)} 通过 mpt agent_spawn 启动的受管 worker。`,
       `工作目录：${input.worktreePath}`,
       input.lane ? `Lane：${input.lane.lane_id}（分支 ${input.lane.branch}）` : '工作区：canonical',
+      ...(input.lane?.environment && input.lane.environment !== 'local'
+        ? [`Orca 环境：${input.lane.environment}`]
+        : []),
       '',
       '## 第一步',
       `1. cd ${input.worktreePath}`,
@@ -828,7 +1017,7 @@ export class Workflow {
           '3. evidence_run 记录完整测试/构建证据（必须 exit 0）',
           '4. milestone_complete',
           '5. send_message(to="plan", kind="alert", subject="... ready (green)", body="证据/改动/风险")',
-          '6. worker_done；plan 会跑 test verify，accept 后可能再 spawn 你做 commit。',
+          '6. **停在这里等 plan**；不要 worker_done/退出。plan 会跑 test verify；accept 后会 send_message 让你 commit_request，reject 则返工。',
         );
       } else {
         lines.push(
@@ -916,6 +1105,8 @@ export class Workflow {
     model?: string;
     effort?: string;
     keepOpen?: boolean;
+    /** Orca environment/host; defaults to orca.hosts[repo] or orca.environment. */
+    environment?: string;
     dryRun?: boolean;
     allowOverlap?: boolean;
   }): {
@@ -924,6 +1115,7 @@ export class Workflow {
     lane?: LaneState;
     worktree?: string;
     dryRun: boolean;
+    agent?: string;
     warnings: string[];
   } {
     const repo = this.repoConfig(input.repoId);
@@ -939,6 +1131,8 @@ export class Workflow {
       throw new Error('Orca 未启用（orca.enabled=auto 且未检测到 Orca 环境）；无法 spawn');
     }
     const cfg = this.cfg.orca;
+    const environment =
+      input.environment?.trim() || cfg?.hosts?.[input.repoId] || cfg?.environment || 'local';
     const requestedWt = input.worktree ?? cfg?.spawn?.worktree ?? 'lane';
     const useLane =
       (input.role === 'todo' || input.role === 'test') &&
@@ -981,6 +1175,7 @@ export class Workflow {
             `lane ${existingLane.lane_id} 的上一 worker（${existingLane.dispatch_id}）仍在运行；先 agent_stop 再交接`,
           );
         }
+        this.releaseWorkerBestEffort(existingLane.dispatch_id, existingLane.environment);
       }
     }
     // TDD is the 1.14 default: with it on, todo starts at green and test at
@@ -1066,11 +1261,13 @@ export class Workflow {
     }
     const baseHead = existingLane?.base_head ?? this.gitInfo(repoAbs).head;
     if (useLane && !baseHead) throw new Error(`${input.repoId} 没有 HEAD，不能创建 lane`);
+    const laneEnvironment = existingLane?.environment || environment;
     const reservation = this.orcaAgents.reserve({
       role: input.role,
       repo: input.repoId,
       milestone,
       parent: actorKey(input.caller),
+      environment: laneEnvironment,
     });
     const laneId =
       existingLane?.lane_id ??
@@ -1096,10 +1293,12 @@ export class Workflow {
             base_head: baseHead,
             state: 'preparing',
             tdd_phase: tddPhase,
+            environment: laneEnvironment,
             created_at: isoNow(),
             updated_at: isoNow(),
           }
         : undefined);
+    const agent = resolveSpawnAgent(input.role, input.agent, cfg);
     if (input.dryRun) {
       const brief = this.spawnBrief({
         caller: input.caller,
@@ -1113,10 +1312,9 @@ export class Workflow {
         reservation: reservation.id,
         tddPhase,
       });
-      return { brief, reservation, dryRun: true, warnings };
+      return { brief, reservation, dryRun: true, agent, warnings };
     }
 
-    const agent = input.agent || cfg?.spawn?.agent || 'claude';
     let lane: LaneState | undefined;
     let worktreeSelector = 'current';
     let worktreePath = repoAbs;
@@ -1137,6 +1335,8 @@ export class Workflow {
               actor,
               worktreeId: existingLane.worktree_id,
               branch: existingLane.branch,
+              environment: laneEnvironment,
+              layout: this.docPaths(input.repoId).layout,
             });
             warnings.push(...repaired.warnings);
           } catch (e) {
@@ -1160,6 +1360,7 @@ export class Workflow {
             tdd_phase: tddPhase,
             state: 'active',
             owner: actorKey(input.caller),
+            environment: laneEnvironment,
           }) ?? existingLane;
         worktreePath = lane.worktree_abs;
         worktreeSelector = lane.worktree_id
@@ -1190,6 +1391,7 @@ export class Workflow {
           name: `mpt-${input.repoId}-${milestone}-${laneId.split('-').pop()}`,
           baseBranch: baseHead,
           branch,
+          environment: laneEnvironment,
           cfg,
         });
         if (!created.worktree) {
@@ -1206,6 +1408,7 @@ export class Workflow {
             worktree_abs: created.worktree.path,
             worktree_id: created.worktree.id,
             state: 'preparing',
+            environment: laneEnvironment,
           }) ?? lane;
         worktreeSelector = `id:${created.worktree.id}`;
         try {
@@ -1221,6 +1424,8 @@ export class Workflow {
                 : laneActorKey(input.repoId, milestone),
             worktreeId: created.worktree.id,
             branch,
+            environment: laneEnvironment,
+            layout: this.docPaths(input.repoId).layout,
           });
           warnings.push(...prepared.warnings);
         } catch (e) {
@@ -1253,15 +1458,14 @@ export class Workflow {
       specFile,
       worktree: worktreeSelector,
       agent,
-      keepOpen:
-        input.keepOpen ??
-        (input.role === 'todo' || input.role === 'test' ? false : (cfg?.spawn?.keep_open ?? true)),
+      keepOpen: input.keepOpen ?? (input.role === 'test' ? false : (cfg?.spawn?.keep_open ?? true)),
       model: input.model,
       effort: input.effort,
       displayName:
         cfg?.session_names === false
           ? undefined
           : sessionTitle({ role: input.role, repo: input.repoId, lane: milestone }, spawnProgress),
+      environment: laneEnvironment,
       cfg,
     });
     if (!worker.worker) {
@@ -1295,6 +1499,7 @@ export class Workflow {
         lane: lane?.lane_id,
         dispatch: worker.worker.dispatch,
         reservation: reservation.id,
+        agent,
       },
     });
     return {
@@ -1303,6 +1508,7 @@ export class Workflow {
       lane,
       worktree: lane?.worktree_abs ?? repoAbs,
       dryRun: false,
+      agent,
       warnings,
     };
   }
@@ -1341,9 +1547,11 @@ export class Workflow {
     if (!dispatch) {
       throw new Error(`${actor} 没有 supervised dispatch（手工终端请由用户关闭）`);
     }
+    const environment = lane?.environment ?? binding?.environment;
     if (lane) this.lanes.update(lane.lane_id, { state: 'stopping' });
-    const res = stopWorker(this.root, dispatch, this.cfg.orca);
+    const res = stopWorker(this.root, dispatch, this.cfg.orca, environment);
     if (res.ok) {
+      this.releaseWorkerBestEffort(dispatch, environment);
       if (lane) this.lanes.update(lane.lane_id, { state: 'stopped' });
       if (binding) this.orcaAgents.bind({ ...binding, state: 'stopped', last_seen: isoNow() });
       logEvent(this.root, {
@@ -1354,6 +1562,21 @@ export class Workflow {
         detail: { actor, dispatch, reason: input.reason ?? '' },
       });
       return { lane: lane ?? undefined, dispatch, stopped: true };
+    }
+    // A settled worker cannot be stopped; release its terminal and record it
+    // as stopped so the lane can be merged/released without a lingering worker.
+    if (/dispatch_inactive|already|settled|not running|completed/i.test(res.error || '')) {
+      this.releaseWorkerBestEffort(dispatch, environment);
+      if (lane) this.lanes.update(lane.lane_id, { state: 'stopped', error: res.error });
+      if (binding) this.orcaAgents.bind({ ...binding, state: 'stopped', last_seen: isoNow() });
+      logEvent(this.root, {
+        role: input.caller.role as Role,
+        tool: 'agent_stop',
+        repo: repoId,
+        ok: true,
+        detail: { actor, dispatch, reason: input.reason ?? '', settled: true },
+      });
+      return { lane: lane ?? undefined, dispatch, stopped: true, error: res.error };
     }
     const parent = lane?.parent ?? binding?.parent;
     if (parent && /dispatch_inactive|owned|refus|not owner/i.test(res.error || '')) {
@@ -1637,6 +1860,9 @@ export class Workflow {
     if (lane.state !== 'merged' && !force) {
       throw new Error(`lane ${lane.lane_id} 尚未合并（${lane.state}）；先 lane_merge 或 force`);
     }
+    // Close the worker terminal before deleting its worktree. Release is
+    // idempotent and only touches coordinator-owned terminals.
+    if (lane.dispatch_id) this.releaseWorkerBestEffort(lane.dispatch_id, lane.environment);
     const selector = lane.worktree_id
       ? lane.worktree_id.includes('::')
         ? `id:${lane.worktree_id}`
@@ -1665,10 +1891,128 @@ export class Workflow {
     return released;
   }
 
-  agentStatus(refresh = false): string {
+  /** Alert the lane's parent when Orca reports a failed/stopped worker. */
+  private alertWorkerFailure(lane: LaneState, worker: Record<string, unknown>): void {
+    const parent = lane.parent
+      ? parseActor(lane.parent)
+      : { role: 'plan' as const, repo: lane.repo };
+    const attention = Array.isArray(worker.attention)
+      ? worker.attention.map((x) => String(x)).join(',')
+      : '';
+    try {
+      const { message } = this.msgs.send({
+        from: { role: 'system' },
+        to: parent,
+        kind: 'alert',
+        subject: `lane ${lane.lane_id} worker ${String(worker.state ?? 'failed')}`,
+        body:
+          `dispatch=${lane.dispatch_id ?? '-'} state=${String(worker.state ?? '?')} ` +
+          `liveness=${String(worker.liveness ?? '?')} attention=${attention || '-'} ` +
+          `lastError=${String(worker.lastError ?? '-')} next=${String(worker.next ?? '-')}`,
+        refs: {
+          repo: lane.repo,
+          lane: lane.lane_id,
+          milestone: lane.milestone,
+          dispatch: String(lane.dispatch_id ?? ''),
+        },
+        auto: true,
+        idempotency_key: `lane-worker:${lane.lane_id}:${lane.dispatch_id}:${String(worker.state)}`,
+      });
+      this.deliverMessage(message);
+    } catch {
+      /* the alert is best-effort; the lane state is already persisted */
+    }
+  }
+
+  agentStatus(refresh = false, reconcile = false): string {
+    if (reconcile) refresh = true;
     const agents = this.orcaAgents.list();
-    const lanes = this.lanes.open();
+    let lanes = this.lanes.open();
     const lines: string[] = [];
+    let workerList: Record<string, unknown>[] = [];
+    let workersError: string | undefined;
+    if (refresh) {
+      const res = listWorkers(this.cfg.orca);
+      if (!res.ok) {
+        workersError = res.error;
+      } else {
+        const list = (res.json as { result?: { workers?: unknown[] } } | undefined)?.result
+          ?.workers;
+        if (Array.isArray(list)) workerList = list as Record<string, unknown>[];
+      }
+    }
+    const byDispatch = new Map<string, Record<string, unknown>>();
+    for (const w of workerList) {
+      const id = String(w.dispatchId ?? w.dispatch ?? w.id ?? '');
+      if (id) byDispatch.set(id, w);
+    }
+    // Remote lanes are not in the local worker-list; query them explicitly.
+    if (refresh) {
+      for (const l of lanes) {
+        if (!l.dispatch_id || !l.environment || l.environment === 'local') continue;
+        if (byDispatch.has(l.dispatch_id)) continue;
+        const info = showWorker(l.dispatch_id, this.cfg.orca, l.environment);
+        if (!info.ok) continue;
+        const w =
+          (info.json as { result?: { worker?: unknown } } | undefined)?.result?.worker ??
+          (info.json as { worker?: unknown } | undefined)?.worker;
+        if (w && typeof w === 'object') {
+          const row = { ...(w as Record<string, unknown>), dispatchId: l.dispatch_id };
+          byDispatch.set(l.dispatch_id, row);
+          workerList.push(row);
+        }
+      }
+    }
+    const health = (dispatch?: string): string => {
+      if (!dispatch) return '';
+      const w = byDispatch.get(dispatch);
+      if (!w) return refresh ? '  worker=not-found' : '';
+      const att =
+        Array.isArray(w.attention) && w.attention.length
+          ? ` attention=${w.attention.map((x) => String(x)).join(',')}`
+          : '';
+      return `  worker=${String(w.state ?? '?')}/${String(w.liveness ?? '?')}${att}`;
+    };
+    const reconciled: string[] = [];
+    const releasedOrphans: string[] = [];
+    if (reconcile) {
+      const laneDispatches = new Set(
+        lanes.map((l) => l.dispatch_id).filter((d): d is string => Boolean(d)),
+      );
+      for (const l of lanes) {
+        if (!l.dispatch_id) continue;
+        const w = byDispatch.get(l.dispatch_id);
+        if (!w) continue;
+        const state = String(w.state ?? '');
+        const liveness = String(w.liveness ?? '');
+        const attention = Array.isArray(w.attention) ? w.attention.map((x) => String(x)) : [];
+        const failed =
+          state === 'failed' || (liveness === 'exited' && attention.includes('failure'));
+        const stopped = state === 'stopped';
+        if (!failed && !stopped) continue;
+        const nextState = failed ? 'failed' : 'stopped';
+        const err =
+          `${l.dispatch_id}: ${String(w.lastError ?? state)}` +
+          (attention.length ? ` (${attention.join(',')})` : '');
+        if (l.state !== nextState || l.error !== err) {
+          this.lanes.update(l.lane_id, { state: nextState, error: err });
+          reconciled.push(`${l.lane_id} → ${nextState}`);
+          this.alertWorkerFailure(l, w);
+        }
+        this.releaseWorkerBestEffort(l.dispatch_id, l.environment);
+      }
+      // Settled workers whose lanes are already released are not reachable
+      // through lane state; release their reclaimable terminals directly.
+      for (const w of workerList) {
+        const dispatch = String(w.dispatchId ?? '');
+        if (!dispatch || laneDispatches.has(dispatch)) continue;
+        if (String(w.state ?? '') !== 'failed') continue;
+        if (String(w.terminalState ?? '') !== 'reclaimable') continue;
+        if (this.releaseWorkerBestEffort(dispatch)) releasedOrphans.push(dispatch);
+      }
+      if (reconciled.length) lanes = this.lanes.open();
+    }
+
     lines.push(
       `Orca: ${this.orcaIsEnabled() ? 'enabled' : 'disabled'}` +
         (this.cfg.orca ? ` · hierarchy=${this.cfg.orca.hierarchy ?? 'strict'}` : ''),
@@ -1681,7 +2025,9 @@ export class Workflow {
         lines.push(
           `  ${a.actor}  ${a.mailbox ?? '(no mailbox)'}` +
             `${a.dispatch ? `  dispatch=${a.dispatch}` : ''}` +
-            `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${a.last_seen}`,
+            `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${a.last_seen}` +
+            `${a.environment ? `  env=${a.environment}` : ''}` +
+            health(a.dispatch),
         );
       }
     }
@@ -1696,25 +2042,42 @@ export class Workflow {
           `  ${l.lane_id}  ${l.state}  ${l.repo}/${l.milestone}  ${l.branch}` +
             `  ${l.worktree_abs}` +
             `${l.dispatch_id ? `  dispatch=${l.dispatch_id}` : ''}` +
-            `${binding?.mailbox ? `  ${binding.mailbox}` : ''}`,
+            `${binding?.mailbox ? `  ${binding.mailbox}` : ''}` +
+            `${l.environment ? `  env=${l.environment}` : ''}` +
+            health(l.dispatch_id),
         );
       }
     }
     if (refresh) {
-      const workers = listWorkers(this.cfg.orca);
-      if (!workers.ok) {
-        lines.push('', `worker-list 失败：${workers.error}`);
+      if (workersError) {
+        lines.push('', `worker-list 失败：${workersError}`);
       } else {
-        const list = (workers.json as { result?: { workers?: unknown[] } })?.result?.workers;
-        if (Array.isArray(list)) {
-          lines.push('', `Orca workers: ${list.length}`);
-          for (const w of list.slice(0, 30) as Record<string, unknown>[]) {
-            lines.push(
-              `  ${w.dispatchId ?? w.dispatch ?? w.id ?? '?'}  ${w.state ?? w.liveness ?? '?'}  ${w.taskTitle ?? ''}`,
-            );
-          }
+        const attention = workerList.filter(
+          (w) => Array.isArray(w.attention) && w.attention.length > 0,
+        );
+        lines.push('', `Orca workers: ${workerList.length} · attention ${attention.length}`);
+        for (const w of attention.slice(0, 20)) {
+          lines.push(
+            `  ${String(w.dispatchId ?? w.dispatch ?? '?')}  ` +
+              `${String(w.state ?? '?')}/${String(w.liveness ?? '?')}  ` +
+              `${String(w.lastError ?? (Array.isArray(w.attention) ? w.attention.join(',') : ''))}` +
+              `${w.next ? `  next: ${String(w.next)}` : ''}`,
+          );
         }
       }
+    }
+    if (reconcile) {
+      lines.push(
+        '',
+        [
+          reconciled.length
+            ? `Reconciled: ${reconciled.join('; ')}`
+            : 'Reconciled: no lane changes',
+          releasedOrphans.length ? `orphan workers released: ${releasedOrphans.length}` : '',
+        ]
+          .filter(Boolean)
+          .join('; '),
+      );
     }
     return lines.join('\n');
   }
@@ -1925,7 +2288,7 @@ export class Workflow {
         };
       });
 
-    const current = milestones.find((m) => !['accepted', 'committed'].includes(m.status)) || null;
+    const current = pickCurrentMilestone(milestones, plan?.milestoneIds ?? []);
 
     const questions = this.repoQuestions(id);
 
@@ -2412,6 +2775,7 @@ export class Workflow {
 
   nextActions(repos: RepoState[], blocking: Question[], questions: Question[]): NextAction[] {
     const out: NextAction[] = [];
+    const pendingApprovals = listApprovals(this.root);
 
     for (const q of blocking) {
       out.push({
@@ -2514,17 +2878,30 @@ export class Workflow {
           out.push({
             ...base,
             actor: 'plan',
-            action: `spawn todo（commit）${m.id}`,
-            detail: `${repoId}/${m.id} lane ${lane.lane_id}：已验收；agent_spawn(todo, milestone="${m.id}", tdd_phase="commit") 复用 lane 请求提交`,
+            action: `通知 todo 提交 ${m.id}`,
+            detail: `${repoId}/${m.id} lane ${lane.lane_id}：已验收；用 send_message 让现有 todo worker 执行 commit_request，不要再 spawn 新 worker`,
           });
           continue;
         }
         if (tdd && lane.tdd_phase === 'commit' && m.status === 'accepted') {
+          const waiting = pendingApprovals.some(
+            (a) => a.lane_id === lane.lane_id && !a.used_at && !a.canceled_at && !a.superseded_at,
+          );
+          if (!waiting) {
+            out.push({
+              ...base,
+              actor: 'plan',
+              action: `请 todo 提交 ${m.id}`,
+              detail: `${repoId}/${m.id} lane ${lane.lane_id}：已验收；用 send_message 让现有 todo worker 执行 commit_request（worker 已长驻，不要再 spawn）`,
+            });
+          }
           out.push({
             ...base,
-            actor: 'user',
+            actor: 'main',
             action: `评审并 commit ${m.id}`,
-            detail: `${repoId}/${m.id} lane ${lane.lane_id}：等待 todo commit_request 后批准`,
+            detail: `${repoId}/${m.id} lane ${lane.lane_id}：${
+              waiting ? '已有待批准 commit_request；' : '等待 todo commit_request 后'
+            }批准；main 可自批，user 仅例外`,
           });
           continue;
         }
@@ -2585,14 +2962,13 @@ export class Workflow {
       );
       if (pendingCommit.length) {
         out.push({
-          actor: 'user',
+          actor: 'main',
           action: '评审并 commit',
-          detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交`,
+          detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交；main 可自批，user 仅例外`,
           repo: repoId,
           milestone: pendingCommit[pendingCommit.length - 1].id,
           blocking: false,
         });
-        continue;
       }
 
       if (repo.milestones.length === 0) {
@@ -2606,91 +2982,107 @@ export class Workflow {
         continue;
       }
 
-      const m = repo.currentMilestone;
-      if (!m) {
-        out.push({
-          actor: 'main',
-          action: '仓内里程碑收尾',
-          detail: `${repoId} 所有 M 已验收；确认后进入阶段验收`,
-          repo: repoId,
-          blocking: false,
-        });
+      // Surface every active milestone, not just the numerically first one.
+      // A planned row without a TODO is backlog: it gets an action only when it
+      // is the best available work, so it cannot hide an implementing/review M.
+      const work = sortMilestonesForWork(
+        repo.milestones.filter(
+          (x) => !['accepted', 'committed'].includes(x.status) && !laneMilestones.has(x.id),
+        ),
+        repo.plan?.milestoneIds ?? [],
+      );
+      const currentWork = work[0] ?? null;
+      if (!currentWork) {
+        if (!pendingCommit.length && laneMilestones.size === 0) {
+          out.push({
+            actor: 'main',
+            action: '仓内里程碑收尾',
+            detail: `${repoId} 所有 M 已验收；确认后进入阶段验收`,
+            repo: repoId,
+            blocking: false,
+          });
+        }
         continue;
       }
-      if (laneMilestones.has(m.id)) continue;
 
       const worker: Role = this.repoIsOps(repoId) ? 'ops' : 'todo';
       const planner: Role = this.repoIsOps(repoId) ? 'ops' : 'plan';
-      const base = { repo: repoId, milestone: m.id, blocking: false };
-      switch (m.status) {
-        case 'planned':
-          out.push({
-            ...base,
-            actor: planner,
-            action: `写 TODO-${m.id}.md`,
-            detail: `${repoId} / ${m.id}「${m.title}」还没有 TODO；${planner} agent 按 PLAN 生成`,
-          });
-          break;
-        case 'todo_ready':
-          if (this.tddEnabled(repoId, m.id)) {
-            out.push({
-              ...base,
-              actor: this.repoIsOps(repoId) ? 'user' : planner,
-              action: `spawn test（red）${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」TDD：先由 test 写 red tests，再 agent_spawn(todo, milestone="${m.id}")`,
-            });
-          } else {
+      const pushWork = (m: MilestoneState, isCurrent: boolean): void => {
+        const base = { repo: repoId, milestone: m.id, blocking: false };
+        switch (m.status) {
+          case 'planned':
+            if (!isCurrent) return;
+            if (m.todoFile) {
+              out.push({
+                ...base,
+                actor: worker,
+                action: `claim 并实现 ${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TODO 已存在；先 claim 再实现`,
+              });
+            } else {
+              out.push({
+                ...base,
+                actor: planner,
+                action: `确认/补 TODO-${m.id}.md`,
+                detail: `${repoId} / ${m.id}「${m.title}」没有解析到 TODO；如果文件被移动/迁移，先恢复到 ${planner} 布局或运行 migrate --docs；确认确实缺失后再写`,
+              });
+            }
+            break;
+          case 'todo_ready':
+            if (this.tddEnabled(repoId, m.id)) {
+              out.push({
+                ...base,
+                actor: this.repoIsOps(repoId) ? 'user' : planner,
+                action: `spawn test（red）${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TDD：先由 test 写 red tests，再 agent_spawn(todo, milestone="${m.id}")`,
+              });
+            } else {
+              out.push({
+                ...base,
+                actor: worker,
+                action: `claim 并实现 ${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TODO 已就绪`,
+              });
+            }
+            break;
+          case 'implementing':
             out.push({
               ...base,
               actor: worker,
-              action: `claim 并实现 ${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」TODO 已就绪`,
+              action: `实现并用 evidence_run 记录证据`,
+              detail: `${repoId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
             });
-          }
-          break;
-        case 'implementing':
-          out.push({
-            ...base,
-            actor: worker,
-            action: `实现并用 evidence_run 记录证据`,
-            detail: `${repoId} / ${m.id}「${m.title}」实现中；完成后调用 milestone_complete`,
-          });
-          break;
-        case 'review':
-          if (this.tddEnabled(repoId, m.id)) {
+            break;
+          case 'review':
+            if (this.tddEnabled(repoId, m.id)) {
+              out.push({
+                ...base,
+                actor: this.repoIsOps(repoId) ? 'user' : planner,
+                action: `spawn test（verify）${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」TDD：todo 已 complete；先由 test 跑验收测试，再由 plan accept/reject`,
+              });
+            } else {
+              out.push({
+                ...base,
+                actor: this.repoIsOps(repoId) ? 'main' : 'plan',
+                action: `验收 ${m.id}`,
+                detail: `${repoId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
+              });
+            }
+            break;
+          case 'rejected':
             out.push({
               ...base,
-              actor: this.repoIsOps(repoId) ? 'user' : planner,
-              action: `spawn test（verify）${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」TDD：todo 已 complete；先由 test 跑验收测试，再由 plan accept/reject`,
+              actor: worker,
+              action: `按打回意见返工 ${m.id}`,
+              detail: `${repoId} / ${m.id}「${m.title}」已被打回`,
             });
-          } else {
-            out.push({
-              ...base,
-              actor: this.repoIsOps(repoId) ? 'main' : 'plan',
-              action: `验收 ${m.id}`,
-              detail: `${repoId} / ${m.id}「${m.title}」待验收；证据 ${m.evidence.length} 条`,
-            });
-          }
-          break;
-        case 'rejected':
-          out.push({
-            ...base,
-            actor: worker,
-            action: `按打回意见返工 ${m.id}`,
-            detail: `${repoId} / ${m.id}「${m.title}」已被打回`,
-          });
-          break;
-        case 'accepted':
-        case 'committed':
-          out.push({
-            ...base,
-            actor: 'user',
-            action: '评审并通过 commit',
-            detail: `${repoId} / ${m.id} 已验收，等待用户 review diff 后提权提交`,
-          });
-          break;
-      }
+            break;
+          default:
+            return;
+        }
+      };
+      for (let i = 0; i < work.length; i++) pushWork(work[i], i === 0);
     }
 
     if (repos.length === 0) {
@@ -2763,8 +3155,12 @@ export class Workflow {
     this.assertMilestoneId(milestone);
     const lane = laneId ? this.lanes.get(laneId) : this.laneFor(repoId, milestone);
     const abs = this.validLaneWorktree(lane) ?? this.repoRef(repoId).abs;
-    const rel = this.docPaths(repoId).todoRel(milestone);
-    return path.join(abs, ...rel.split('/'));
+    const layout = this.docLayout(repoId);
+    const configured = path.join(abs, ...this.docPaths(repoId).todoRel(milestone).split('/'));
+    if (exists(configured)) return configured;
+    const altRel = alternateDocPaths(layout).todoRel(milestone);
+    const alt = path.join(abs, ...altRel.split('/'));
+    return exists(alt) ? alt : configured;
   }
 
   requireTodo(repoId: string, milestone: string, laneId?: string): { abs: string; doc: TodoDoc } {
@@ -2943,7 +3339,14 @@ export class Workflow {
     });
     writeAtomic(abs, text);
     const lane = this.laneFor(repoId, milestone);
-    if (lane) this.lanes.update(lane.lane_id, { state: 'accepted' });
+    if (lane) {
+      this.lanes.update(
+        lane.lane_id,
+        this.tddEnabled(repoId, milestone)
+          ? { state: 'accepted', tdd_phase: 'commit' }
+          : { state: 'accepted' },
+      );
+    }
     logEvent(this.root, {
       role,
       tool: 'milestone_accept',
@@ -3300,6 +3703,8 @@ export class Workflow {
     if (role !== 'user') {
       const mutation = opsMutationReason(command);
       if (mutation) throw new Error(opsMutationMessage(mutation.reason));
+      const orcaMutation = orcaMutationReason(command);
+      if (orcaMutation) throw new Error(orcaMutationMessage(orcaMutation));
     }
     // evidence_run must never become an unapproved commit channel. The
     // pre-commit WF_EVIDENCE_RUN marker is the backstop for shell wrappers.
@@ -4612,6 +5017,24 @@ export class Workflow {
         hint: '1.0 起角色按会话存储；可删除该文件，改用 bootstrap 或 WF_ROLE/WF_REPO',
       });
     }
+    if (!exists(path.join(this.root, 'AGENTS.md'))) {
+      push({
+        level: 'WARN',
+        code: 'agent-guide',
+        message: '伞仓缺少 AGENTS.md：Codex/dsh 等非 Claude agent 读不到工作流规则',
+        hint: '运行 mpt-workflow agent-setup（或重新 init）生成 AGENTS.md',
+      });
+    }
+    const agentMap = this.cfg.orca?.spawn?.agents;
+    if (agentMap && Object.keys(agentMap).length) {
+      push({
+        level: 'OK',
+        code: 'agent-map',
+        message: `角色 agent 映射: ${Object.entries(agentMap)
+          .map(([role, agent]) => `${role}=${agent}`)
+          .join(', ')}`,
+      });
+    }
 
     for (const ref of this.repoRefs()) {
       if (!exists(ref.abs)) {
@@ -4664,6 +5087,15 @@ export class Workflow {
       }
 
       const paths = this.docPaths(ref.id);
+      if (!exists(path.join(ref.abs, 'AGENTS.md'))) {
+        push({
+          level: 'WARN',
+          code: 'agent-guide',
+          repo: ref.id,
+          message: '缺少 AGENTS.md：Codex/dsh 等非 Claude agent 读不到工作流规则',
+          hint: '运行 mpt-workflow agent-setup（或重新 init）生成 AGENTS.md',
+        });
+      }
       const planDoc = parsePlan(ref.abs, paths.layout);
       const todoInfo = listTodoFilesDetailed(ref.abs, paths.layout);
       if (!planDoc) {
@@ -4674,12 +5106,15 @@ export class Workflow {
           message: `缺少 ${paths.planRel}`,
         });
       }
-      if (planDoc?.fallback || todoInfo.fallback) {
+      if (planDoc?.fallback || todoInfo.fallback || todoInfo.mixed) {
         push({
           level: 'WARN',
           code: 'doc-layout-mixed',
           repo: ref.id,
-          message: `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN/TODO；可能是迁移未完成`,
+          message:
+            planDoc?.fallback || todoInfo.fallback
+              ? `doc_layout=${paths.layout}，但只在另一种布局找到 PLAN/TODO；可能是迁移未完成`
+              : `doc_layout=${paths.layout}，但两种布局都有 TODO；可能是迁移未完成`,
           hint: '运行 mpt-workflow migrate --docs 预览，或修正 doc_layout',
         });
       }
@@ -4806,6 +5241,32 @@ export class Workflow {
       });
     }
 
+    const sessionsDir = path.join(runtimeDir(this.root), 'sessions');
+    if (exists(sessionsDir)) {
+      let total = 0;
+      let stale = 0;
+      const cutoff = Date.now() - 7 * 86_400_000;
+      for (const name of fs.readdirSync(sessionsDir)) {
+        if (!name.endsWith('.json')) continue;
+        try {
+          const lease = JSON.parse(readText(path.join(sessionsDir, name))) as { at?: string };
+          total++;
+          const at = lease.at ? new Date(lease.at).getTime() : NaN;
+          if (Number.isFinite(at) && at < cutoff) stale++;
+        } catch {
+          /* a corrupt lease is reported by gc, not here */
+        }
+      }
+      if (stale > 0) {
+        push({
+          level: 'WARN',
+          code: 'sessions',
+          message: `session lease: ${stale}/${total} 超过 7 天`,
+          hint: 'mpt-workflow gc --apply 会清理旧 lease（保留当前会话）',
+        });
+      }
+    }
+
     if (this.orcaIsEnabled()) {
       const identity = this.orcaIdentity();
       push(
@@ -4822,6 +5283,47 @@ export class Workflow {
               hint: '在 Orca 终端/chat 内 bootstrap，或显式传 mailbox="term_..."',
             },
       );
+      const mode = this.hierarchyMode();
+      push({
+        level: mode === 'strict' ? 'OK' : 'WARN',
+        code: 'orca-hierarchy',
+        message:
+          mode === 'strict'
+            ? '消息层级 strict（main → plan → todo）'
+            : 'Orca 已启用但消息层级为 legacy',
+        hint:
+          mode === 'strict' ? undefined : '严格阶梯请设置 orca.hierarchy: strict（或删除 legacy）',
+      });
+      const workers = listWorkers(this.cfg.orca);
+      if (!workers.ok) {
+        push({
+          level: 'WARN',
+          code: 'orca-workers',
+          message: `worker-list 失败：${workers.error ?? '未知错误'}`,
+          hint: 'Orca 可能正在重启；稍后重试 agent_status(refresh=true)',
+        });
+      } else {
+        const list = (workers.json as { result?: { workers?: unknown[] } } | undefined)?.result
+          ?.workers;
+        if (Array.isArray(list)) {
+          const rows = list as Record<string, unknown>[];
+          const attention = rows.filter(
+            (w) => Array.isArray(w.attention) && w.attention.length > 0,
+          ).length;
+          const failed = rows.filter((w) => String(w.state ?? '') === 'failed').length;
+          const reclaimable = rows.filter(
+            (w) => String(w.terminalState ?? '') === 'reclaimable',
+          ).length;
+          if (attention || failed || reclaimable) {
+            push({
+              level: 'WARN',
+              code: 'orca-workers',
+              message: `worker 需要处理：attention ${attention}、failed ${failed}、reclaimable ${reclaimable}`,
+              hint: '运行 agent_status(refresh=true, reconcile=true) 写回 lane、告警 parent 并 release',
+            });
+          }
+        }
+      }
       for (const lane of this.lanes.open()) {
         if (!lane.worktree_abs || !exists(lane.worktree_abs)) {
           push({
