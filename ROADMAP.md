@@ -3,6 +3,17 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## 1.17 — parallel ops
+
+- [x] Ops workers use milestone as a parallel run identity `ops@repo/Mn`.
+- [x] `ops_request(resources)` resource keys; default approval refuses active
+      overlaps; `confirm_parallel` + `parallel_reason` records main's approval.
+- [x] `ops_apply` re-checks conflicts; disjoint or confirmed approvals execute
+      in parallel; CLI/dashboard/MCP show resources, conflicts and confirmations.
+- [x] Codex MCP setup snippet passes Orca env vars (`env_vars`) so Codex main
+      binds its mailbox and uses strict hierarchy.
+- [x] Release 1.17.0 (parallel ops and Orca-mode Codex env passthrough).
+
 ## Next — heterogeneous agents
 
 - [x] Codex main + Claude Code / dsh development agents: `orca.spawn.agents`
