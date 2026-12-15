@@ -19,7 +19,7 @@ import { formatInitResult, init, mcpLaunch } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
-import { opsApprovalState } from './core/ops.js';
+import { opsApprovalState, opsResourcesOf } from './core/ops.js';
 import { listWorkers } from './core/orca.js';
 import { sessionDisplay } from './core/session.js';
 import { resolveApproval } from './core/state.js';
@@ -57,7 +57,7 @@ function usage(): string {
   mpt-workflow approve <approval-id> [more-ids...] [--root DIR]
   mpt-workflow cancel <approval-id> [--reason TEXT] [--root DIR]
   mpt-workflow ops-list [--root DIR]
-  mpt-workflow ops-approve <op-id> [more-ids...] [--root DIR]
+  mpt-workflow ops-approve <op-id> [more-ids...] [--confirm-parallel] [--parallel-reason TEXT] [--root DIR]
   mpt-workflow ops-run <op-id> [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
   mpt-workflow markdown-list [--root DIR]
@@ -762,6 +762,21 @@ async function main() {
           console.log(`    为什么: ${safeText(a.reason)}`);
           if (a.artifact) console.log(`    artifact: ${safeText(a.artifact)}`);
           if (a.rollback) console.log(`    回滚: ${safeText(a.rollback)}`);
+          console.log(`    资源: ${opsResourcesOf(a).map(safeText).join(', ')}`);
+          const conflicts = wf.opsConflictsFor(a, { includePending: true });
+          if (conflicts.length) {
+            console.log(
+              `    资源冲突: ${conflicts
+                .map((c) => `${c.id}(${c.resources.map(safeText).join('/')})`)
+                .join(', ')}`,
+            );
+          }
+          if (a.parallel_confirmed_at) {
+            console.log(
+              `    已确认并行: ${a.parallel_confirmed_by ?? '?'} @ ${a.parallel_confirmed_at}` +
+                (a.parallel_confirm_reason ? `（${safeText(a.parallel_confirm_reason)}）` : ''),
+            );
+          }
           console.log(`    超时: ${formatOpsTimeout(a.timeout_ms)}  过期: ${a.expires_at}`);
         }
         return;
@@ -771,13 +786,25 @@ async function main() {
         const wf = resolveWorkflow(flags);
         const ids = positional.slice(1);
         if (!ids.length) throw new Error('用法: mpt-workflow ops-approve <op-id> [more-ids...]');
+        const opts = {
+          confirmParallel: boolFlag(flags, 'confirm-parallel'),
+          parallelReason:
+            typeof flags['parallel-reason'] === 'string' ? flags['parallel-reason'] : undefined,
+        };
         if (ids.length === 1) {
-          const a = wf.approveOps(ids[0], 'user');
+          const a = wf.approveOps(ids[0], 'user', undefined, opts);
           console.log(`已批准运维操作 ${a.id}（${a.target}）。`);
+          if (a.parallel_confirmed_at) {
+            console.log(`已确认并行: ${a.parallel_confirm_reason ?? ''}`);
+          }
           console.log('agent 现在可以调用 ops_apply。');
           return;
         }
-        const results = wf.approveOpsMany(ids.map((id) => ({ id })));
+        const results = wf.approveOpsMany(
+          ids.map((id) => ({ id })),
+          'user',
+          opts,
+        );
         for (const r of results) {
           console.log(r.ok ? `已批准 ${r.id}` : `批准失败 ${r.id}: ${r.error}`);
         }

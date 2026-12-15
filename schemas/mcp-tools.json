@@ -980,6 +980,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "confirm_parallel": {
+            "description": "main 已确认与活跃 ops 资源重叠但不会互相影响，允许并行",
+            "type": "boolean"
+          },
+          "parallel_reason": {
+            "description": "确认并行时的理由（会写入审批记录；confirm_parallel=true 时必填）",
+            "type": "string"
           }
         }
       }
@@ -1024,6 +1032,13 @@
           "timeout_ms": {
             "description": "超时，默认 10 分钟，最大 1 小时",
             "type": "number"
+          },
+          "resources": {
+            "description": "资源键（默认 target）；可加主机/服务/端口等。与活跃 ops 资源重叠时，main 批准必须显式确认可并行",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [

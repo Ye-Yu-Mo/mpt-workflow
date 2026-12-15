@@ -1791,6 +1791,7 @@ function renderOpsApprovals() {
       <div class="v" style="flex:1">
         <div class="ops-head">${a.state === 'pending' && !inFlight ? `<input type="checkbox" data-ops-select="${esc(a.id)}" ${selectedOps.has(a.id) ? 'checked' : ''} data-ops-hash="${esc(a.content_hash || '')}" style="margin-right:6px" aria-label="选择运维 ${esc(a.id)}：${esc(a.target)}">` : ''}<code>${esc(a.id)}</code> · <b>${esc(a.target)}</b> <span class="tag ${tag}">${stateLabel}</span></div>
         <div class="repo-meta ops-head">仓库 ${esc(a.repo)} · 请求者 ${esc(a.requested_by)} · ${esc(when)}${timeout}${a.incident_id ? ` · 事故 ${esc(a.incident_id)}` : ''}</div>
+        <div class="ops-meta"><b>资源：</b>${esc((a.resources && a.resources.length ? a.resources : [a.target]).join(', '))}${a.conflicts && a.conflicts.length ? ` <span class="tag bad">资源冲突：${esc(a.conflicts.map(c => `${c.id}(${c.resources.join('/')})`).join(', '))}</span>` : ''}${a.parallel_confirmed_at ? ` <span class="tag ok">已确认并行${a.parallel_confirm_reason ? `：${esc(a.parallel_confirm_reason)}` : ''}</span>` : ''}</div>
         <div class="ops-summary">
           ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
         </div>
@@ -1810,7 +1811,22 @@ function renderOpsApprovals() {
       if (!window.confirm(`批准 ${a.target} 执行：\n${a.command}`)) return;
       approve.disabled = true;
       try { await post('/api/ops/approve', { id: a.id, hash: a.content_hash }); showToast(`已批准 ${a.id}`, 'ok'); await load(); }
-      catch (e) { showToast(e.message); try { await load(); } catch { approve.disabled = false; } }
+      catch (e) {
+        if (/资源冲突/.test(e.message || '')) {
+          const reason = window.prompt(`资源与活跃运维重叠：\n${e.message}\n\n如果确认部署不会互相影响，请输入并行理由（main 确认）：`);
+          if (reason && reason.trim()) {
+            try {
+              await post('/api/ops/approve', { id: a.id, hash: a.content_hash, confirm_parallel: true, parallel_reason: reason.trim() });
+              showToast(`已确认并行并批准 ${a.id}`, 'ok');
+              await load();
+              return;
+            } catch (e2) { showToast(e2.message); }
+          }
+        } else {
+          showToast(e.message);
+        }
+        try { await load(); } catch { approve.disabled = false; }
+      }
     };
     const cancel = r.querySelector('[data-ops-cancel]');
     if (cancel) cancel.onclick = async () => {

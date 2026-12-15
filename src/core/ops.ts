@@ -21,6 +21,14 @@ export interface OpsApproval {
   artifact?: string;
   rollback?: string;
   timeout_ms?: number;
+  /** Resource keys this action touches (defaults to [target]). */
+  resources?: string[];
+  /** Set when main/user explicitly confirmed a resource overlap (parallel ops). */
+  parallel_confirmed_at?: string;
+  parallel_confirmed_by?: string;
+  parallel_confirm_reason?: string;
+  /** Active approval ids the confirmation covered. */
+  parallel_confirmed_with?: string[];
   requested_by: Role;
   created_at: string;
   expires_at: string;
@@ -52,6 +60,7 @@ type OpsContentFields = Pick<
   | 'rollback'
   | 'timeout_ms'
   | 'requested_by'
+  | 'resources'
 >;
 
 /** Stable fingerprint of the fields a user reviews before approving. */
@@ -66,6 +75,8 @@ export function opsContentHash(input: OpsContentFields): string {
     rollback: input.rollback ?? null,
     timeout_ms: input.timeout_ms ?? null,
     requested_by: input.requested_by,
+    // Legacy approvals have no resources field; keep their hash stable.
+    ...(input.resources ? { resources: input.resources } : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
@@ -146,6 +157,105 @@ export function resolveOpsApproval(root: string, idOrPrefix: string): OpsApprova
     throw new Error(`运维审批前缀 ${key} 不唯一：${matches.map((a) => a.id).join(', ')}`);
   }
   return null;
+}
+
+/** Normalize resource keys: target is always included; extra keys are trimmed/deduped. */
+export function normalizeOpsResources(target: string, resources?: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    const value = String(raw).trim();
+    if (!value) return;
+    const key = value.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(value);
+  };
+  add(target);
+  for (const r of resources ?? []) add(r);
+  return out;
+}
+
+/** Resource keys an approval touches (legacy records fall back to target). */
+export function opsResourcesOf(a: Pick<OpsApproval, 'target' | 'resources'>): string[] {
+  return a.resources?.length ? a.resources : [a.target];
+}
+
+/** Overlapping resource keys (case-insensitive). */
+export function opsResourceOverlap(
+  a: Pick<OpsApproval, 'target' | 'resources'>,
+  b: Pick<OpsApproval, 'target' | 'resources'>,
+): string[] {
+  const map = new Map(opsResourcesOf(a).map((r) => [r.toLowerCase(), r]));
+  const out: string[] = [];
+  for (const r of opsResourcesOf(b)) {
+    const hit = map.get(r.toLowerCase());
+    if (hit && !out.includes(hit)) out.push(hit);
+  }
+  return out;
+}
+
+/** True while an ops approval is executing (started, not finished, within timeout+grace). */
+export function opsInFlight(a: OpsApproval, now = Date.now()): boolean {
+  if (a.used_at || a.canceled_at || !a.started_at) return false;
+  const started = Date.parse(a.started_at);
+  if (!Number.isFinite(started)) return false;
+  const ttl = (a.timeout_ms ?? 600_000) + 300_000;
+  return now - started < ttl;
+}
+
+/**
+ * Active for parallel conflict purposes: approved and still pending execution,
+ * or currently executing. Unapproved pending requests are not blocking until
+ * main approves them.
+ */
+export function opsApprovalConflictActive(a: OpsApproval, now = Date.now()): boolean {
+  if (a.canceled_at || a.used_at) return false;
+  if (a.started_at) return opsInFlight(a, now);
+  if (!a.approved_at) return false;
+  if (new Date(a.expires_at).getTime() <= now) return false;
+  return true;
+}
+
+/** Pending or active (used for display/request-time warnings). */
+export function opsApprovalPendingOrActive(a: OpsApproval, now = Date.now()): boolean {
+  if (a.canceled_at || a.used_at) return false;
+  if (a.started_at) return opsInFlight(a, now);
+  if (new Date(a.expires_at).getTime() <= now) return false;
+  return true;
+}
+
+export interface OpsConflict {
+  id: string;
+  resources: string[];
+}
+
+/** Other approvals overlapping this one's resources. */
+export function opsConflicts(
+  a: OpsApproval,
+  others: OpsApproval[],
+  opts: { now?: number; includePending?: boolean } = {},
+): OpsConflict[] {
+  const now = opts.now ?? Date.now();
+  const out: OpsConflict[] = [];
+  for (const o of others) {
+    if (o.id === a.id) continue;
+    if (opts.includePending) {
+      if (!opsApprovalPendingOrActive(o, now)) continue;
+    } else if (!opsApprovalConflictActive(o, now)) {
+      continue;
+    }
+    const resources = opsResourceOverlap(a, o);
+    if (resources.length) out.push({ id: o.id, resources });
+  }
+  return out;
+}
+
+/** Did main confirm these two approvals may run in parallel with each other? */
+export function opsParallelConfirmed(a: OpsApproval, b: OpsApproval): boolean {
+  return Boolean(
+    a.parallel_confirmed_with?.includes(b.id) || b.parallel_confirmed_with?.includes(a.id),
+  );
 }
 
 export function opsApprovalState(a: OpsApproval, now = Date.now()): OpsApprovalState {

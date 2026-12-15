@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Codex MCP setup snippet now includes `env_vars` (`ORCA_TERMINAL_HANDLE`,
+  `ORCA_AGENT_PANE`, `ORCA_PANE_KEY`, `WF_ROLE`, `WF_REPO`, ...), because Codex
+  filters the environment of stdio MCP servers. Without it, Codex inside an
+  Orca terminal could not see its mailbox (hierarchy fell back to legacy);
+  with it, Codex main binds the Orca mailbox and uses strict mail delivery.
+- Parallel ops runs: `agent_spawn(role="ops", milestone="Mn")` now gives the
+  worker a run-scoped identity `ops@repo/Mn`, so several ops workers can run in
+  the same ops repo (unmilestoned spawn keeps the legacy single `ops@repo`
+  worker). `ops_request` accepts optional `resources` (the `target` is always
+  included) and conflicts against active/in-flight ops are detected by resource
+  key overlap. `ops_approve` refuses overlapping approvals by default; main/user
+  can confirm with `confirm_parallel=true` plus a required `parallel_reason`
+  (recorded on the approval), and `ops_apply` re-checks conflicts before
+  consuming the one-shot approval. Disjoint or confirmed approvals can execute
+  in parallel. `ops_approvals`, `ops-list` and the dashboard show resources and
+  conflicts; CLI gains `ops-approve --confirm-parallel --parallel-reason`;
+  MCP input fields `resources`, `confirm_parallel` and `parallel_reason` are
+  additive. See `docs/decisions/D-0003-parallel-ops.md` and `docs/ops.md`.
+
 ## [1.16.0] - 2026-12-15
 
 ### Added

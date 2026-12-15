@@ -510,6 +510,17 @@ to swap the command after approval. Exit code and output are appended to
 main/user approves and the agent applies (main may self-approve). See
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
 
+**Parallel ops.** Ops no longer has to be serial: `agent_spawn(role="ops",
+milestone="M4")` creates the run-scoped identity `ops@repo/M4`, so main can
+spawn several ops workers with different milestones in the same ops repo (an
+unmilestoned spawn keeps the legacy single `ops@repo` worker). `ops_request`
+accepts `resources` (always includes `target`; add host/service/port keys as
+needed). Overlapping active ops (approved-awaiting or in-flight) are refused at
+approval unless main/user confirms with `ops_approve(confirm_parallel=true,
+parallel_reason="...")` (CLI: `--confirm-parallel --parallel-reason`); the
+confirmation is recorded on the approval. `ops_apply` re-checks conflicts before
+running, and disjoint or confirmed approvals can execute in parallel.
+
 Incidents are an explicit break-glass window: `incident_open` lets `main` run
 ops directly, and `incident_close` is refused until
 `docs/incidents/<id>.md` has a complete timeline, root cause, actions, evidence,

@@ -66,7 +66,11 @@ export function actorMatches(recipient: Actor, actor: Actor): boolean {
 export function actorFromRole(label: string, repo?: string, lane?: string): Actor {
   const r = String(label).toLowerCase();
   if (r === 'plan' || r === 'todo' || r === 'ops' || r === 'test') {
-    return { role: r, repo, lane: r === 'todo' || r === 'test' ? lane : undefined };
+    return {
+      role: r,
+      repo,
+      lane: r === 'todo' || r === 'test' || r === 'ops' ? lane : undefined,
+    };
   }
   if (r === 'user') return { role: 'user' };
   if (r === 'system') return { role: 'system' };

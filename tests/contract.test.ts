@@ -93,10 +93,14 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
       'rollback',
       'repo',
       'timeout_ms',
+      'resources',
     ],
   },
   ops_apply: { roles: 'todo,ops,main,user', inputs: ['approval', 'repo'] },
-  ops_approve: { roles: 'main,user', inputs: ['approval', 'approvals'] },
+  ops_approve: {
+    roles: 'main,user',
+    inputs: ['approval', 'approvals', 'confirm_parallel', 'parallel_reason'],
+  },
   ops_approvals: { roles: 'todo,ops,main,user', inputs: [] },
   agent_spawn: {
     roles: 'main,plan,user',

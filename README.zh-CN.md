@@ -439,6 +439,17 @@ ops_apply(approval="op-...", repo="ops")
 执行 `mpt-workflow ops-*`；main/user 批准后由 agent 执行（main 可自批）。详见
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
 
+**并行 ops。** 开发很快时 ops 不应成为单点瓶颈：`agent_spawn(role="ops",
+milestone="M4")` 会创建按 run 区分的身份 `ops@repo/M4`，main 可以用不同 milestone
+并行 spawn 多个 ops worker（同一 ops 仓也可；未传 milestone 仍是旧的单 `ops@repo`
+worker）。`ops_request` 可声明 `resources`（始终包含 `target`，可加主机/服务/端口
+等资源键）。资源与活跃 ops（已批准待执行或执行中）重叠时默认拒绝批准；main/user
+确认部署不会互相影响后传 `ops_approve(confirm_parallel=true,
+parallel_reason="...")`（CLI: `mpt-workflow ops-approve <id> --confirm-parallel
+--parallel-reason "..."`），确认记录会写入审批。`ops_apply` 启动前会再次检查冲突；
+资源不重叠或已确认的多个审批可以并行执行。`ops-list` / `ops_approvals` / 看板显示
+资源、冲突与并行确认。
+
 事故是显式的 break-glass 窗口：`incident_open` 后 main 可直接执行运维；
 `incident_close` 前必须补全 `docs/incidents/<id>.md` 的时间线、根因、操作、证据、
 回滚和后续。详见

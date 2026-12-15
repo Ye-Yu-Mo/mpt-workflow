@@ -72,6 +72,41 @@ main:  commit_request(repo="ops", files=[...]) → user approves → commit
 main/user: push; keep the rollback window open
 ```
 
+## Parallel ops runs
+
+Ops agents can run in parallel when main confirms that deployments/checks do
+not interfere:
+
+- `agent_spawn(role="ops", repo="ops", milestone="M4", objective="...")` binds
+  the worker to the run identity `ops@ops/M4`. Spawn more workers with other
+  milestones (M5, M6, ...) to run several ops runs concurrently in the same
+  repo. An unmilestoned ops spawn keeps the legacy single-worker `ops@ops`
+  identity. Each run must use a distinct milestone (single writer per actor).
+- `ops_request` accepts optional `resources: string[]`. The `target` is always
+  one of the resource keys; add host/service/port keys when several runs touch
+  shared infrastructure (for example `["staging", "host:web-1",
+  "service:api"]`). Resource keys are matched case-insensitively and are bound
+  into the approval content hash.
+- Overlapping active ops (approved-and-waiting or in-flight) conflict by
+  default. `ops_approve` refuses the overlap; main/user must pass
+  `confirm_parallel=true` and a non-empty `parallel_reason` to approve it in
+  parallel. The confirmation (`parallel_confirmed_by`,
+  `parallel_confirmed_at`, `parallel_confirm_reason`, `parallel_confirmed_with`)
+  is stored on the approval.
+- `ops_apply` re-checks active/in-flight conflicts before consuming the approval.
+  A pair without a recorded parallel confirmation is refused; disjoint
+  resources and confirmed overlaps execute concurrently. Approvals remain
+  single-shot and content-hashed; there is no batch merge.
+- `ops_approvals`, `mpt-workflow ops-list` and the dashboard show each
+  approval's resources, current conflicts and parallel confirmation. CLI:
+  `mpt-workflow ops-approve <op-id> --confirm-parallel --parallel-reason
+  "why these do not affect each other"`.
+
+The `resource` check is a coordination guardrail for main's decision, not an
+infrastructure dependency graph: declare accurate keys (shared host, port,
+service, lock file, database, artifact channel) and let main confirm only when
+the commands are genuinely independent.
+
 ## Action approvals (`ops_request` / `ops_apply`)
 
 Irreversible commands have their own one-shot approval, separate from git
