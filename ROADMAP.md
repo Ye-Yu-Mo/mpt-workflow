@@ -3,6 +3,14 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## 1.18 — workflow friction
+
+- [x] Async `ops_apply` + `ops_status` with live logs and evidence finalization.
+- [x] Approval hygiene: commit/reject invalidation, `approvals --cleanup`, live-only commit_approvals.
+- [x] Orca ready-worker stop+release fallback and orphan reconcile; dead-mail fallback.
+- [x] Ops command-style advisories and short-script/PID conventions documented.
+- [x] Alert TTL (7 days), lower-noise role guidance, status timestamp fix.
+
 ## 1.17 — parallel ops
 
 - [x] Ops workers use milestone as a parallel run identity `ops@repo/Mn`.

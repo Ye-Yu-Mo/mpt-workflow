@@ -129,10 +129,56 @@ ops_apply(approval="op-...", repo="ops")
   from the dashboard.
 - `ops_apply` executes the **stored** command with the stored target/artifact,
   exactly once; swapping the command after approval is not possible.
+- `ops_apply` runs the command in the background and streams output to
+  `.workflow/runtime/ops/<op-id>-*.log` live. The MCP call waits up to
+  `wait_ms` (default 10s) for completion; long commands return `running` and you
+  poll `ops_status(approval="op-...")` (CLI: `ops-status <op-id>`) for state,
+  exit code, log tail and the evidence path. Do not call `ops_apply` again
+  while the status is `running`.
 - Exit code, HEAD/tree, dirty flag and a truncated output are appended to
-  `docs/evidence/OPS.jsonl`; the full log stays in `.workflow/runtime/ops/`.
+  `docs/evidence/OPS.jsonl` when the job finishes; the full log stays in
+  `.workflow/runtime/ops/`. The shell wrapper also records `.exit` so a later
+  `ops_status` can reconcile a run whose original MCP server exited early.
+- Dead approvals are invalidated automatically: a commit supersedes sibling
+  requests for the same files/lane/milestone, and a reject supersedes open
+  requests for that milestone. `mpt-workflow approvals --cleanup` cancels
+  remaining approvals that can no longer apply (including approvals for
+  committed milestones); `commit_approvals` only lists live ones.
 - Agents cannot run `mpt-workflow ops-*` from Bash; the hook blocks it. The user
   approves; the agent (or user) applies.
+- `ops_request` shows command-style advisories (`opsCommandAdvisory`) when a
+  command is very long, multi-line/heredoc, uses `pkill`/`killall`, or invokes a
+  relative `./script`; they are hints, not a block.
+
+## Ops command style and layout
+
+Keep remote operations short, auditable and repeatable. These are the default
+conventions for deployment repos (not enforced as a hard rejection):
+
+- **Short wrapper scripts, absolute paths.** Put the real logic in the
+  deployment repo (for example `infra/scripts/<service>/start.sh|stop.sh`) and
+  call it by absolute path; do not paste long shell pipelines or heredocs into
+  `ops_request`. `ops_request` is a review boundary, not a scratchpad.
+- **PID-based start/stop.** `start.sh` writes `/run/.../<service>.pid` (or
+  `<app>/run/<service>.pid`) and refuses a duplicate from a live PID; `stop.sh`
+  reads that PID, verifies the command line/start time, sends `TERM`, waits,
+  and only then `KILL` if needed. Do not use `pkill`, `killall` or broad kills.
+- **Logs append to a fixed file.** Use
+  `/abs/path/start.sh >> /abs/path/logs/<service>.log 2>&1` style; crontab
+  entries stay short and absolute-path, with no long inline env/config.
+- **One canonical layout.** Prefer
+  `/home/jas/{apps,config,secrets,logs,run,scripts}/<service>` on hosts;
+  config/secret paths are stable so later CD can sync them. Secrets live in a
+  `0600` env file (never in commands, summaries, docs or evidence); keep only
+  the essential `start.sh`/`stop.sh` scripts and delete temporary ones after
+  use.
+- **Config sync + hot reload.** For online config changes: pull the online
+  config to a local copy (`scp`/`rsync` read), edit and validate locally, push
+  back atomically (temp file + rename) into the canonical path, then trigger/
+  wait for the service's reload and run a health check; keep a rollback copy.
+- **Long runs are observable.** Use `ops_apply` + `ops_status` (above) instead
+  of a blocking one-shot call; read the log before retrying a timeout (`exit
+  124`).
 - If the ops tools are unavailable on an older version, fall back to a blocking
   `ask(to="user")` with the same information, and do not improvise when the
   user is absent.

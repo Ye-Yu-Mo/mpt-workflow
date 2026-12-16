@@ -43,15 +43,26 @@ approval file or swapping the command is refused at apply time.
 ## Apply
 
 ```text
-ops_apply(approval="op-...", repo="ops")
+ops_apply(approval="op-...", repo="ops", wait_ms=10000)
+ops_status(approval="op-...", tail_lines=40)
 ```
 
 - executes exactly once;
 - refuses pending/expired/canceled/used approvals;
 - refuses an approval edited after user review;
+- runs in the background and writes live output to
+  `.workflow/runtime/ops/<op-id>-*.log`; `ops_apply` waits up to `wait_ms`
+  (default 10s) then returns `running` for long commands;
+- `ops_status` reports `running/succeeded/failed/timeout`, log tail and evidence
+  path, and can reconcile a run whose original MCP parent exited early;
 - writes exit/head/tree/dirty and truncated output to
   `docs/evidence/OPS.jsonl`;
 - keeps the full log in `.workflow/runtime/ops/`.
+
+Prefer commands that call a committed absolute-path wrapper script
+(`/abs/path/scripts/start.sh >> /abs/path/logs/svc.log 2>&1`), use PID files
+for start/stop instead of `pkill`/`killall`, and avoid long inline shell or
+heredocs. `ops_request` returns advisory hints when it sees these patterns.
 
 ## Incident mode
 

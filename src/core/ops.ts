@@ -298,3 +298,69 @@ export function opsApprovalSummary(a: OpsApproval, now = Date.now()): string {
   const state = opsApprovalState(a, now);
   return `${a.id} [${state}] ${a.target} — ${a.command.split('\n')[0].slice(0, 120)}`;
 }
+
+/** Background execution record for one ops approval (runtime-only). */
+export interface OpsJob {
+  approval_id: string;
+  state: 'running' | 'succeeded' | 'failed' | 'timeout';
+  started_at: string;
+  finished_at?: string;
+  exit_code?: number;
+  pid?: number;
+  timeout_ms?: number;
+  /** Path relative to the program root. */
+  log_file: string;
+  evidence_file?: string;
+  head?: string;
+  tree?: string;
+  dirty?: boolean;
+}
+
+export function opsDir(root: string): string {
+  return path.join(runtimeDir(root), 'ops');
+}
+
+export function opsJobPath(root: string, id: string): string {
+  if (!OPS_ID_RE.test(id)) throw new Error(`非法运维审批 id: ${id}`);
+  return path.join(opsDir(root), `${id}.job.json`);
+}
+
+export function readOpsJob(root: string, id: string): OpsJob | null {
+  if (!OPS_ID_RE.test(id)) return null;
+  const p = opsJobPath(root, id);
+  if (!exists(p)) return null;
+  try {
+    return JSON.parse(readText(p)) as OpsJob;
+  } catch {
+    return null;
+  }
+}
+
+export function writeOpsJob(root: string, job: OpsJob): void {
+  const p = opsJobPath(root, job.approval_id);
+  ensureDir(path.dirname(p));
+  writeAtomic(p, `${JSON.stringify(job, null, 2)}\n`);
+}
+
+/** Best-effort audit hints for ops commands (advisory, never blocks). */
+export function opsCommandAdvisory(command: string): string[] {
+  const out: string[] = [];
+  if (command.length > 800) {
+    out.push(
+      `命令长度 ${command.length} 字符；建议改成仓库内短 wrapper 脚本（如 /abs/path/scripts/start.sh）再由命令调用`,
+    );
+  }
+  if (/\n/.test(command.trim()) || /<<\s*['"]?[A-Za-z_]/.test(command)) {
+    out.push('命令包含多行内联或 heredoc；线上操作请用固定脚本（start.sh/stop.sh），日志写到文件');
+  }
+  if (/\bpkill\b|\bkillall\b/.test(command)) {
+    out.push('检测到 pkill/killall；请用 PID 文件精准启停脚本，避免误杀其他进程');
+  }
+  if (/(^|[\s;|&])(?:\.\/|bash\s+\.\/|sh\s+\.\/)[^\s]+/.test(command)) {
+    out.push('检测到相对路径脚本（./...）；线上脚本请使用绝对路径');
+  }
+  if (/\bssh\b/.test(command) && command.length > 300) {
+    out.push('长 ssh 内联命令难以审阅与复现；建议把动作固化为 infra 脚本并只传少量参数');
+  }
+  return out;
+}

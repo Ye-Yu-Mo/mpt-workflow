@@ -94,7 +94,11 @@ if (args[0] === 'orchestration' && args[1] === 'reply') out({ ok: true });
 if (args[0] === 'orchestration' && args[1] === 'worker-start') {
   out({ ok: true, result: { dispatchId: 'd-fake-1', runId: 'run-fake-1', launch: { outcome: { kind: 'terminal', handle: 'term_fake_1' } } } });
 }
-if (args[0] === 'orchestration' && args[1] === 'worker-stop') out({ ok: true, result: { dispatch: after('--dispatch') } });
+if (args[0] === 'orchestration' && args[1] === 'worker-stop') {
+  const mark = process.env.FAKE_STOP_MARK;
+  if (mark) fs.appendFileSync(mark, (after('--dispatch') || '') + '\\n');
+  out({ ok: true, result: { dispatch: after('--dispatch') } });
+}
 if (args[0] === 'orchestration' && args[1] === 'worker-show') {
   const d = after('--dispatch');
   const live = (process.env.FAKE_LIVE_DISPATCH || '').split(',').filter(Boolean).includes(d);
@@ -105,7 +109,17 @@ if (args[0] === 'chat' && args[1] === 'rename') out({ ok: true, result: { rename
 if (args[0] === 'orchestration' && args[1] === 'worker-list') {
   out({ ok: true, result: { workers: process.env.FAKE_WORKERS ? JSON.parse(process.env.FAKE_WORKERS) : [] } });
 }
-if (args[0] === 'orchestration' && args[1] === 'worker-release') out({ ok: true, result: { released: true } });
+if (args[0] === 'orchestration' && args[1] === 'worker-release') {
+  const d = after('--dispatch') || '';
+  const ready = (process.env.FAKE_READY_RELEASE || '').split(',').filter(Boolean);
+  const mark = process.env.FAKE_STOP_MARK;
+  const stopped = Boolean(mark && fs.existsSync(mark) && fs.readFileSync(mark, 'utf8').split('\\n').includes(d));
+  if (ready.includes(d) && !stopped) {
+    process.stderr.write('error: dispatch_inactive: Dispatch ' + d + ' is ready; only a settled worker can release. Use worker-stop to cancel an active worker.');
+    process.exit(1);
+  }
+  out({ ok: true, result: { released: true } });
+}
 if (args[0] === 'worktree' && args[1] === 'create') {
   out({ ok: true, result: { worktree: { id: 'orca-repo-1::' + process.env.FAKE_WORKTREE_PATH, path: process.env.FAKE_WORKTREE_PATH, branch: after('--branch') } } });
 }
@@ -1289,6 +1303,56 @@ test('agent_status(reconcile) marks a failed worker and releases it', () => {
         'orphan reclaimable worker is released',
       );
       assert.match(text, /orphan workers released: 1/);
+    },
+  );
+});
+
+test('reconcile stops then releases an orphaned ready mpt worker', () => {
+  const { root, repoAbs } = repoFixture();
+  const cli = fakeOrca(root);
+  const callLog = path.join(root, 'orca-calls.jsonl');
+  const stopMark = path.join(root, 'stopped-workers.log');
+  withEnv(
+    {
+      MPT_NO_ORCA: undefined,
+      ORCA_CLI_COMMAND: cli,
+      FAKE_REPO_PATH: repoAbs,
+      FAKE_ORCA_LOG: callLog,
+      FAKE_STOP_MARK: stopMark,
+      FAKE_READY_RELEASE: 'd-ready-orphan',
+      FAKE_WORKERS: JSON.stringify([
+        {
+          dispatchId: 'd-ready-orphan',
+          state: 'ready',
+          liveness: 'live',
+          terminalState: 'retained',
+          workspace: '/tmp/mpt-repo-a-M1-old',
+        },
+      ]),
+    },
+    () => {
+      const wf = new Workflow(root);
+      const text = wf.agentStatus(true, true);
+      assert.match(text, /orphan workers released: 1/);
+      const calls = fs
+        .readFileSync(callLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l) as { args: string[] });
+      const stop = calls.find(
+        (c) =>
+          c.args[0] === 'orchestration' &&
+          c.args[1] === 'worker-stop' &&
+          c.args[c.args.indexOf('--dispatch') + 1] === 'd-ready-orphan',
+      );
+      assert.ok(stop, 'ready worker is stopped first');
+      const releases = calls.filter(
+        (c) =>
+          c.args[0] === 'orchestration' &&
+          c.args[1] === 'worker-release' &&
+          c.args[c.args.indexOf('--dispatch') + 1] === 'd-ready-orphan',
+      );
+      assert.ok(releases.length >= 1, 'worker is released after stop');
     },
   );
 });

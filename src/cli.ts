@@ -19,10 +19,10 @@ import { formatInitResult, init, mcpLaunch } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
-import { opsApprovalState, opsResourcesOf } from './core/ops.js';
+import { opsApprovalState, opsCommandAdvisory, opsResourcesOf } from './core/ops.js';
 import { listWorkers } from './core/orca.js';
 import { sessionDisplay } from './core/session.js';
-import { resolveApproval } from './core/state.js';
+import { logEvent, resolveApproval } from './core/state.js';
 import { type AgentBinding, isRole, type LaneState, type Role } from './core/types.js';
 import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
@@ -56,9 +56,11 @@ function usage(): string {
   mpt-workflow presence [--session NAME]
   mpt-workflow approve <approval-id> [more-ids...] [--root DIR]
   mpt-workflow cancel <approval-id> [--reason TEXT] [--root DIR]
+  mpt-workflow approvals [--all] [--cleanup] [--json] [--root DIR]
   mpt-workflow ops-list [--root DIR]
   mpt-workflow ops-approve <op-id> [more-ids...] [--confirm-parallel] [--parallel-reason TEXT] [--root DIR]
-  mpt-workflow ops-run <op-id> [--root DIR]
+  mpt-workflow ops-run <op-id> [--wait-ms N] [--root DIR]
+  mpt-workflow ops-status <op-id> [--tail N] [--json] [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
   mpt-workflow markdown-list [--root DIR]
   mpt-workflow markdown-approve <md-id> [--root DIR]
@@ -150,6 +152,8 @@ function relTime(ts?: string): string {
   if (!ts) return '—';
   const n = Date.parse(ts);
   if (!Number.isFinite(n)) return ts;
+  // Legacy handed_off bindings store the Unix epoch; don't print "20803 天前".
+  if (n < Date.UTC(2000, 0, 1)) return '—';
   const s = Math.floor((Date.now() - n) / 1000);
   if (s < 0) return ts;
   if (s < 60) return `${s} 秒前`;
@@ -166,7 +170,7 @@ function printLaneDetail(lane: LaneState, binding?: AgentBinding | null, tddOn =
   console.log(`      worktree ${lane.worktree_abs}`);
   console.log(
     `      dispatch ${lane.dispatch_id ?? binding?.dispatch ?? '—'} · worker ${binding?.state ?? 'unbound'}` +
-      ` · 最近活跃 ${relTime(binding?.last_seen)}` +
+      ` · 最近活跃 ${binding?.state === 'handed_off' ? '已交接' : relTime(binding?.last_seen)}` +
       (binding?.mailbox ? ` · 邮箱 ${binding.mailbox}` : ''),
   );
   if (lane.error) console.log(`      error ${safeText(lane.error)}`);
@@ -743,6 +747,59 @@ async function main() {
         return;
       }
 
+      case 'approvals': {
+        const wf = resolveWorkflow(flags);
+        let cleaned: { id: string; repo: string; problem: string }[] = [];
+        if (boolFlag(flags, 'cleanup')) {
+          cleaned = wf.cleanupStaleApprovals('user');
+          logEvent(wf.root, {
+            role: 'user',
+            tool: 'approval_cleanup',
+            ok: true,
+            detail: { count: cleaned.length, ids: cleaned.map((r) => r.id) },
+          });
+        }
+        const open = wf.approvals().filter((a) => !a.used_at && !a.canceled_at && !a.superseded_at);
+        const rows = open.map((a) => {
+          const problem = wf.approvalProblem(a);
+          return { ...a, live: !problem, problem: problem || undefined };
+        });
+        const live = rows.filter((a) => a.live);
+        const stale = rows.filter((a) => !a.live);
+        if (boolFlag(flags, 'json')) {
+          process.stdout.write(
+            JSON.stringify(
+              { cleaned, live, stale: boolFlag(flags, 'all') ? stale : stale.length },
+              null,
+              2,
+            ) + '\n',
+          );
+          return;
+        }
+        if (cleaned.length) {
+          console.log(`已清理失效审批 ${cleaned.length} 条：`);
+          for (const r of cleaned) console.log(`  - ${r.id} (${r.repo}): ${r.problem}`);
+          console.log('');
+        }
+        console.log(`可操作的提交审批: ${live.length}`);
+        for (const a of live) {
+          const state = a.approved_at ? '已批准待提交' : '待批准';
+          console.log(
+            `  ${a.id} [${state}] ${a.repo}${a.milestone ? '/' + a.milestone : ''} · ${a.files.length} 个文件`,
+          );
+          console.log(`      ${a.message.split('\n')[0].slice(0, 120)}`);
+        }
+        if (stale.length) {
+          console.log(
+            `\n失效审批: ${stale.length} 条${boolFlag(flags, 'all') ? '' : '（加 --all 展开，--cleanup 清理）'}`,
+          );
+          if (boolFlag(flags, 'all')) {
+            for (const a of stale) console.log(`  - ${a.id} ${a.repo}: ${a.problem}`);
+          }
+        }
+        return;
+      }
+
       case 'ops-list': {
         const wf = resolveWorkflow(flags);
         const list = wf.opsApprovals();
@@ -757,6 +814,11 @@ async function main() {
             `${safeText(a.id)} [${state}] ${safeText(a.target)} · ${safeText(a.repo)} · ${safeText(a.requested_by)}`,
           );
           if (a.summary) console.log(`    做什么: ${safeText(a.summary)}`);
+          const advisory = opsCommandAdvisory(a.command);
+          if (advisory.length) {
+            console.log('    命令规范提示:');
+            for (const w of advisory) console.log(`      - ${safeText(w)}`);
+          }
           console.log('    命令:');
           for (const line of a.command.split(/\r?\n/)) console.log(`      ${safeText(line)}`);
           console.log(`    为什么: ${safeText(a.reason)}`);
@@ -815,13 +877,62 @@ async function main() {
       case 'ops-run': {
         const wf = resolveWorkflow(flags);
         const id = positional[1];
-        if (!id) throw new Error('用法: mpt-workflow ops-run <op-id>');
-        const r = await wf.applyOps({ id, role: 'user' });
+        if (!id) throw new Error('用法: mpt-workflow ops-run <op-id> [--wait-ms N]');
+        let waitMs: number | undefined;
+        if (typeof flags['wait-ms'] === 'string') {
+          const n = Number(flags['wait-ms']);
+          if (!Number.isFinite(n) || n < 0) throw new Error('--wait-ms 必须是非负数字');
+          waitMs = n;
+        }
+        // CLI is intentionally foreground by default: if this process exits
+        // early there is no MCP server left to finalize, so wait until the
+        // command timeout unless the caller explicitly passes --wait-ms.
+        const r = await wf.applyOps({ id, role: 'user', waitMs: waitMs ?? 3_700_000 });
+        if (r.running) {
+          console.log(`${r.approval.id} 正在后台执行（不要重复 ops-run）`);
+          console.log(`日志: ${r.logFile}`);
+          console.log(`用 mpt-workflow ops-status ${r.approval.id} 查看进度。`);
+          if (r.output) console.log(r.output.slice(-2000));
+          return;
+        }
         console.log(
           `${r.approval.id} exit=${r.exitCode} head=${r.head} tree=${r.tree || '(clean)'} dirty=${r.dirty}`,
         );
         console.log(`证据: ${r.evidenceFile}`);
+        console.log(`日志: ${r.logFile}`);
         if (r.output) console.log(r.output.slice(-4000));
+        return;
+      }
+
+      case 'ops-status': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow ops-status <op-id> [--tail N] [--json]');
+        const tailLines =
+          typeof flags.tail === 'string' && Number.isFinite(Number(flags.tail))
+            ? Math.max(1, Number(flags.tail))
+            : 40;
+        const r = wf.opsStatus(id, { tailBytes: tailLines * 400 });
+        if (boolFlag(flags, 'json')) {
+          process.stdout.write(JSON.stringify(r, null, 2) + '\n');
+          return;
+        }
+        const j = r.job;
+        console.log(`${safeText(r.approval.id)} [${r.state}] ${safeText(r.approval.target)}`);
+        console.log(
+          `仓库: ${safeText(r.approval.repo)} · 日志: ${safeText(r.logFile ?? '(未找到)')}`,
+        );
+        if (j) {
+          console.log(
+            `开始: ${j.started_at}${j.finished_at ? ` · 结束: ${j.finished_at}` : ''}` +
+              ` · exit=${j.exit_code ?? '?'}${j.pid ? ` · pid=${j.pid}` : ''}`,
+          );
+          if (j.evidence_file) console.log(`证据: ${safeText(j.evidence_file)}`);
+        }
+        if (r.outputTail) {
+          console.log('\n--- 日志尾部 ---');
+          console.log(r.outputTail.slice(-tailLines * 400).trimEnd());
+        }
         return;
       }
 

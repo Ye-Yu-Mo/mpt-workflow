@@ -61,7 +61,8 @@ output is human-facing and may be reworded; agents must not parse it.
 | `incident_abort` | `main`, `user` | `id`, `reason` |
 | `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms`, `resources` |
 | `ops_approve` | `main`, `user` | `approval`, `approvals`, `confirm_parallel`, `parallel_reason` |
-| `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo` |
+| `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo`, `wait_ms` |
+| `ops_status` | `todo`, `ops`, `main`, `user` | `approval`, `tail_lines` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
 | `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note`, `environment` |
@@ -86,6 +87,14 @@ Parallel ops (additive, 1.17): `ops_request.resources` declares resource keys
 `ops_approve.parallel_reason` confirm an overlapping approval for parallel
 execution. `agent_spawn(role="ops", milestone="Mn")` uses `ops@repo/Mn` as the
 run identity; unmilestoned ops spawn keeps `ops@repo`.
+
+Async ops visibility (additive, 1.18): `ops_apply.wait_ms` (default 10s) may
+return while the command keeps running in the background; `ops_status` reports
+job state (`running/succeeded/failed/timeout`), log tail and evidence path.
+`commit_request`/`milestone_reject` invalidate overlapping or same-milestone
+approvals; `approvals --cleanup` sweeps pending/approved approvals for
+committed/rejected milestones and moved worktrees. Routine non-blocking alerts
+expire after 7 days.
 
 `agent_spawn` and `agent_stop` require Orca
 (`MPT_NO_ORCA=1` forces the disabled path); `agent_status` then reports the
@@ -218,7 +227,8 @@ Commands, positional arguments and flags are frozen:
 
 `init`, `status`, `next`, `doctor`, `migrate`, `gc`, `questions`, `answer`,
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
-`approve`, `cancel`, `ops-list`, `ops-approve`, `ops-run`, `ops-cancel`,
+`approve`, `cancel`, `approvals`, `ops-list`, `ops-approve`, `ops-run`,
+`ops-status`, `ops-cancel`,
 `commit`, `role`, `orca` (`orca status`, `orca stop`,
 `orca lane list|merge|release`), `agent-setup`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.

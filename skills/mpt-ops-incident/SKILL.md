@@ -58,9 +58,17 @@ itself or hands it to the ops agent.
    `ops_approve`, `mpt-workflow ops-approve <op-id>` or dashboard. If the
    resources overlap an active ops approval, approval is refused unless main
    explicitly confirms `confirm_parallel=true` with a `parallel_reason`.
-5. `ops_apply(approval="op-...", repo="ops")` — exactly once.
+5. `ops_apply(approval="op-...", repo="ops")` — exactly once. Long commands run
+   in the background and return `running` after ~10s; poll
+   `ops_status(approval="op-...")` for state/exit/log tail/evidence. Do not call
+   `ops_apply` again while it is running.
 6. Read output/exit code; verify service; record the run summary and decisions.
 7. Keep the rollback window open; main/user pushes if needed.
+
+Prefer short absolute-path wrapper scripts (PID-based `start.sh`/`stop.sh`,
+logs appended with `>>`), no long inline shell/heredoc, no `pkill`/`killall`.
+`ops_request` returns advisory warnings for long/inline commands; treat them as
+a prompt to simplify before asking for approval.
 
 See [references/ops-request.md](references/ops-request.md) for the exact request
 and review fields.
@@ -121,7 +129,9 @@ the window. See [references/rollback.md](references/rollback.md).
 |---|---|---|
 | `evidence_run("ssh host 'systemctl restart'")` | evidence is not approval; guard refuses | ops_request/apply |
 | approval then edit the command | user did not review it | new request |
-| retry a timeout without reading the log | can double-apply a side effect | inspect, then decide |
+| retry a timeout without reading the log | can double-apply a side effect | inspect via `ops_status`, then decide |
+| long inline ssh/heredoc command | hard to review/reproduce, drifts from repo | commit a short wrapper script and call it by absolute path |
+| `pkill`/`killall` | kills unrelated processes | PID-file start/stop scripts |
 | close incident without postmortem | no audit; close is refused | fill six sections |
 | "rollback: see runbook" | not executable | write the command |
 
@@ -131,7 +141,8 @@ the window. See [references/rollback.md](references/rollback.md).
 - [ ] target/artifact/rollback known
 - [ ] command fully reviewed
 - [ ] user approved exact content
-- [ ] apply once; exit recorded
+- [ ] apply once; long runs checked with `ops_status` (no duplicate apply)
+- [ ] exit recorded
 - [ ] service verified
 - [ ] evidence/OPS.jsonl and run summary written
 - [ ] incident postmortem complete (if incident)

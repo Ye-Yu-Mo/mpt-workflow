@@ -135,15 +135,20 @@ import {
   normalizeOpsResources,
   type OpsApproval,
   type OpsConflict,
+  type OpsJob,
   opsApprovalConflictActive,
   opsApprovalState,
   opsConflicts,
   opsContentIntact,
+  opsDir,
+  opsInFlight,
   opsParallelConfirmed,
   opsResourceOverlap,
   opsResourcesOf,
+  readOpsJob,
   resolveOpsApproval,
   writeOpsApproval,
+  writeOpsJob,
 } from './ops.js';
 import {
   createLaneWorktree,
@@ -203,6 +208,49 @@ import { isRole } from './types.js';
 export interface RepoRef {
   id: string;
   abs: string;
+}
+
+export interface OpsApplyResult {
+  approval: OpsApproval;
+  running: boolean;
+  /** Exit code, or null while the background job is still running. */
+  exitCode: number | null;
+  output: string;
+  head: string;
+  tree: string;
+  dirty: boolean;
+  evidenceFile: string;
+  /** Path relative to the program root. */
+  logFile: string;
+  job: OpsJob | null;
+}
+
+export interface OpsStatusResult {
+  approval: OpsApproval;
+  state: string;
+  job: OpsJob | null;
+  logFile?: string;
+  outputTail: string;
+}
+
+const DEFAULT_OPS_WAIT_MS = 10_000;
+
+function readTailBytes(file: string, maxBytes: number): string {
+  try {
+    const st = fs.statSync(file);
+    const size = Math.min(st.size, Math.max(0, maxBytes));
+    if (size <= 0) return '';
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(size);
+      fs.readSync(fd, buf, 0, size, st.size - size);
+      return buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
 }
 
 const MS_ID_RE = /^M\d+$/;
@@ -732,7 +780,9 @@ export class Workflow {
     let live: boolean | null = null;
     if (info.ok) {
       const text = JSON.stringify(info.json ?? {});
-      if (/"liveness"\s*:\s*"live"/i.test(text)) live = true;
+      if (/"state"\s*:\s*"(?:completed|failed|stopped|cancelled|canceled|done)"/i.test(text)) {
+        live = false;
+      } else if (/"liveness"\s*:\s*"live"/i.test(text)) live = true;
       else if (/"liveness"\s*:\s*"(?:exited|released|unverifiable)"/i.test(text)) live = false;
       else {
         const state = /"state"\s*:\s*"([^"]+)"/i.exec(text)?.[1] ?? '';
@@ -924,12 +974,26 @@ export class Workflow {
   private releaseWorkerBestEffort(dispatch?: string, environment?: string): boolean {
     if (!dispatch || !this.orcaIsEnabled()) return false;
     try {
-      const res = releaseWorker(this.root, dispatch, this.cfg.orca, environment);
+      let res = releaseWorker(this.root, dispatch, this.cfg.orca, environment);
+      let strategy = 'release';
+      let stopError: string | undefined;
+      // Orca rejects worker-release for an inactive-but-unsettled `ready`
+      // dispatch and tells the caller to worker-stop first. Do that fallback
+      // here so handoffs/reconcile don't leave retained terminals behind.
+      if (!res.ok && /is ready|only a settled worker/i.test(res.error || '')) {
+        const stopped = stopWorker(this.root, dispatch, this.cfg.orca, environment);
+        if (stopped.ok) {
+          strategy = 'stop+release';
+          res = releaseWorker(this.root, dispatch, this.cfg.orca, environment);
+        } else {
+          stopError = stopped.error;
+        }
+      }
       logEvent(this.root, {
         role: 'system',
         tool: 'orca_worker_release',
         ok: res.ok,
-        detail: { dispatch, error: res.error },
+        detail: { dispatch, error: res.error ?? stopError, strategy },
       });
       return res.ok;
     } catch (e) {
@@ -2029,14 +2093,35 @@ export class Workflow {
         }
         this.releaseWorkerBestEffort(l.dispatch_id, l.environment);
       }
-      // Settled workers whose lanes are already released are not reachable
-      // through lane state; release their reclaimable terminals directly.
-      for (const w of workerList) {
-        const dispatch = String(w.dispatchId ?? '');
-        if (!dispatch || laneDispatches.has(dispatch)) continue;
-        if (String(w.state ?? '') !== 'failed') continue;
-        if (String(w.terminalState ?? '') !== 'reclaimable') continue;
-        if (this.releaseWorkerBestEffort(dispatch)) releasedOrphans.push(dispatch);
+      // Workers whose lanes are already released/closed are not reachable
+      // through lane state. Clean up failed/ready/succeeded mpt workers whose
+      // terminals are still retained; ready dispatches need stop+release.
+      if (reconcile) {
+        const knownDispatches = new Set<string>();
+        for (const l of this.lanes.list()) if (l.dispatch_id) knownDispatches.add(l.dispatch_id);
+        for (const a of agents) if (a.dispatch) knownDispatches.add(a.dispatch);
+        for (const w of workerList) {
+          const dispatch = String(w.dispatchId ?? '');
+          if (!dispatch || laneDispatches.has(dispatch)) continue;
+          const state = String(w.state ?? '');
+          const terminalState = String(w.terminalState ?? '');
+          const looksMpt =
+            knownDispatches.has(dispatch) ||
+            /(^|[/\s])mpt-/.test(String(w.workspace ?? '')) ||
+            /mpt-workflow worker/i.test(String(w.taskTitle ?? w.objective ?? ''));
+          const eligible =
+            (state === 'failed' && ['reclaimable', 'retained'].includes(terminalState)) ||
+            (looksMpt &&
+              ['ready', 'stopped'].includes(state) &&
+              ['reclaimable', 'retained', 'active', 'unverifiable', 'release_unknown'].includes(
+                terminalState,
+              )) ||
+            (looksMpt &&
+              state === 'succeeded' &&
+              ['reclaimable', 'retained'].includes(terminalState));
+          if (!eligible) continue;
+          if (this.releaseWorkerBestEffort(dispatch)) releasedOrphans.push(dispatch);
+        }
       }
       if (reconciled.length) lanes = this.lanes.open();
     }
@@ -2053,7 +2138,9 @@ export class Workflow {
         lines.push(
           `  ${a.actor}  ${a.mailbox ?? '(no mailbox)'}` +
             `${a.dispatch ? `  dispatch=${a.dispatch}` : ''}` +
-            `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${a.last_seen}` +
+            `${a.parent ? `  parent=${a.parent}` : ''}  ${a.state ?? 'bound'}  ${
+              a.state === 'handed_off' || a.last_seen.startsWith('1970-') ? '—' : a.last_seen
+            }` +
             `${a.environment ? `  env=${a.environment}` : ''}` +
             health(a.dispatch),
         );
@@ -3021,15 +3108,9 @@ export class Workflow {
       );
       const currentWork = work[0] ?? null;
       if (!currentWork) {
-        if (!pendingCommit.length && laneMilestones.size === 0) {
-          out.push({
-            actor: 'main',
-            action: '仓内里程碑收尾',
-            detail: `${repoId} 所有 M 已验收；确认后进入阶段验收`,
-            repo: repoId,
-            blocking: false,
-          });
-        }
+        // All milestones in this repo are committed/accepted: nothing for plan
+        // or todo to do here. Don't emit a "收尾" reminder on every status —
+        // phase acceptance lives in next/status only when the phase needs it.
         continue;
       }
 
@@ -3442,6 +3523,13 @@ export class Workflow {
           : { state: 'active' },
       );
     }
+    this.supersedeOpenApprovals(
+      (other) =>
+        other.repo === repoId &&
+        (other.milestone === milestone || (lane !== null && other.lane_id === lane.lane_id)),
+      role,
+      `里程碑 ${milestone} 已被打回`,
+    );
     logEvent(this.root, {
       role,
       tool: 'milestone_reject',
@@ -4456,14 +4544,66 @@ export class Workflow {
   /** Cancel every pending approval that can no longer be applied. */
   cleanupStaleApprovals(by = 'user'): { id: string; repo: string; problem: string }[] {
     const out: { id: string; repo: string; problem: string }[] = [];
+    const milestones = new Map<string, Map<string, string>>();
+    const milestoneStatus = (repo: string, milestone: string): string | undefined => {
+      if (repo === ROOT_REPO_ID) return undefined;
+      try {
+        let map = milestones.get(repo);
+        if (!map) {
+          map = new Map(this.repoState(repo).milestones.map((m) => [m.id, m.status]));
+          milestones.set(repo, map);
+        }
+        return map.get(milestone);
+      } catch {
+        return undefined;
+      }
+    };
     for (const a of this.approvals()) {
       if (a.used_at || a.canceled_at || a.superseded_at) continue;
-      const problem = this.approvalProblem(a);
+      let problem = this.approvalProblem(a);
+      if (!problem && a.milestone) {
+        const status = milestoneStatus(a.repo, a.milestone);
+        if (status === 'committed') problem = `里程碑 ${a.milestone} 已提交`;
+        else if (status === 'rejected') problem = `里程碑 ${a.milestone} 已被打回`;
+      }
       if (!problem) continue;
       this.cancelApproval(a.id, by, `stale approval cleanup: ${problem}`.slice(0, 240));
       out.push({ id: a.id, repo: a.repo, problem });
     }
     return out;
+  }
+
+  /**
+   * Supersede other open approvals for the same repo/milestone/lane. Called
+   * after a commit or reject so the queue doesn't keep dead requests around.
+   */
+  private supersedeOpenApprovals(
+    match: (a: Approval) => boolean,
+    by: Role | string,
+    reason: string,
+  ): number {
+    let n = 0;
+    for (const other of listApprovals(this.root)) {
+      if (other.used_at || other.canceled_at || other.superseded_at) continue;
+      if (!match(other)) continue;
+      other.superseded_at = isoNow();
+      other.superseded_by = reason;
+      writeApproval(this.root, other);
+      try {
+        this.msgs.ackByRef({ role: 'user' }, 'approval_id', other.id);
+      } catch {
+        /* best-effort inbox cleanup */
+      }
+      logEvent(this.root, {
+        role: by as Role,
+        tool: 'approval_supersede',
+        repo: other.repo,
+        ok: true,
+        detail: { approval: other.id, reason },
+      });
+      n++;
+    }
+    return n;
   }
 
   /** Cancel a pending approval (user action); it can no longer be approved/committed. */
@@ -4617,6 +4757,24 @@ export class Workflow {
     const finished = readApproval(this.root, a.id) ?? a;
     finished.used_at = isoNow();
     writeApproval(this.root, finished);
+    // Once a commit lands, sibling requests for the same work with overlapping
+    // files (or snapshots that can no longer apply) are dead weight; supersede
+    // them. Disjoint approvals for the same milestone stay usable.
+    this.supersedeOpenApprovals(
+      (other) => {
+        if (other.id === finished.id || other.repo !== finished.repo) return false;
+        const sameGroup =
+          (Boolean(finished.lane_id) && other.lane_id === finished.lane_id) ||
+          (Boolean(finished.milestone) && other.milestone === finished.milestone);
+        if (!sameGroup) return false;
+        return (
+          overlappingPaths(other.files, finished.files).length > 0 ||
+          this.approvalProblem(other) !== null
+        );
+      },
+      input.role,
+      `已由 ${finished.id} 提交`,
+    );
     if (finished.lane_id) {
       this.lanes.update(finished.lane_id, { state: 'committed', committed_sha: head });
     }
@@ -4919,28 +5077,81 @@ export class Workflow {
     return listOpsApprovals(this.root);
   }
 
-  async applyOps(input: { id: string; role: Role; repo?: string }) {
+  async applyOps(input: {
+    id: string;
+    role: Role;
+    repo?: string;
+    /** How long to wait synchronously before returning a running job. */
+    waitMs?: number;
+  }): Promise<OpsApplyResult> {
     const initial = resolveOpsApproval(this.root, input.id);
     if (!initial) throw new Error(`运维审批 ${input.id} 不存在`);
     // One execution per approval, even with two sessions polling at once.
+    // The lock only covers validation + process start; a long command runs in
+    // the background so the MCP call can return progress instead of blocking.
     const lock = acquireLock(this.root, `ops-${initial.id}`, 60_000);
     if (!lock) throw new Error(`运维审批 ${initial.id} 正在由另一个进程执行`);
+    let started: {
+      approval: OpsApproval;
+      refAbs: string;
+      logAbs: string;
+      logRel: string;
+      done: Promise<OpsApplyResult>;
+    };
     try {
-      return await this.applyOpsLocked({ ...input, id: initial.id });
+      started = this.startOpsLocked({ ...input, id: initial.id });
     } finally {
       lock.release();
     }
+    const waitMs = input.waitMs ?? DEFAULT_OPS_WAIT_MS;
+    if (waitMs <= 0) {
+      started.done.catch(() => {});
+      return this.opsRunningSnapshot(started.approval, started.logAbs, started.logRel);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<OpsApplyResult>((resolve) => {
+      timer = setTimeout(
+        () => resolve(this.opsRunningSnapshot(started.approval, started.logAbs, started.logRel)),
+        waitMs,
+      );
+    });
+    try {
+      return await Promise.race([started.done, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
-  private async applyOpsLocked(input: { id: string; role: Role; repo?: string }): Promise<{
+  private opsRunningSnapshot(
+    approval: OpsApproval,
+    logAbs: string,
+    logRel: string,
+  ): OpsApplyResult {
+    const fresh = resolveOpsApproval(this.root, approval.id) ?? approval;
+    const refAbs = this.repoRef(fresh.repo).abs;
+    const gi = this.gitInfo(refAbs);
+    const tree = workingTreeOid(refAbs);
+    return {
+      approval: fresh,
+      running: true,
+      exitCode: null,
+      output: readTailBytes(logAbs, 4000),
+      head: gi.shortHead,
+      tree,
+      dirty: gi.dirty,
+      evidenceFile: '',
+      logFile: logRel,
+      job: readOpsJob(this.root, fresh.id),
+    };
+  }
+
+  private startOpsLocked(input: { id: string; role: Role; repo?: string }): {
     approval: OpsApproval;
-    exitCode: number;
-    output: string;
-    head: string;
-    tree: string;
-    dirty: boolean;
-    evidenceFile: string;
-  }> {
+    refAbs: string;
+    logAbs: string;
+    logRel: string;
+    done: Promise<OpsApplyResult>;
+  } {
     if (!['todo', 'ops', 'main', 'user'].includes(input.role)) {
       throw new Error(`角色 ${input.role} 不能执行运维操作`);
     }
@@ -4957,6 +5168,12 @@ export class Workflow {
     }
     if (input.repo && input.repo !== a.repo) {
       throw new Error(`运维审批属于 ${a.repo}，不是 ${input.repo}`);
+    }
+    if (a.started_at && !a.used_at && !a.canceled_at) {
+      if (opsInFlight(a)) {
+        throw new Error(`运维审批 ${a.id} 正在执行中；用 ops_status 查看进度，不要重复 ops_apply`);
+      }
+      throw new Error(`运维审批 ${a.id} 已执行或上次执行中断；请重新 request`);
     }
     const state = opsApprovalState(a);
     if (state === 'pending') throw new Error(`运维审批 ${a.id} 尚未由用户批准`);
@@ -4997,91 +5214,330 @@ export class Workflow {
     } finally {
       startLock.release();
     }
-    const started = Date.now();
-    const result = await runCommand(a.command, ref.abs, a.timeout_ms ?? 600_000);
-    const gi = this.gitInfo(ref.abs);
-    const tree = workingTreeOid(ref.abs);
-    const fullOutput = [
+
+    const logDir = opsDir(this.root);
+    ensureDir(logDir);
+    const logRel = path.join('.workflow', 'runtime', 'ops', `${a.id}-${Date.now()}.log`);
+    const logAbs = path.join(this.root, logRel);
+    const startedAt = a.started_at || isoNow();
+    const timeoutMs = a.timeout_ms ?? 600_000;
+    const header = [
       `$ ${a.command}`,
       `target: ${a.target}`,
       a.artifact ? `artifact: ${a.artifact}` : '',
-      `exit: ${result.code}`,
-      `head: ${gi.head}`,
-      `tree: ${tree}`,
-      `dirty: ${gi.dirty}`,
+      `started_at: ${startedAt}`,
+      `timeout_ms: ${timeoutMs}`,
       '',
-      '--- stdout ---',
-      result.stdout,
-      '--- stderr ---',
-      result.stderr,
+      '--- output ---',
+      '',
     ]
       .filter((l) => l !== '')
       .join('\n');
-    const dir = path.join(runtimeDir(this.root), 'ops');
-    ensureDir(dir);
-    writeAtomic(path.join(dir, `${a.id}-${Date.now()}.log`), fullOutput);
+    fs.writeFileSync(logAbs, header, { mode: 0o600 });
+    const exitFile = `${logAbs}.exit`;
+    try {
+      fs.rmSync(exitFile, { force: true });
+    } catch {
+      /* best-effort */
+    }
+    // A tiny shell wrapper records the real exit code independently of this
+    // Node process, so a later `ops_status` can reconcile a run whose parent
+    // MCP server exited before the command finished.
+    const runner = path.join(logDir, '.runner.sh');
+    const runnerBody =
+      '#!/bin/bash\n/bin/bash -lc "$1"\ncode=$?\nprintf \'%s\\n\' "$code" > "$2"\nexit "$code"\n';
+    if (!exists(runner) || readText(runner) !== runnerBody) {
+      writeAtomic(runner, runnerBody);
+    }
+    const fd = fs.openSync(logAbs, 'a');
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('/bin/bash', [runner, a.command, exitFile], {
+        cwd: ref.abs,
+        detached: true,
+        stdio: ['ignore', fd, fd],
+        env: process.env,
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    const started = Date.now();
+    const job: OpsJob = {
+      approval_id: a.id,
+      state: 'running',
+      started_at: startedAt,
+      pid: child.pid,
+      timeout_ms: timeoutMs,
+      log_file: logRel,
+    };
+    writeOpsJob(this.root, job);
 
-    const tail = truncate([result.stdout, result.stderr].filter(Boolean).join('\n'), 4000);
-    const evidenceFile = withLock(this.root, 'ops-evidence', () =>
-      appendOpsEvidence(ref.abs, {
-        id: a.id,
-        at: isoNow(),
-        target: a.target,
-        command: a.command,
-        artifact: a.artifact,
-        rollback: a.rollback,
-        incident_id: a.incident_id,
-        exit: result.code,
+    const done = new Promise<OpsApplyResult>((resolve) => {
+      let settled = false;
+      let timedOut = false;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (code: number, extra = '') => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (extra) {
+          try {
+            fs.appendFileSync(logAbs, extra);
+          } catch {
+            /* best-effort */
+          }
+        }
+        try {
+          resolve(
+            this.finalizeOpsJob({
+              approval: a,
+              role: input.role,
+              refAbs: ref.abs,
+              logAbs,
+              logRel,
+              job,
+              code,
+              timedOut,
+              started,
+            }),
+          );
+        } catch (e) {
+          logEvent(this.root, {
+            role: input.role,
+            tool: 'ops_apply',
+            repo: a.repo,
+            ok: false,
+            detail: { approval: a.id, error: (e as Error).message },
+          });
+          resolve({
+            approval: resolveOpsApproval(this.root, a.id) ?? a,
+            running: false,
+            exitCode: code,
+            output: readTailBytes(logAbs, 4000),
+            head: '',
+            tree: '',
+            dirty: false,
+            evidenceFile: '',
+            logFile: logRel,
+            job: readOpsJob(this.root, a.id),
+          });
+        }
+      };
+      timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          if (child.pid) process.kill(-child.pid, 'SIGKILL');
+          else child.kill('SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            /* process already gone */
+          }
+        }
+        const hard = setTimeout(() => finish(124, `\n[timeout after ${timeoutMs}ms]\n`), 1000);
+        hard.unref();
+      }, timeoutMs);
+      child.on('error', (err) => finish(1, `\n[spawn error] ${err.message}\n`));
+      child.on('close', (code) =>
+        finish(
+          timedOut ? 124 : typeof code === 'number' ? code : 1,
+          timedOut ? `\n[timeout after ${timeoutMs}ms]\n` : '',
+        ),
+      );
+    });
+    done.catch(() => {});
+    return { approval: a, refAbs: ref.abs, logAbs, logRel, done };
+  }
+
+  private finalizeOpsJob(input: {
+    approval: OpsApproval;
+    role: Role;
+    refAbs: string;
+    logAbs: string;
+    logRel: string;
+    job: OpsJob;
+    code: number;
+    timedOut: boolean;
+    started: number;
+  }): OpsApplyResult {
+    const { approval: a, refAbs, logAbs, logRel, job, code, timedOut, started } = input;
+    return withLock(this.root, `ops-finalize-${a.id}`, () => {
+      // Another process (ops_status reconciliation) may have finished first.
+      const existing = readOpsJob(this.root, a.id);
+      if (existing && existing.state !== 'running') {
+        return this.opsResultFromJob(a, existing.log_file || logRel, existing);
+      }
+      const gi = this.gitInfo(refAbs);
+      const tree = workingTreeOid(refAbs);
+      const finishedAt = isoNow();
+      try {
+        fs.appendFileSync(
+          logAbs,
+          `\n--- result ---\nexit: ${code}\nhead: ${gi.head}\ntree: ${tree}\ndirty: ${gi.dirty}\nfinished_at: ${finishedAt}\n`,
+        );
+      } catch {
+        /* log is already on disk; footer is best-effort */
+      }
+      const output = readTailBytes(logAbs, 4000);
+      let evidenceFile = '';
+      try {
+        evidenceFile = withLock(this.root, 'ops-evidence', () =>
+          appendOpsEvidence(refAbs, {
+            id: a.id,
+            at: finishedAt,
+            target: a.target,
+            command: a.command,
+            artifact: a.artifact,
+            rollback: a.rollback,
+            incident_id: a.incident_id,
+            exit: code,
+            head: gi.shortHead,
+            tree,
+            dirty: gi.dirty,
+            output,
+          }),
+        );
+      } catch {
+        evidenceFile = '';
+      }
+      // Re-read before the final write: a stale copy must not drop a cancel or
+      // another state change that happened while the command was running.
+      const final = resolveOpsApproval(this.root, a.id) ?? a;
+      final.used_at = finishedAt;
+      final.exit_code = code;
+      final.head = gi.shortHead;
+      final.tree = tree;
+      writeOpsApproval(this.root, final);
+      const finalJob: OpsJob = {
+        ...job,
+        state: timedOut ? 'timeout' : code === 0 ? 'succeeded' : 'failed',
+        finished_at: finishedAt,
+        exit_code: code,
         head: gi.shortHead,
         tree,
         dirty: gi.dirty,
-        output: tail,
-      }),
-    );
-    a.used_at = isoNow();
-    a.exit_code = result.code;
-    a.head = gi.shortHead;
-    a.tree = tree;
-    // Re-read before the final write: a stale copy must not drop a cancel or
-    // another state change that happened while the command was running.
-    const final = resolveOpsApproval(this.root, a.id) ?? a;
-    final.used_at = a.used_at;
-    final.exit_code = a.exit_code;
-    final.head = a.head;
-    final.tree = a.tree;
-    writeOpsApproval(this.root, final);
-    logEvent(this.root, {
-      role: input.role,
-      tool: 'ops_apply',
-      repo: a.repo,
-      ok: result.code === 0,
-      detail: {
-        approval: a.id,
-        target: a.target,
-        incident: a.incident_id,
-        exit: result.code,
-        ms: Date.now() - started,
-      },
+        evidence_file: evidenceFile ? path.relative(this.root, evidenceFile) : undefined,
+      };
+      writeOpsJob(this.root, finalJob);
+      logEvent(this.root, {
+        role: input.role,
+        tool: 'ops_apply',
+        repo: a.repo,
+        ok: code === 0,
+        detail: {
+          approval: a.id,
+          target: a.target,
+          incident: a.incident_id,
+          exit: code,
+          ms: Date.now() - started,
+        },
+      });
+      this.notifyEvent({
+        from: input.role,
+        repo: a.repo,
+        to: [{ role: 'main' }, { role: 'user' }],
+        kind: 'event',
+        subject: `ops ${a.target} exit=${code}`,
+        body: a.command.split('\n')[0],
+        refs: { repo: a.repo, ops_approval_id: a.id, target: a.target },
+        key: `ops:apply:${a.id}`,
+      });
+      return {
+        approval: final,
+        running: false,
+        exitCode: code,
+        output,
+        head: gi.shortHead,
+        tree,
+        dirty: gi.dirty,
+        evidenceFile: evidenceFile ? path.relative(this.root, evidenceFile) : '',
+        logFile: logRel,
+        job: finalJob,
+      };
     });
-    this.notifyEvent({
-      from: input.role,
-      repo: a.repo,
-      to: [{ role: 'main' }, { role: 'user' }],
-      kind: 'event',
-      subject: `ops ${a.target} exit=${result.code}`,
-      body: a.command.split('\n')[0],
-      refs: { repo: a.repo, ops_approval_id: a.id, target: a.target },
-      key: `ops:apply:${a.id}`,
-    });
+  }
+
+  private opsResultFromJob(a: OpsApproval, logRel: string, job: OpsJob): OpsApplyResult {
+    const fresh = resolveOpsApproval(this.root, a.id) ?? a;
+    const logAbs = logRel ? path.resolve(this.root, logRel) : '';
     return {
-      approval: a,
-      exitCode: result.code,
-      output: tail,
-      head: gi.shortHead,
-      tree,
-      dirty: gi.dirty,
-      evidenceFile: path.relative(this.root, evidenceFile),
+      approval: fresh,
+      running: false,
+      exitCode: job.exit_code ?? -1,
+      output: logAbs ? readTailBytes(logAbs, 4000) : '',
+      head: job.head ?? '',
+      tree: job.tree ?? '',
+      dirty: Boolean(job.dirty),
+      evidenceFile: job.evidence_file ?? '',
+      logFile: logRel,
+      job,
     };
+  }
+
+  /**
+   * If the original MCP parent died while the detached command kept running,
+   * the shell wrapper still wrote `.exit`; finalize from that on the next
+   * status check instead of leaving the approval stuck in-flight.
+   */
+  private reconcileOpsJob(a: OpsApproval, job: OpsJob): OpsJob {
+    if (job.state !== 'running' || !job.log_file) return job;
+    const logAbs = path.resolve(this.root, job.log_file);
+    const exitFile = `${logAbs}.exit`;
+    if (!exists(exitFile)) return job;
+    let code: number = Number.NaN;
+    try {
+      code = Number(readText(exitFile).trim());
+    } catch {
+      return job;
+    }
+    if (!Number.isFinite(code)) return job;
+    try {
+      const refAbs = this.repoRef(a.repo).abs;
+      const started = Date.parse(job.started_at);
+      const result = this.finalizeOpsJob({
+        approval: a,
+        role: a.requested_by,
+        refAbs,
+        logAbs,
+        logRel: job.log_file,
+        job,
+        code,
+        timedOut: false,
+        started: Number.isFinite(started) ? started : Date.now(),
+      });
+      return result.job ?? job;
+    } catch {
+      return job;
+    }
+  }
+
+  /** Latest live/complete view of one ops run for agents, CLI and the UI. */
+  opsStatus(idOrPrefix: string, opts: { tailBytes?: number } = {}): OpsStatusResult {
+    const a = resolveOpsApproval(this.root, idOrPrefix);
+    if (!a) throw new Error(`运维审批 ${idOrPrefix} 不存在`);
+    let job = readOpsJob(this.root, a.id);
+    if (job) job = this.reconcileOpsJob(a, job);
+    let state: string = job?.state ?? '';
+    if (!state) {
+      if (opsInFlight(a)) state = 'running';
+      else state = opsApprovalState(a);
+    }
+    let logRel = job?.log_file;
+    if (!logRel) {
+      const dir = opsDir(this.root);
+      if (exists(dir)) {
+        const logs = fs
+          .readdirSync(dir)
+          .filter((f) => f.startsWith(`${a.id}-`) && f.endsWith('.log'))
+          .sort();
+        if (logs.length) logRel = path.join('.workflow', 'runtime', 'ops', logs[logs.length - 1]);
+      }
+    }
+    const logAbs = logRel ? path.resolve(this.root, logRel) : '';
+    const outputTail = logAbs ? readTailBytes(logAbs, opts.tailBytes ?? 4000) : '';
+    const fresh = resolveOpsApproval(this.root, a.id) ?? a;
+    return { approval: fresh, state, job, logFile: logRel, outputTail };
   }
 
   /* ----------------------------- doctor ------------------------------ */
