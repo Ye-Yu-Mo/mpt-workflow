@@ -454,7 +454,7 @@ test('MCP ops_request shows command advisory and ops_status reports completion',
     'ops_request',
     {
       target: 'staging',
-      command: 'pkill -f old-worker; echo maybe',
+      command: 'echo "pkill -f old-worker"; echo maybe',
       summary: 'check advisory output',
       reason: 'test advisory',
       repo: 'ops',
