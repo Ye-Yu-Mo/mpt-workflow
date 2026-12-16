@@ -5,7 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { init } from '../src/core/init.js';
-import { opsApprovalsDir, readOpsApproval } from '../src/core/ops.js';
+import {
+  opsApprovalsDir,
+  opsCommandAdvisory,
+  readOpsApproval,
+  readOpsJob,
+} from '../src/core/ops.js';
 import { readRoleLease } from '../src/core/session.js';
 import { Workflow } from '../src/core/workflow.js';
 import { buildTools, invokeTool } from '../src/mcp/server.js';
@@ -355,6 +360,118 @@ test('ops-list escapes terminal control characters', { skip: !fs.existsSync(CLI)
   });
   assert.ok(!out.includes('\r') && !out.includes('\u001b'), 'raw control characters escaped');
   assert.match(out, /\\u000dOVERWRITE\\u001b\[2K/);
+});
+
+test('long ops run in the background with a live log and ops_status', async () => {
+  const { root, ops, wf } = fixture();
+  const a = request(wf, 'echo start-line; sleep 0.7; echo done-line');
+  wf.approveOps(a.id);
+  const started = Date.now();
+  const r = await wf.applyOps({ id: a.id, role: 'ops', repo: 'ops', waitMs: 120 });
+  assert.equal(r.running, true);
+  assert.equal(r.exitCode, null);
+  assert.ok(Date.now() - started < 600, 'returns before the command finishes');
+  assert.ok(r.logFile);
+  const logAbs = path.join(root, r.logFile);
+  assert.ok(fs.existsSync(logAbs), 'log file exists while running');
+  assert.equal(readOpsJob(root, a.id)?.state, 'running');
+  const mid = wf.opsStatus(a.id);
+  assert.equal(mid.state, 'running');
+  assert.ok(mid.outputTail.includes('--- output ---'));
+
+  let final = wf.opsStatus(a.id);
+  for (let i = 0; i < 40 && final.state === 'running'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    final = wf.opsStatus(a.id);
+  }
+  assert.equal(final.state, 'succeeded');
+  assert.equal(final.job?.exit_code, 0);
+  assert.match(final.outputTail, /done-line/);
+  assert.ok(readOpsApproval(root, a.id)?.used_at);
+  assert.match(
+    fs.readFileSync(path.join(ops, 'docs/evidence/OPS.jsonl'), 'utf8'),
+    new RegExp(a.id),
+  );
+  await assert.rejects(wf.applyOps({ id: a.id, role: 'ops', repo: 'ops' }), /已执行/);
+});
+
+test('ops_status finalizes a detached run when its parent did not', async () => {
+  const { root, ops, wf } = fixture();
+  const a = request(wf, 'echo orphan-output');
+  wf.approveOps(a.id);
+  // Simulate a parent that started the child and exited before finalizing:
+  // approval has started_at, log + exit file exist, job is still "running".
+  const logRel = '.workflow/runtime/ops/op-orphan-test.log';
+  fs.mkdirSync(path.dirname(path.join(root, logRel)), { recursive: true });
+  fs.writeFileSync(path.join(root, logRel), `$ ${a.command}\n--- output ---\norphan-output\n`);
+  fs.writeFileSync(path.join(root, `${logRel}.exit`), '0\n');
+  const p = path.join(opsApprovalsDir(root), `${a.id}.json`);
+  const rec = JSON.parse(fs.readFileSync(p, 'utf8')) as {
+    started_at?: string;
+    used_at?: string;
+    exit_code?: number;
+  };
+  rec.started_at = new Date(Date.now() - 1000).toISOString();
+  fs.writeFileSync(p, JSON.stringify(rec, null, 2));
+  const { writeOpsJob } = await import('../src/core/ops.js');
+  writeOpsJob(root, {
+    approval_id: a.id,
+    state: 'running',
+    started_at: rec.started_at,
+    timeout_ms: 600_000,
+    log_file: logRel,
+  });
+  const st = wf.opsStatus(a.id);
+  assert.equal(st.state, 'succeeded');
+  assert.equal(st.job?.exit_code, 0);
+  assert.match(st.outputTail, /orphan-output/);
+  assert.ok(readOpsApproval(root, a.id)?.used_at);
+  const lines = fs
+    .readFileSync(path.join(ops, 'docs/evidence/OPS.jsonl'), 'utf8')
+    .trim()
+    .split('\n');
+  assert.equal(lines.filter((l) => l.includes(a.id)).length, 1, 'evidence written once');
+});
+
+test('ops command advisory flags long/inline, pkill and relative scripts', () => {
+  assert.deepEqual(opsCommandAdvisory('echo ok'), []);
+  const warnings = opsCommandAdvisory(
+    'ssh leaf "cd /app && ./start.sh && pkill -f worker" && cat <<EOF > /tmp/x\nhi\nEOF',
+  );
+  assert.ok(warnings.some((w) => /多行|heredoc/.test(w)));
+  assert.ok(warnings.some((w) => /pkill/.test(w)));
+  assert.ok(warnings.some((w) => /相对路径/.test(w)));
+  const long = opsCommandAdvisory(`echo ${'x'.repeat(900)}`);
+  assert.ok(long.some((w) => /命令长度/.test(w)));
+});
+
+test('MCP ops_request shows command advisory and ops_status reports completion', async () => {
+  const { root, wf } = fixture();
+  const tools = buildTools({ root });
+  const ctx = { wf, role: 'todo' as const, repo: 'ops', declared: true };
+  const req = await invokeTool(
+    tools,
+    'ops_request',
+    {
+      target: 'staging',
+      command: 'echo "pkill -f old-worker"; echo maybe',
+      summary: 'check advisory output',
+      reason: 'test advisory',
+      repo: 'ops',
+    },
+    ctx,
+  );
+  const reqText = typeof req === 'string' ? req : req.content.map((c) => c.text).join('\n');
+  assert.match(reqText, /命令规范提示/);
+  assert.match(reqText, /pkill/);
+  const id = /op-[A-Za-z0-9-]+/.exec(reqText)?.[0];
+  assert.ok(id, reqText);
+  wf.approveOps(id);
+  await invokeTool(tools, 'ops_apply', { approval: id, repo: 'ops' }, ctx);
+  const st = await invokeTool(tools, 'ops_status', { approval: id }, ctx);
+  const stText = typeof st === 'string' ? st : st.content.map((c) => c.text).join('\n');
+  assert.match(stText, /succeeded/);
+  assert.match(stText, /exit=0/);
 });
 
 test('MCP ops_request/ops_apply and the dashboard approval API', async () => {

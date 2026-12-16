@@ -747,6 +747,57 @@ test('cleanupStaleApprovals cancels only approvals that can no longer apply', ()
   assert.equal(wf.approvals().find((a) => a.id === fresh.approval.id)?.canceled_at, undefined);
 });
 
+test('cleanupStaleApprovals retires approvals for committed milestones and drops the noisy reminder', async () => {
+  const { wf } = setup();
+  const repoAbs = path.join(wf.root, 'repo-a');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'echo ok', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 1 }\n');
+  const committed = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): done',
+    role: 'plan',
+    milestone: 'M1',
+  });
+  wf.approve(committed.approval.id);
+  wf.commitApproved({ repoId: 'repo-a', approvalId: committed.approval.id, role: 'plan' });
+  assert.equal(wf.milestone('repo-a', 'M1').status, 'committed');
+  assert.ok(!wf.programStatus().next.some((n) => n.action.includes('仓内里程碑收尾')));
+
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 2 }\n');
+  const leftover = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): leftover',
+    role: 'plan',
+    milestone: 'M1',
+  });
+  const cleaned = wf.cleanupStaleApprovals('user');
+  assert.ok(cleaned.some((r) => r.id === leftover.approval.id && /已提交/.test(r.problem)));
+  assert.ok(wf.approvals().find((a) => a.id === leftover.approval.id)?.canceled_at);
+});
+
+test('reject supersedes open approvals for the same milestone', async () => {
+  const { wf } = setup();
+  const repoAbs = path.join(wf.root, 'repo-a');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'echo ok', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  fs.writeFileSync(path.join(repoAbs, 'src/lib.rs'), 'fn f() { 3 }\n');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat: before reject',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.reject('repo-a', 'M1', 'plan', 'needs changes');
+  const stored = wf.approvals().find((a) => a.id === req.approval.id);
+  assert.ok(stored?.superseded_at);
+  assert.match(stored?.superseded_by || '', /打回/);
+  assert.throws(() => wf.approve(req.approval.id), /取代/);
+});
+
 test('approval ids are short and support unique prefixes', () => {
   const { wf } = setup();
   const repoAbs = path.join(wf.root, 'repo-a');

@@ -943,6 +943,10 @@
           "repo": {
             "description": "仓库 id；默认用会话绑定的仓库；`root` 表示伞仓文档",
             "type": "string"
+          },
+          "wait_ms": {
+            "description": "本次同步等待的毫秒数（默认 10000，0 表示立即返回后台任务）",
+            "type": "number"
           }
         },
         "required": [
@@ -1045,6 +1049,30 @@
           "target",
           "command",
           "reason"
+        ]
+      }
+    },
+    "ops_status": {
+      "roles": [
+        "todo",
+        "ops",
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "type": "string",
+            "description": "运维审批 id（可用唯一前缀）"
+          },
+          "tail_lines": {
+            "description": "日志尾部行数提示（默认约 40 行）",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approval"
         ]
       }
     },

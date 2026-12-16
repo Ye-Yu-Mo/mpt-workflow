@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.17.1.
+> Status: current as of v1.18.0.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -138,7 +138,9 @@ outside Orca the queue + dashboard relay behave exactly as before.
   are refused at approval unless main/user explicitly confirms with
   `confirm_parallel=true` + `parallel_reason`, and `ops_apply` re-checks
   conflicts before consuming the approval. Single-item approvals can execute
-  concurrently once disjoint or confirmed. See [D-0003](decisions/D-0003-parallel-ops.md).
+  concurrently once disjoint or confirmed. Commands run detached with live
+  output; `ops_apply.wait_ms` returns `running` for long work and `ops_status`
+  reports job state/log tail/evidence (1.18). See [D-0003](decisions/D-0003-parallel-ops.md).
 - **Delegation.** `main` spawns `plan`/`ops`; `plan` spawns `todo`/`test`.
   `agent_stop` resolves the dispatch from the registry; a cross-Run refusal
   falls back to asking the parent. Long-lived plan/ops/todo use `--keep-open`;
@@ -354,7 +356,8 @@ if the volume ever justifies it.
   recipient. Blocking questions in `docs/agent-questions.md` gate the same
   transitions independently of messages.
 - **Expiry** is lazy: evaluated on `status`/`inbox`/`next`/`bootstrap`/`wait`.
-  Expired blockers produce an escalation alert to `main`.
+  Expired blockers produce an escalation alert to `main`; non-blocking alerts
+  expire after 7 days.
 - **Orca delivery is liveness-aware.** The mailbox is resolved before each send:
   a live supervised dispatch wins; a dead/absent dispatch falls back to the
   binding's terminal or chat mailbox, and a failed dispatch send retries the

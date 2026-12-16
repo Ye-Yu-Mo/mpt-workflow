@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-16
+
+### Added
+
+- Async ops visibility: `ops_apply` runs commands in the background with live
+  output in `.workflow/runtime/ops/`, waits up to `wait_ms` (default 10s), and
+  returns `running` for long work; new `ops_status` MCP tool / `ops-status`
+  CLI command reports state, exit code, log tail and evidence path. A shell
+  wrapper records `.exit` so `ops_status` can finalize a run whose original MCP
+  parent exited early. CLI `ops-run` gains `--wait-ms`.
+- `mpt-workflow approvals [--all] [--cleanup] [--json]` lists actionable commit
+  approvals, surfaces stale ones and cancels approvals that can no longer apply.
+- `ops_request` returns advisory hints for long/inline/heredoc commands,
+  relative `./` scripts, `pkill`/`killall` and long ssh one-liners; CLI and
+  dashboard show the same hints.
+- `docs/ops.md` and the ops skill document the short absolute-path wrapper /
+  PID start-stop / log-append / config-sync conventions.
+
+### Changed
+
+- Commit approval hygiene: a successful commit supersedes sibling approvals
+  for overlapping files/same lane or milestone; a reject supersedes open
+  approvals for that milestone; `cleanupStaleApprovals` also cancels approvals
+  for committed/rejected milestones. MCP `commit_approvals` only lists live
+  approvals and reports how many stale ones remain.
+- `next` no longer emits the noisy "仓内里程碑收尾" reminder for repos whose
+  milestones are all committed.
+- Routine non-blocking alerts expire after 7 days (legacy alerts without an
+  expiry are retired too); `status`/agent output no longer renders handed-off
+  epoch timestamps as "20803 天前".
+
+### Fixed
+
+- Orca worker cleanup: `worker-release` falling with Orca's "dispatch is ready;
+  only a settled worker can release" now retries with `worker-stop` then
+  release; reconcile also releases orphaned ready/stopped/succeeded mpt workers
+  with retained terminals. Mail delivery treats completed/failed/stopped
+  dispatches as dead before falling back to the terminal mailbox.
+
 ## [1.17.1] - 2026-12-16
 
 ### Fixed
@@ -1111,7 +1150,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.1...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.1...v1.16.0

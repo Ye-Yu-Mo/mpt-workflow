@@ -28,6 +28,7 @@ export { type RoleLease, readRoleLease, setRoleLease } from './session.js';
 /** CLI subcommands only the user may run (agents are refused in Bash). */
 const USER_ONLY_CLI = new Set([
   'approve',
+  'approvals',
   'commit',
   'init',
   'migrate',

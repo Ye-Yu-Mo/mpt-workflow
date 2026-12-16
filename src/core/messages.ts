@@ -99,6 +99,8 @@ export interface SendInput {
 const MAX_BODY = 32 * 1024;
 const PRESENCE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_BLOCKING_TTL_MIN = 45;
+/** Routine non-blocking alerts are informational; don't let them pile up forever. */
+const DEFAULT_ALERT_TTL_DAYS = 7;
 const MESSAGE_ID_RE = /^msg-[A-Za-z0-9-]+$/;
 
 /* --------------------------------- ACL --------------------------------- */
@@ -405,7 +407,7 @@ export class MessageStore {
       input.expires_at ||
       (input.blocking
         ? new Date(now.getTime() + DEFAULT_BLOCKING_TTL_MIN * 60_000).toISOString()
-        : undefined);
+        : new Date(now.getTime() + DEFAULT_ALERT_TTL_DAYS * 86_400_000).toISOString());
 
     const msg: Message = {
       id,
@@ -609,10 +611,19 @@ export class MessageStore {
   expireDue(): Message[] {
     const now = Date.now();
     const expired: Message[] = [];
+    const legacyAlertCutoff = now - DEFAULT_ALERT_TTL_DAYS * 86_400_000;
     for (const m of this.list()) {
-      if (!m.expires_at) continue;
       if (['acked', 'canceled', 'expired', 'failed'].includes(m.status)) continue;
-      if (new Date(m.expires_at).getTime() > now) continue;
+      // Legacy non-blocking alerts without expires_at are retired after the
+      // same TTL; blocking messages only expire with an explicit expires_at.
+      let due = m.expires_at ? new Date(m.expires_at).getTime() : Number.NaN;
+      if (!Number.isFinite(due) && !m.blocking) {
+        const created = new Date(m.created_at).getTime();
+        if (Number.isFinite(created) && created + DEFAULT_ALERT_TTL_DAYS * 86_400_000 <= now) {
+          due = legacyAlertCutoff;
+        }
+      }
+      if (!Number.isFinite(due) || due > now) continue;
       const updated = this.transition(
         m.id,
         { status: 'expired', escalated_at: isoNow() },

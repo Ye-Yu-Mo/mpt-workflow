@@ -327,6 +327,38 @@ test('blocking message gates milestone transitions until acked', () => {
   assert.equal(claimed.status, 'implementing');
 });
 
+test('non-blocking alerts expire after the default TTL, including legacy files', () => {
+  const { root, wf } = fixture();
+  const sent = wf.msgs.send({
+    from: { role: 'plan', repo: 'repo-a' },
+    to: { role: 'main' },
+    kind: 'alert',
+    subject: 'routine progress',
+  }).message;
+  assert.ok(sent.expires_at, 'new non-blocking alerts get a TTL');
+
+  const oldId = 'msg-legacy-old-alert';
+  const oldPath = path.join(root, '.workflow/runtime/messages', `${oldId}.json`);
+  fs.writeFileSync(
+    oldPath,
+    JSON.stringify({
+      ...sent,
+      id: oldId,
+      status: 'unread',
+      expires_at: undefined,
+      created_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+    }),
+  );
+  const fresh = new Workflow(root);
+  const expired = fresh.msgs.expireDue();
+  assert.ok(expired.some((m) => m.id === oldId));
+  assert.equal(fresh.msgs.get(oldId)?.status, 'expired');
+  assert.ok(
+    ['queued', 'unread'].includes(fresh.msgs.get(sent.id)?.status || ''),
+    'fresh alert stays active',
+  );
+});
+
 test('expired blocking message escalates to main', () => {
   const { wf } = fixture();
   const { message } = wf.msgs.send({

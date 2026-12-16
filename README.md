@@ -504,9 +504,15 @@ ops_apply(approval="op-...", repo="ops")
 
 `evidence_run` and agent Bash refuse remote mutation patterns (ssh deploy scripts, systemctl/docker/crontab changes, rsync/scp); use `ops_request` instead. The approval expires after 60 minutes, can be canceled, and `ops_apply` executes
 the stored command exactly once with the stored target/artifact—there is no way
-to swap the command after approval. Exit code and output are appended to
-`docs/evidence/OPS.jsonl`; the full log stays under
-`.workflow/runtime/ops/`. Agents cannot run `mpt-workflow ops-*` from Bash; the
+to swap the command after approval. Commands run in the background and stream
+live output to `.workflow/runtime/ops/`; `ops_apply` waits up to `wait_ms`
+(default 10s) and returns `running` for long work, then `ops_status` reports
+state/exit/log tail. Exit code and output are appended to
+`docs/evidence/OPS.jsonl` when the run finishes. Prefer short absolute-path
+wrapper scripts (PID start/stop, logs appended with `>>`), not long inline
+shell/heredoc or `pkill`; `ops_request` returns advisory hints. Stale commit
+approvals are superseded on commit/reject and can be swept with
+`mpt-workflow approvals --cleanup`. Agents cannot run `mpt-workflow ops-*` from Bash; the
 main/user approves and the agent applies (main may self-approve). See
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md).
 
@@ -707,7 +713,8 @@ leases (the current session is kept).
 | `incident_status` | all | list incident state and postmortem path |
 | `ops_request` | todo, ops, main | request main/user approval for a deploy/restart/rollback |
 | `ops_approve` | main, user | approve ops requests (main may self-approve) |
-| `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once |
+| `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once (long runs return `running`) |
+| `ops_status` | todo, ops, main, user | live job state, log tail and evidence path for an ops run |
 | `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
 | `phase_update` | main, user | update phase status; repos advance in parallel |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages; delivered through Orca when available |

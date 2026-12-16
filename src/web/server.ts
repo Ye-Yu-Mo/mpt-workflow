@@ -17,7 +17,7 @@ import {
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
 import { type Actor, actorKey, relayPrompt, sameActor } from '../core/messages.js';
-import { opsApprovalState } from '../core/ops.js';
+import { opsApprovalState, opsCommandAdvisory, readOpsJob } from '../core/ops.js';
 import { logEvent, readEvents } from '../core/state.js';
 import type { Workflow } from '../core/workflow.js';
 import { VERSION } from '../version.js';
@@ -153,6 +153,8 @@ function dashboardOps(wf: Workflow) {
     ...a,
     state: opsApprovalState(a),
     conflicts: wf.opsConflictsFor(a, { includePending: true }),
+    advisory: opsCommandAdvisory(a.command),
+    job: readOpsJob(wf.root, a.id),
   }));
 }
 
@@ -518,6 +520,8 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
               ...a,
               state: opsApprovalState(a),
               conflicts: wf.opsConflictsFor(a, { includePending: true }),
+              advisory: opsCommandAdvisory(a.command),
+              job: readOpsJob(wf.root, a.id),
             })),
           );
         }

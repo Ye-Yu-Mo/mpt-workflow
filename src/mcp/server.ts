@@ -15,7 +15,7 @@ import {
   formatMessage,
   sameActor,
 } from '../core/messages.js';
-import { opsApprovalState, opsInFlight, opsResourcesOf } from '../core/ops.js';
+import { opsApprovalState, opsCommandAdvisory, opsInFlight, opsResourcesOf } from '../core/ops.js';
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
 import { logEvent } from '../core/state.js';
@@ -69,6 +69,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     'main 可普通 git push、git merge、gh pr merge；--force push 仍被拒绝。其他 agent 仍不能 push。',
     '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
+    '消息降噪：只发需要对方行动或会改变判断的 alert（阻塞/异常/待批提醒）；例行进度、完成通知不要逐条发消息，用 status/next 看；同一主题合并成一条。',
     '实现 agent 报告需要部署时，由 main 直接决定 ops_request 或交给 ops，不要让 todo/plan 来回确认。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
@@ -78,6 +79,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     '有架构/范围/验收歧义时先 ask main 或 user；不要用消息代替决策。',
     '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → main/user 批准。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
+    '消息降噪：只发需要对方行动或会改变判断的 alert；例行进度不要逐条发消息，用 status/next 看；同一主题合并成一条。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   todo: [
@@ -93,6 +95,8 @@ const ROLE_RULES: Record<Role, string[]> = {
     '硬规则：ops 只操作绑定的 ops 仓；不验收自己的里程碑。',
     '严格阶梯：只向 main 汇报；不要直接驱动 plan/todo。',
     '部署/重启/回滚必须走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。ops 可用 milestone 作为并行 run 身份（ops@repo/Mn）；ops_request 声明 resources（默认 target），资源重叠时 main 必须显式确认并行并记录理由。',
+    'ops 命令规范：用绝对路径的短 wrapper 脚本（如 /home/.../start.sh >> /home/.../x.log 2>&1），优先 PID 文件精准启停，避免 pkill/killall、长内联命令和 heredoc；不要保留冗余临时脚本。',
+    'ops_apply 会在后台执行并实时写日志；长任务返回 running 后用 ops_status 查看，完成后会自动记录证据；exit=124 先读日志再决定，不要盲目重试。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
     '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
@@ -1179,17 +1183,32 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       roles: ['main', 'user'],
       schema: {},
       handler: (_args, ctx) => {
-        const list = ctx.wf
+        const open = ctx.wf
           .approvals()
           .filter((a) => !a.used_at && !a.canceled_at && !a.superseded_at);
-        if (!list.length) return '没有待批准提交。';
-        return list
-          .map((a) => {
-            const problem = ctx.wf.approvalProblem(a);
-            const state = problem ? `[${problem}]` : '[待批]';
-            return `${a.id} ${state} ${a.repo} · ${a.message.split('\n')[0].slice(0, 100)}`;
-          })
-          .join('\n');
+        const live: typeof open = [];
+        const stale: typeof open = [];
+        for (const a of open) {
+          if (ctx.wf.approvalProblem(a)) stale.push(a);
+          else live.push(a);
+        }
+        const lines: string[] = [];
+        if (live.length) {
+          for (const a of live) {
+            const state = a.approved_at ? '[已批准待提交]' : '[待批]';
+            lines.push(
+              `${a.id} ${state} ${a.repo}${a.milestone ? `/${a.milestone}` : ''} · ${a.message.split('\n')[0].slice(0, 100)}`,
+            );
+          }
+        } else {
+          lines.push('没有可批准的提交。');
+        }
+        if (stale.length) {
+          lines.push(
+            `另有 ${stale.length} 条失效审批（已提交/工作区已变化）。用 mpt-workflow approvals --cleanup 清理。`,
+          );
+        }
+        return lines.join('\n');
       },
     },
     {
@@ -1375,6 +1394,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             : undefined,
         });
         const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
+        const advisory = opsCommandAdvisory(a.command);
         return [
           `运维审批已创建: ${a.id}`,
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
@@ -1385,6 +1405,9 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
                 .join(
                   ', ',
                 )} 资源重叠；main 批准时必须显式确认可并行（confirm_parallel=true + parallel_reason）或等对方结束。`
+            : '',
+          advisory.length
+            ? `命令规范提示（不阻止提交）：\n${advisory.map((x) => `  - ${x}`).join('\n')}`
             : '',
           a.summary
             ? `做什么: ${a.summary}`
@@ -1408,11 +1431,15 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_apply',
       description:
-        '执行已批准、未过期、未使用的一次性运维操作；事故自动批准也必须在 open 窗口内；自动记录证据到 docs/evidence/OPS.jsonl。',
+        '执行已批准、未过期、未使用的一次性运维操作；事故自动批准也必须在 open 窗口内。命令在后台运行并实时写日志：默认最多等待 10 秒，长任务会返回 running，用 ops_status 查看进度；自动记录证据到 docs/evidence/OPS.jsonl。',
       roles: ['todo', 'ops', 'main', 'user'],
       schema: {
         approval: z.string().describe('运维审批 id（可用唯一前缀）'),
         repo: repoParam,
+        wait_ms: z
+          .number()
+          .optional()
+          .describe('本次同步等待的毫秒数（默认 10000，0 表示立即返回后台任务）'),
       },
       handler: async (args, ctx) => {
         let repo: string | undefined;
@@ -1429,14 +1456,53 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           id: String(args.approval),
           role: ctx.role,
           repo,
+          waitMs: typeof args.wait_ms === 'number' ? args.wait_ms : undefined,
         });
+        if (r.running) {
+          return [
+            `${r.approval.id} 正在后台执行（不要重复 ops_apply）`,
+            `目标: ${r.approval.target}`,
+            `日志: ${r.logFile}`,
+            `用 ops_status(approval="${r.approval.id}") 查看进度；完成后会写回证据。`,
+            '',
+            r.output ? r.output.slice(-2000) : '(暂时没有输出)',
+          ].join('\n');
+        }
         return [
           `${r.approval.id} exit=${r.exitCode} head=${r.head} tree=${r.tree || '(clean)'} dirty=${r.dirty}`,
           `目标: ${r.approval.target}`,
           `证据: ${r.evidenceFile}`,
+          `日志: ${r.logFile}`,
           '',
           r.output ? r.output.slice(-2000) : '(no output)',
         ].join('\n');
+      },
+    },
+    {
+      name: 'ops_status',
+      description:
+        '查看一次运维执行的实时状态和日志尾部（ops_apply 返回 running 时使用；不会重复执行）。',
+      roles: ['todo', 'ops', 'main', 'user'],
+      schema: {
+        approval: z.string().describe('运维审批 id（可用唯一前缀）'),
+        tail_lines: z.number().optional().describe('日志尾部行数提示（默认约 40 行）'),
+      },
+      handler: (args, ctx) => {
+        const lines = typeof args.tail_lines === 'number' ? Math.max(1, args.tail_lines) : 40;
+        const r = ctx.wf.opsStatus(String(args.approval), { tailBytes: lines * 400 });
+        const j = r.job;
+        const out = [
+          `${r.approval.id} [${r.state}] ${r.approval.target}`,
+          `仓库: ${r.approval.repo} · 日志: ${r.logFile ?? '(未找到)'}`,
+          j
+            ? `开始: ${j.started_at}${j.finished_at ? ` · 结束: ${j.finished_at}` : ''} · exit=${j.exit_code ?? '?'}${j.pid ? ` · pid=${j.pid}` : ''}`
+            : '',
+          j?.evidence_file ? `证据: ${j.evidence_file}` : '',
+          r.outputTail ? `\n--- 日志尾部 ---\n${r.outputTail.slice(-4000)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        return out;
       },
     },
     {

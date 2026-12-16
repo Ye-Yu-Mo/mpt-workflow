@@ -434,8 +434,13 @@ ops_apply(approval="op-...", repo="ops")
 ```
 
 审批 60 分钟过期，可取消；`ops_apply` 只会按审批里保存的 target/artifact 执行
-保存的那条命令一次，批准后无法换命令。退出码和输出追加到
-`docs/evidence/OPS.jsonl`，完整日志在 `.workflow/runtime/ops/`。agent 不能用 Bash
+保存的那条命令一次，批准后无法换命令。命令在后台运行并实时写日志到
+`.workflow/runtime/ops/`；MCP 调用默认最多等 10 秒（`wait_ms`），长任务返回
+`running`，随后用 `ops_status` 查看状态/退出码/日志尾部/证据路径，不要重复
+`ops_apply`。退出码和输出追加到 `docs/evidence/OPS.jsonl`。建议用绝对路径短脚本
+（PID 启停、日志 `>>`），避免长内联/heredoc 和 `pkill`；`ops_request` 会返回规范
+提示。失效的提交审批会在提交/打回时被取代，也可用
+`mpt-workflow approvals --cleanup` 清理。agent 不能用 Bash
 执行 `mpt-workflow ops-*`；main/user 批准后由 agent 执行（main 可自批）。详见
 [docs/ops.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/ops.md)。
 
@@ -517,7 +522,8 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `incident_status` | 全部 | 列出事故状态和文档路径 |
 | `ops_request` | todo/ops/main | 请求 main/user 批准部署/重启/回滚 |
 | `ops_approve` | main/user | 批准运维请求（main 可自批） |
-| `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作 |
+| `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作（长任务返回 running，不阻塞） |
+| `ops_status` | todo/ops/main/user | 查看运维执行状态、日志尾部和证据路径 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
 | `phase_update` | main/user | 更新阶段状态；仓库之间无锁，可并行开发 |
 | `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert；Orca 可用时直达邮箱 |

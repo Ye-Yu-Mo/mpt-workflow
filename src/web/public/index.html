@@ -1182,6 +1182,8 @@ function tddFlowBanner(lanes) {
 
 function lastSeenText(ts) {
   if (!ts) return '未记录';
+  const t = new Date(ts);
+  if (isNaN(t) || t.getUTCFullYear() < 2000) return '—';
   return `${esc(ago(ts))} 前 <span class="repo-meta" title="${esc(ts)}">(${esc(ts)})</span>`;
 }
 
@@ -1795,7 +1797,8 @@ function renderOpsApprovals() {
         <div class="ops-summary">
           ${a.summary ? `<b>做什么：</b>${esc(a.summary)}` : '<span class="tag bad">缺少 summary</span> 这条命令没有说明用途；建议取消并让 agent 带上 summary 重新 request。'}
         </div>
-        ${inFlight ? '<div class="ops-meta">命令已经启动，结果尚未写回。若进程已崩溃，超时后可以清理；确认前不要重复执行。</div>' : ''}
+        ${inFlight ? '<div class="ops-meta">命令在后台执行中，日志实时写入；用 `ops-status` 或稍后刷新查看结果。结果写回前不要重复执行。</div>' : ''}
+        ${a.advisory && a.advisory.length ? `<div class="ops-meta" style="color:var(--warning)"><b>命令规范提示：</b>${a.advisory.map(esc).join('；')}</div>` : ''}
         <div class="ops-label">命令（批准后原样执行一次）</div>
         <pre class="ops-command" tabindex="0" role="region" aria-label="待执行命令">${esc(a.command)}</pre>
         <div class="ops-meta"><b>为什么现在执行：</b>${esc(a.reason)}</div>
