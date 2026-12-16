@@ -4,6 +4,7 @@ import {
   gitMutationReason,
   opsMutationReason,
   orcaMutationReason,
+  shellGuardText,
   shellRedirectTargets,
 } from '../src/core/command-guard.js';
 
@@ -141,4 +142,15 @@ test('orcaMutationReason refuses direct mutations that bypass mpt', () => {
   ]) {
     assert.ok(orcaMutationReason(command), command);
   }
+});
+
+test('shellGuardText terminates on variable assignment with command substitution', () => {
+  // `f=$(...)` used to leave firstWord unset and stall at `(` forever, hanging
+  // every PreToolUse hook. It must terminate and still keep nested commands.
+  const out = shellGuardText('f=$(ls -t .workflow/runtime/ops/* | head -1); echo "$f"');
+  assert.match(out, /ls -t/);
+  assert.match(out, /head -1/);
+  assert.ok(gitMutationReason('f=$(git commit -m x)'), 'nested git mutation still detected');
+  assert.ok(opsMutationReason('x=$(systemctl restart foo)'), 'nested ops mutation still detected');
+  assert.equal(shellGuardText('echo $(date)'), 'echo $(date)');
 });

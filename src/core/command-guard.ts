@@ -443,6 +443,14 @@ export function shellGuardText(command: string): string {
     if (!firstWord) {
       let j = i;
       while (j < cmd.length && !/[\s;&|<>()]/.test(cmd[j])) j++;
+      if (j === i) {
+        // A separator such as `(` / `)` before any command word (for example
+        // `f=$(ls ...)`): consume it or the loop spins forever at the same
+        // index, hanging every PreToolUse hook on that command.
+        out += c;
+        i++;
+        continue;
+      }
       const token = cmd.slice(i, j);
       if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) firstWord = commandWord(token);
       out += token;
