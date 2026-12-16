@@ -19,13 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
         node: [22, 24]
         exclude:
-          # macOS arm64 runner capacity is constrained; running one Node
-          # version there avoids 15-minute queue cancellations while Linux
-          # covers both supported Node lines.
-          - os: macos-latest
+          # macOS arm64 runner capacity is constrained (macos-latest queues for
+          # 15 minutes and gets cancelled; the Intel runner is available).
+          - os: macos-15-intel
             node: 22
     steps:
       - uses: actions/checkout@v7
