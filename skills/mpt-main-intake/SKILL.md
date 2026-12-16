@@ -48,16 +48,17 @@ that is already covered by a closed question and an existing TODO.
 5. **Record the answer.** Apply it to PLAN/TODO/decisions and close the question
    with a resolution. An answer that lives only in chat is not a decision.
 6. **Do not deploy by hand.** Ops changes go through `ops_request` ->
-   main/user approval -> `ops_apply`; incidents use `incident_open`. main may
-   approve ops (including its own) and do a normal push/merge, but does not run
-   ssh/deploy scripts directly and never force-pushes.
-7. **Do not write component source.** Main writes umbrella docs, PLAN/TODO and
-   coordination. Implementers write code.
-8. **Delegate through the ladder.** On Orca, main spawns `plan`/`ops` only;
-   `plan` spawns `todo` and `test`. Messages follow the same strict ladder:
-   `todo`/`test` report to `plan@same-repo`, only blocking/incident escalations
-   reach `main` directly. Main must not spawn `todo`/`test` directly, and
-   deployment handoffs still go main -> ops.
+   main/user approval -> `ops_apply`; incidents use `incident_open`. main has
+   full workflow permissions (git commit/merge/push including force, all CLI,
+   direct Orca and file access) but does not run ssh/deploy scripts directly.
+7. **Main has full access.** Main can write component source, tests, docs,
+   config and enforcement files when needed; the intake rules in this skill are
+   still the recommended process for large/ambiguous user requests, but they
+   no longer block main at the hook/ACL layer.
+8. **Smart delegation.** On Orca, main may spawn any role (`plan`, `ops`,
+   `todo`, `test`) or do the work directly. The strict message ladder remains
+   for other roles: `todo`/`test` report to `plan@same-repo`, only
+   blocking/incident escalations reach `main` directly.
    **Parallel-first:** split by repo and impact files, start every independent
    lane now, and serialize only true file/host/manifest conflicts. Clean up
    completed terminals and stale sessions at each milestone/phase boundary.

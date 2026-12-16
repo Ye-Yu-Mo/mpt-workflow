@@ -278,11 +278,12 @@ test('pretool blocks cross-repo writes and enforcement-plane files', {
       .status,
     2,
   );
+  // main has full permissions, including the workflow runtime directory.
   assert.equal(
     hookStatus('main', null, root, 'Write', {
       file_path: path.join(root, '.workflow/runtime/approvals/ap-x.json'),
     }).status,
-    2,
+    0,
   );
 });
 
@@ -314,13 +315,25 @@ test('pretool blocks git global options and self-approval', { skip: !fs.existsSy
     hookStatus('todo', 'repo-a', a, 'Bash', { command: 'git status --short' }).status,
     0,
   );
-  // Root/umbrella commits go through the MCP approval tool too; the hook still
-  // refuses a main session's Bash git commit at the umbrella root.
+  // main has full access: direct git commit/CLI/git push are allowed.
   const rootCommit = hookStatus('main', null, root, 'Bash', {
     command: 'git commit -m "docs: umbrella"',
   });
-  assert.equal(rootCommit.status, 2);
-  assert.match(rootCommit.stderr, /MCP/);
+  assert.equal(rootCommit.status, 0);
+  for (const command of [
+    'mpt-workflow approve ap-x',
+    'mpt-workflow approvals --cleanup',
+    'mpt-workflow commit ap-x',
+    'mpt-workflow init --root .',
+    'mpt-workflow ops-approve op-x',
+    'mpt-workflow ops-run op-x',
+  ]) {
+    assert.equal(
+      hookStatus('main', null, root, 'Bash', { command }).status,
+      0,
+      `main should be allowed: ${command}`,
+    );
+  }
 });
 
 test('pretool blocks direct Orca mutations but allows worker_done/read', {
@@ -348,13 +361,13 @@ test('pretool blocks direct Orca mutations but allows worker_done/read', {
     assert.equal(r.status, 2, command);
     assert.match(r.stderr, /direct Orca|Orca 变更/, command);
   }
-  // main is bound by the same mutation boundary; the mpt tools are the path.
+  // main has full permissions and can use Orca directly.
   assert.equal(
     hookStatus('main', null, root, 'Bash', {
       command:
         'orca orchestration worker-start --spec-file /tmp/x --worktree current --agent claude',
     }).status,
-    2,
+    0,
   );
 
   for (const command of [
@@ -405,18 +418,32 @@ EOF`;
   );
 });
 
-test('main may push and merge normally but not force-push', { skip: !fs.existsSync(CLI) }, () => {
+test('main has full git and CLI access, including force-push', {
+  skip: !fs.existsSync(CLI),
+}, () => {
   const { root, a } = twoRepoFixture();
   assert.equal(
     hookStatus('main', null, root, 'Bash', { command: 'git push origin main' }).status,
     0,
   );
   assert.equal(hookStatus('main', null, root, 'Bash', { command: 'git merge feature' }).status, 0);
-  const forced = hookStatus('main', null, root, 'Bash', {
-    command: 'git push --force-with-lease origin main',
-  });
-  assert.equal(forced.status, 2);
-  assert.match(forced.stderr, /只能普通 git push/);
+  assert.equal(
+    hookStatus('main', null, root, 'Bash', {
+      command: 'git push --force-with-lease origin main',
+    }).status,
+    0,
+  );
+  // Undeclared sessions are treated as user/main and are not blocked on push.
+  assert.equal(
+    hookStatus(null, null, root, 'Bash', {
+      command: 'git push origin main',
+    }).status,
+    0,
+  );
+  assert.equal(
+    hookStatus('main', null, root, 'Bash', { command: 'git commit -m "feat: direct"' }).status,
+    0,
+  );
   assert.equal(
     hookStatus('todo', 'repo-a', a, 'Bash', { command: 'git push origin main' }).status,
     2,
@@ -466,7 +493,7 @@ test('ops cannot mark a TODO accepted by hand', {
   assert.match(r.stderr, /不能自行.*已验收/);
 });
 
-test('main Bash deploy commands and new milestones require the right gates', {
+test('main Bash deploy commands stay blocked by the ops boundary; other gates do not', {
   skip: !fs.existsSync(CLI),
 }, () => {
   const { root, a } = twoRepoFixture();
@@ -485,28 +512,17 @@ test('main Bash deploy commands and new milestones require the right gates', {
 | M1 | first |
 | M2 | second |
 `;
-  const gated = hookStatus('main', 'repo-a', a, 'Write', {
-    file_path: path.join(a, 'PLAN.md'),
-    content: plan,
-  });
-  assert.equal(gated.status, 2);
-  assert.match(gated.stderr, /require_intake/);
-
-  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
-  fs.writeFileSync(
-    path.join(root, 'docs/agent-questions.md'),
-    '# Agent questions\n\n## Q-USER-001 [answered] to: USER\n- from: MAIN\n- date: 2026-12-04\n- blocking: yes\n- context: choose M2\n- answer: yes\n- resolution: agreed\n',
-  );
   assert.equal(
     hookStatus('main', 'repo-a', a, 'Write', {
       file_path: path.join(a, 'PLAN.md'),
       content: plan,
     }).status,
     0,
+    'main is not blocked by the intake gate',
   );
 });
 
-test('main cannot write while a blocking user question is open', {
+test('main is not blocked by an open blocking question', {
   skip: !fs.existsSync(CLI),
 }, () => {
   const { root } = twoRepoFixture();
@@ -515,99 +531,39 @@ test('main cannot write while a blocking user question is open', {
     path.join(root, 'docs/agent-questions.md'),
     '# Agent questions\n\n## Q-USER-001 [open] to: USER\n- from: MAIN\n- date: 2026-12-03\n- blocking: yes\n- context: choose a direction\n- answer:\n- resolution:\n',
   );
-  const blocked = hookStatus('main', null, root, 'Write', {
-    file_path: path.join(root, 'CLAUDE.md'),
-    content: '# umbrella\n',
-  });
-  assert.equal(blocked.status, 2);
-  assert.match(blocked.stderr, /阻塞问题/);
+  assert.equal(
+    hookStatus('main', null, root, 'Write', {
+      file_path: path.join(root, 'CLAUDE.md'),
+      content: '# umbrella\n',
+    }).status,
+    0,
+  );
   assert.equal(
     hookStatus('main', null, root, 'Read', { file_path: path.join(root, 'CLAUDE.md') }).status,
     0,
   );
 });
 
-test('main can write Markdown after whitelist or a write grant', {
+test('main can write Markdown directly without whitelist or grant', {
   skip: !fs.existsSync(CLI),
 }, () => {
-  const { root, a } = twoRepoFixture();
-  const wf = new Workflow(root);
+  const { a } = twoRepoFixture();
   const readme = path.join(a, 'README.md');
   assert.equal(
     hookStatus('main', 'repo-a', a, 'Write', { file_path: readme, content: '# r\n' }).status,
-    2,
-  );
-
-  const wl = wf.requestMarkdown({
-    kind: 'whitelist',
-    paths: ['README.md'],
-    whitelistAction: 'add',
-    reason: 'main owns README',
-    role: 'main',
-  });
-  wf.approveMarkdown(wl.id);
-  assert.equal(
-    hookStatus('main', 'repo-a', a, 'Write', { file_path: readme, content: '# r\n' }).status,
     0,
   );
-
   const changelog = path.join(a, 'CHANGELOG.md');
   assert.equal(
     hookStatus('main', 'repo-a', a, 'Write', { file_path: changelog, content: '# c\n' }).status,
-    2,
-  );
-  const grant = wf.requestMarkdown({
-    kind: 'write',
-    repoId: 'repo-a',
-    paths: ['CHANGELOG.md'],
-    reason: 'one-off changelog edit',
-    role: 'main',
-  });
-  wf.approveMarkdown(grant.id);
-  assert.equal(
-    hookStatus('main', 'repo-a', a, 'Write', { file_path: changelog, content: '# c\n' }).status,
     0,
   );
-});
-
-test('Markdown grants cannot be redirected through links', {
-  skip: !fs.existsSync(CLI),
-}, () => {
-  const { root, a } = twoRepoFixture();
-  const wf = new Workflow(root);
-  const symlink = path.join(a, 'notes.md');
-  fs.symlinkSync(path.join(root, '.mcp.json'), symlink);
-  const grant = wf.requestMarkdown({
-    kind: 'write',
-    repoId: 'repo-a',
-    paths: ['notes.md'],
-    reason: 'notes',
-    role: 'main',
-  });
-  wf.approveMarkdown(grant.id);
   assert.equal(
-    hookStatus('main', 'repo-a', a, 'Write', { file_path: symlink, content: '# hijack\n' }).status,
-    2,
-    'symlink target outside the repo is not covered by the grant',
-  );
-
-  const target = path.join(a, 'docs/agent-questions.md');
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, '# questions\n');
-  const hard = path.join(a, 'notes2.md');
-  fs.linkSync(target, hard);
-  const grant2 = wf.requestMarkdown({
-    kind: 'write',
-    repoId: 'repo-a',
-    paths: ['notes2.md'],
-    reason: 'hardlink',
-    role: 'main',
-  });
-  wf.approveMarkdown(grant2.id);
-  assert.equal(
-    hookStatus('main', 'repo-a', a, 'Write', { file_path: hard, content: '# hijack\n' }).status,
-    2,
-    'hardlinked protected file is refused',
+    hookStatus('main', 'repo-a', a, 'Write', {
+      file_path: path.join(a, 'src/lib.rs'),
+      content: 'fn f() { 1 }\n',
+    }).status,
+    0,
   );
 });
 

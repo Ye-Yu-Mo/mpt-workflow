@@ -12,7 +12,7 @@ machine; documents are the contract. Do not drive the loop from memory.
 
 | Role | May write | May not |
 |---|---|---|
-| `main` | umbrella docs, PLAN/TODO, acceptance, root commit request | component source, deploy |
+| `main` | everything (same as user); ops mutations still use ops approval | — |
 | `plan` | repo PLAN/TODO/docs/MS | source, other repos |
 | `test` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`) | production source, PLAN/TODO status, self-accept |
 | `todo` | bound repo except PLAN/TODO/evidence | self-accept, deploy |
@@ -153,8 +153,8 @@ commit(approval="ap-...", repo="repo")
 The approval binds an exact staged tree. If the branch advances, the snapshot
 still applies only when the newer commits touched disjoint files; otherwise
 re-request. Multiple requests may be pending and can be batch-approved. `main`
-may do a normal `git push`, `git merge` or `gh pr merge`; `--force` push is
-refused. Other roles never push.
+has full git/CLI permissions and may run `git commit`, `git push` (including
+`--force`), `git merge` or `gh pr merge` directly. Other roles never push.
 
 See [references/acceptance-and-commit.md](references/acceptance-and-commit.md)
 for stale/partial/rename cases.

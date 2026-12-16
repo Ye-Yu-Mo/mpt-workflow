@@ -110,12 +110,12 @@ test('docs-layout ACL maps documents onto the frozen rules', () => {
   assert.equal(acl('plan', 'docs/agent-questions.md'), false);
   assert.equal(acl('plan', 'docs/questions/Q-repo-a-1.md'), false);
   assert.equal(acl('main', 'docs/PLAN.md'), true);
-  assert.equal(acl('main', 'docs/questions/Q-repo-a-1.md'), false);
+  assert.equal(acl('main', 'docs/questions/Q-repo-a-1.md'), true);
   assert.equal(acl('todo', 'docs/PLAN.md'), false);
   assert.equal(acl('todo', 'docs/questions/Q-repo-a-1.md'), false);
-  // Case variants must not bypass the docs-layout protections.
+  // Case variants must not bypass the docs-layout protections for other roles.
   assert.equal(acl('todo', 'Docs/PLAN.md'), false);
-  assert.equal(acl('main', 'Docs/Questions/Q-x.md'), false);
+  assert.equal(acl('main', 'Docs/Questions/Q-x.md'), true);
   // Flat rules still behave when no layout option is passed, and a flat repo
   // cannot use docs/PLAN.md as unprotected state.
   assert.equal(checkAcl('todo', `${repo}/PLAN.md`, root, 'repo-a', repo, repos).allowed, false);
@@ -125,6 +125,6 @@ test('docs-layout ACL maps documents onto the frozen rules', () => {
   );
   assert.equal(
     checkAcl('main', `${repo}/Docs/Questions/Q-x.md`, root, 'repo-a', repo, repos).allowed,
-    false,
+    true,
   );
 });

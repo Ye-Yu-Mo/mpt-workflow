@@ -273,10 +273,10 @@ test('acl: roles cannot cross boundaries', () => {
   assert.equal(checkAcl('todo', '/r/repo-a/PLAN.md', root, 'repo-a', repo, repos).allowed, false);
   assert.equal(checkAcl('todo', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, false);
   assert.equal(checkAcl('main', '/r/docs/x.md', root, 'repo-a', repo, repos).allowed, true);
-  assert.equal(checkAcl('main', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, false);
+  assert.equal(checkAcl('main', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, true);
   assert.equal(
     checkAcl('main', '/r/docs/agent-questions.md', root, 'repo-a', repo, repos).allowed,
-    false,
+    true,
   );
   assert.equal(checkAcl('user', '/r/repo-a/src/x.rs', root, 'repo-a', repo, repos).allowed, true);
   // Case-insensitive filesystems must not let a different spelling bypass deny.
@@ -285,14 +285,18 @@ test('acl: roles cannot cross boundaries', () => {
     false,
   );
   assert.equal(checkAcl('todo', '/r/repo-a/plan.md', root, 'repo-a', repo, repos).allowed, false);
-  // Evidence is machine-managed; hand-written files could forge a pass.
-  for (const role of ['todo', 'plan', 'main'] as const) {
+  // Evidence is machine-managed for other roles; main/user have full access.
+  for (const role of ['todo', 'plan'] as const) {
     assert.equal(
       checkAcl(role, '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
       false,
       role,
     );
   }
+  assert.equal(
+    checkAcl('main', '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
+    true,
+  );
   assert.equal(
     checkAcl('user', '/r/repo-a/docs/evidence/M1.jsonl', root, 'repo-a', repo, repos).allowed,
     true,

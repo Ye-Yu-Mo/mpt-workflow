@@ -60,14 +60,14 @@ const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'test', 'user'];
 
 const ROLE_RULES: Record<Role, string[]> = {
   main: [
-    '硬规则：main 只做需求讨论、跨仓决策和伞仓文档；不写实现代码、不直接部署/重启/回滚。',
-    '严格阶梯：只接受 plan/ops 的汇报；todo/test 只能通过 plan 中转，仅 blocking/incident 升级可直达 main。',
+    '硬规则：main 拥有与 user 相同的完整权限（可读写任意仓库文件、运行完整 CLI、直接 git commit/merge/push 含 force、直接操作 Orca、spawn 任意角色）；不再限制 main 只写文档。',
+    '唯一保留的边界是运维要求：部署/重启/回滚等远端变更仍走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更仍被拒绝。运维命令遵守短绝对路径脚本、PID 精准启停、日志追加重定向、配置/密钥规范路径与热更新、禁止 pkill/killall 和冗余临时脚本。',
+    '严格阶梯与协调：main 仍是全局协调者；可直接完成任何角色的工作，但修改里程碑状态仍通过 milestone_*，测试/构建证据优先用 evidence_run。',
     '并行优先：按仓和「影响文件」拆分 lane；独立项立即并行，只有同文件、同主机或共享 manifest（如根 Cargo.toml）才串行；共享文件只串行该改动或指定 owner，不要因此阻塞整个里程碑。',
     '会话卫生：每完成里程碑/阶段或每约 2 小时，agent_status(refresh=true, reconcile=true) 回收 settled worker，关闭已完成/空闲的 todo/test 终端，只保留 main/plan/ops 和 active lane；用 mpt-workflow gc --apply 清旧 session/binding/outbox/lane。',
-    'main 承担绝大多数批准：routine commit/ops 可自批；user 只处理显式例外（生产 ops、受保护路径、契约变更）。',
-    '所有运维变更走 ops_request → main/user 批准 → ops_apply；事故用 incident_open。evidence_run/Bash 的远端变更是被拒绝的。',
-    'main 可普通 git push、git merge、gh pr merge；--force push 仍被拒绝。其他 agent 仍不能 push。',
-    '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕），得到答复前不要写 PLAN/TODO 或自行拍板；一次 ask 一个决策。',
+    'main 承担绝大多数批准：routine commit/ops 可自批；user 只处理显式例外（生产 ops、契约变更）。',
+    'git push / git commit / git merge / gh pr merge 均可由 main 直接执行（含 --force push）；其他角色仍不能 push。',
+    '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕）；一次 ask 一个决策。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '消息降噪：只发需要对方行动或会改变判断的 alert（阻塞/异常/待批提醒）；例行进度、完成通知不要逐条发消息，用 status/next 看；同一主题合并成一条。',
     '实现 agent 报告需要部署时，由 main 直接决定 ops_request 或交给 ops，不要让 todo/plan 来回确认。',
@@ -110,7 +110,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     '收到 alert 先 read_message → ack_message 再继续；有歧义 ask plan。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
-  user: ['你是用户，拥有最高权限；main 也可以批准 commit/ops、普通 push 和 merge。'],
+  user: ['你是用户，拥有最高权限；main 也具有完整权限（除运维边界外）。'],
 };
 
 function text(s: string) {
@@ -1649,7 +1649,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'agent_spawn',
       description:
-        '通过 Orca 启动受管 worker。main 只能 spawn plan/ops；plan 只能 spawn 同仓 todo/test；todo/test 必须给 milestone。ops 可用 milestone 作为并行 run 身份（ops@repo/Mn），多个 run 可在 canonical 并行操作。默认使用独立 worktree lane，TDD 按 red→green→verify 交接。',
+        '通过 Orca 启动受管 worker。main/user 可 spawn 任意角色；plan 只能 spawn 同仓 todo/test；todo/test 必须给 milestone。ops 可用 milestone 作为并行 run 身份（ops@repo/Mn），多个 run 可在 canonical 并行操作。默认使用独立 worktree lane，TDD 按 red→green→verify 交接。',
       roles: ['main', 'plan', 'user'],
       schema: {
         role: z.enum(['plan', 'todo', 'ops', 'test']).describe('要启动的角色'),
@@ -1990,9 +1990,9 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
         '规则：不要手改 PLAN/TODO 里的状态（由工具维护；路径由 doc_layout 决定）；有歧义用 ask 提问；',
         '问题状态：open → answered（提问方应用结论并回写 PLAN/TODO/decisions）→ closed；只 answer 不 close 会一直未闭合。',
         '实现完成必须用 evidence_run 记录证据；验收用 milestone_accept；提交必须先 commit_request，',
-        '部署/重启/回滚用 ops_request 请求 main/user 批准，批准后再 ops_apply；main 可普通 push/merge，其他角色不要 push。',
-        'commit 由 main/user 批准；main 可普通 push/merge，其他角色不要 push。',
-        '写文件仍用原生 Edit/Write，但会被角色 ACL 和 git pre-commit 检查。',
+        '部署/重启/回滚用 ops_request 请求 main/user 批准，批准后再 ops_apply；main 拥有完整权限（含直接 git commit/merge/push，含 force），其他角色不要 push。',
+        'commit 由 main/user 批准；main 可普通 push/merge 或 force push，其他角色不要 push。',
+        '写文件仍用原生 Edit/Write；非 main 角色会被 ACL 和 git pre-commit 检查。',
       ].join(''),
     },
   );

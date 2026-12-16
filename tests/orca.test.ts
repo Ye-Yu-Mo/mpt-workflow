@@ -578,17 +578,17 @@ test('agent_spawn authority and dry-run brief', () => {
     },
     () => {
       const wf = new Workflow(root);
-      assert.throws(
-        () =>
-          wf.spawnAgent({
-            caller: { role: 'main' },
-            role: 'todo',
-            repoId: 'repo-a',
-            milestone: 'M1',
-            dryRun: true,
-          }),
-        /main 只能 spawn plan\/ops/,
-      );
+      // main has full permissions and can spawn any worker role directly.
+      const mainDry = wf.spawnAgent({
+        caller: { role: 'main' },
+        role: 'todo',
+        repoId: 'repo-a',
+        milestone: 'M1',
+        redReviewed: true,
+        dryRun: true,
+      });
+      assert.equal(mainDry.dryRun, true);
+      assert.match(mainDry.brief, /bootstrap\(role="todo", repo="repo-a", milestone="M1"/);
       const dry = wf.spawnAgent({
         caller: { role: 'plan', repo: 'repo-a' },
         role: 'todo',

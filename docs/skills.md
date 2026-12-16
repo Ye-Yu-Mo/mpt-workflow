@@ -58,8 +58,9 @@ The relay station's copied prompt includes the same read → ack step before the
 message bodies.
 
 `main` is the default approver for commit and ops requests (including its own)
-and may do a normal push/merge; `--force` push stays refused. Other roles never
-push.
+and has full git/CLI/file/Orca permissions (including force push and direct
+commit/merge); other roles never push and keep their scoped ACLs. Ops safety
+still applies to main: remote mutations go through `ops_request`/`ops_apply`.
 
 ## Boundary
 

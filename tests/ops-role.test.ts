@@ -68,18 +68,16 @@ test('ops is a bound role that plans and executes its repo', async () => {
   assert.equal(wf.accept('ops', 'M1', 'main').status, 'accepted');
 });
 
-test('main cannot bypass the ops TODO impact list when requesting the commit', () => {
+test('main has full access and can request a commit outside the TODO impact list', () => {
   const { ops, wf } = fixture();
   fs.writeFileSync(path.join(ops, 'extra.txt'), 'extra\n');
-  assert.throws(
-    () =>
-      wf.requestCommit({
-        repoId: 'ops',
-        message: 'feat: extra',
-        role: 'main',
-      }),
-    /影响文件/,
-  );
+  const req = wf.requestCommit({
+    repoId: 'ops',
+    message: 'feat: extra',
+    role: 'main',
+  });
+  assert.ok(req.approval.id);
+  assert.ok(req.files.includes('extra.txt'));
 });
 
 test('ops tools are exposed to the ops role, accept stays plan/main', () => {
