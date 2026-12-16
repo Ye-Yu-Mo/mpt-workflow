@@ -13,6 +13,7 @@ larger feature surface.
 - [x] Codex MCP setup snippet passes Orca env vars (`env_vars`) so Codex main
       binds its mailbox and uses strict hierarchy.
 - [x] Release 1.17.0 (parallel ops and Orca-mode Codex env passthrough).
+- [x] Release 1.17.1 (fix `shellGuardText` hang on `var=$(...)` hook commands).
 
 ## Next — heterogeneous agents
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-16
+
+### Fixed
+
+- `shellGuardText()` no longer spins forever on a Bash command that starts with
+  an environment assignment followed by command substitution (for example
+  `f=$(ls -t ... | head -1)`). The `PreToolUse` hook could hang at 100% CPU and
+  block every Claude Code tool call for such a command; it now consumes the
+  `(`/`)` separator when the token scan makes no progress. Nested `git commit` /
+  `systemctl restart` mutations are still detected.
+
 ## [1.17.0] - 2026-12-15
 
 ### Added
@@ -1100,7 +1111,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.1...HEAD
+[1.17.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.1...v1.16.0
 [1.15.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.15.0...v1.15.1
