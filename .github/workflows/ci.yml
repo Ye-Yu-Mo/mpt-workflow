@@ -21,6 +21,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
+        exclude:
+          # macOS arm64 runner capacity is constrained; running one Node
+          # version there avoids 15-minute queue cancellations while Linux
+          # covers both supported Node lines.
+          - os: macos-latest
+            node: 22
     steps:
       - uses: actions/checkout@v7
 
