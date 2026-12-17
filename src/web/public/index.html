@@ -440,6 +440,97 @@ details.ms-detail[open] summary::before { content: "▾"; }
 }
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 
+/* timebox */
+.tb-head-tools { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tb-switch { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; background: var(--card); }
+.tb-switch button { border: 0; border-radius: 0; padding: 4px 9px; font-size: 12px; background: transparent; color: var(--muted); }
+.tb-switch button + button { border-left: 1px solid var(--ring); }
+.tb-switch button.active { background: var(--ink); color: var(--card); font-weight: 650; }
+.tb-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.tb-group-head { font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .03em; margin: 2px 2px -2px; }
+.tb-card {
+  background: var(--surface-1); border: 1px solid var(--grid); border-left: 3px solid var(--blue);
+  border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+}
+.tb-card.tb-at-risk { border-left-color: var(--warning); }
+.tb-card.tb-overdue { border-left-color: var(--critical); }
+.tb-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tb-title { font-size: 14px; font-weight: 650; margin: 0 0 3px; }
+.tb-meta { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tb-owner { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: var(--track); color: var(--ink-2); }
+.tb-owner.tb-role-main { color: var(--blue); }
+.tb-owner.tb-role-plan { color: var(--violet); }
+.tb-owner.tb-role-ops { color: var(--good-text); }
+.tb-count-wrap { text-align: right; flex: none; }
+.tb-count { font-size: 20px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.tb-at-risk .tb-count { color: var(--serious); }
+.tb-overdue .tb-count { color: var(--critical); }
+.tb-state { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 650; padding: 1px 6px; border-radius: 999px; margin-top: 3px; }
+.tb-state::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.tb-state-active { color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, var(--card)); }
+.tb-state-at_risk { color: var(--serious); background: color-mix(in srgb, var(--warning) 18%, var(--card)); }
+.tb-state-overdue { color: var(--critical); background: color-mix(in srgb, var(--critical) 12%, var(--card)); }
+.tb-state-scheduled { color: var(--muted); background: var(--track); }
+.tb-state-done { color: var(--good-text); background: color-mix(in srgb, var(--good) 12%, var(--card)); }
+.tb-state-canceled { color: var(--muted); background: var(--track); }
+.tb-bar-row { display: flex; flex-direction: column; gap: 4px; }
+.tb-bar { position: relative; height: 7px; border-radius: 99px; background: var(--track); }
+.tb-bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--blue); }
+.tb-at-risk .tb-bar-fill { background: var(--warning); }
+.tb-overdue .tb-bar-fill { background: var(--critical); }
+.tb-bar-tick { position: absolute; top: -3px; width: 2px; height: 13px; border-radius: 2px; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+.tb-bar-tick.hit { background: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.tb-bar-scale { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tb-note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.tb-checkin { background: var(--card); border: 1px solid var(--grid); border-radius: 7px; padding: 6px 9px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.tb-checkin b { color: var(--ink); font-weight: 600; }
+.tb-checkin.tb-ext-req { border-color: color-mix(in srgb, var(--warning) 45%, var(--grid)); }
+.tb-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tb-actions .btn { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
+.tb-push-count { margin-left: auto; font-size: 11px; color: var(--muted); }
+.tb-empty { padding: 10px 2px; color: var(--muted); font-size: 12.5px; }
+.tb-details { font-size: 11.5px; color: var(--muted); }
+.tb-details summary { cursor: pointer; user-select: none; }
+.tb-push-log { margin-top: 5px; border-top: 1px solid var(--grid); padding-top: 5px; display: flex; flex-direction: column; gap: 3px; }
+.tb-push-line { display: flex; gap: 7px; line-height: 1.45; }
+.tb-push-line .t { flex: none; width: 54px; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 10.5px; }
+.tb-gantt-scroll { overflow-x: auto; }
+.tb-gantt-inner { min-width: 720px; }
+.tb-gantt-axis-row, .tb-gantt-row { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 10px; align-items: center; }
+.tb-gantt-axis-row { margin-bottom: 4px; }
+.tb-gantt-axis { position: relative; height: 20px; border-bottom: 1px solid var(--grid); }
+.tb-gantt-tick-label { position: absolute; bottom: 3px; font-size: 10px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tb-gantt-tick-label.now { color: var(--ink); font-weight: 650; }
+.tb-gantt-row { padding: 8px 0; }
+.tb-gantt-row + .tb-gantt-row { border-top: 1px solid var(--grid); }
+.tb-gantt-label { min-width: 0; }
+.tb-gantt-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tb-gantt-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.tb-gantt-sub .tb-state { margin-top: 0; font-size: 10px; padding: 0 5px; }
+.tb-gantt-track {
+  position: relative; height: 30px;
+  background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px);
+  background-size: calc(100% / var(--intervals, 6)) 100%;
+}
+.tb-gantt-now { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed color-mix(in srgb, var(--ink) 45%, transparent); z-index: 2; }
+.tb-gantt-bar {
+  position: absolute; top: 50%; transform: translateY(-50%); height: 15px; min-width: 4px; border-radius: 4px;
+  background: color-mix(in srgb, var(--blue) 18%, var(--card)); border: 1px solid color-mix(in srgb, var(--blue) 40%, transparent); z-index: 1;
+}
+.tb-gantt-bar .used { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--blue); }
+.tb-gantt-bar.at-risk { background: color-mix(in srgb, var(--warning) 20%, var(--card)); border-color: color-mix(in srgb, var(--warning) 50%, transparent); }
+.tb-gantt-bar.at-risk .used { background: var(--warning); }
+.tb-gantt-bar.overdue { background: color-mix(in srgb, var(--critical) 18%, var(--card)); border-color: color-mix(in srgb, var(--critical) 48%, transparent); }
+.tb-gantt-bar.overdue .used { background: var(--critical); }
+.tb-gantt-cp { position: absolute; top: 50%; width: 6px; height: 6px; border-radius: 50%; transform: translate(-50%, -50%); background: var(--card); border: 1.5px solid var(--line); z-index: 2; }
+.tb-gantt-cp.hit { background: var(--ink); border-color: var(--ink); }
+.tb-form { display: flex; flex-direction: column; gap: 10px; }
+.tb-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.tb-form input, .tb-form textarea, .tb-form select { border: 1px solid var(--ring); border-radius: 7px; padding: 6px 8px; background: var(--surface-1); color: var(--ink); font: inherit; font-size: 13px; }
+.tb-form input:focus, .tb-form textarea:focus, .tb-form select:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 25%, transparent); }
+.tb-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tb-form-hint { font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+
 @media (max-width: 1000px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
   .tiles { grid-template-columns: repeat(2, 1fr); }
@@ -489,6 +580,26 @@ details.ms-detail[open] summary::before { content: "▾"; }
   </div>
 
   <div class="tiles" id="tiles"></div>
+
+  <section class="card" id="timebox-card" style="margin-bottom:20px">
+    <div class="card-head">
+      <h2>时间盒 · 按任务倒计时</h2>
+      <span class="count" id="timebox-count"></span>
+      <div class="tb-head-tools">
+        <div class="tb-switch" role="group" aria-label="时间盒视图">
+          <button type="button" data-tb-view="cards" class="active">卡片</button>
+          <button type="button" data-tb-view="gantt">甘特图</button>
+        </div>
+        <button type="button" class="btn ghost" id="tb-new">+ 新建时间盒</button>
+      </div>
+    </div>
+    <div class="msg-help">
+      上级给下级指派时间窗口（user→main、main→plan/ops、plan→todo/test）；到检查点、临近截止或超时会自动通过 Orca 推送。
+      下级预期任务会超长时申请延期，由上级在 Web 或 MCP 批准。Web 上的每个操作都有对应的
+      <code>timebox_*</code> MCP 工具，main 都可以调用。
+    </div>
+    <div id="timeboxes" class="tb-body"></div>
+  </section>
 
   <section class="card" style="margin-bottom:20px">
     <div class="card-head"><h2>中转站 · 按接收人与仓库分区</h2><span class="count" id="relay-count"></span>
@@ -637,6 +748,9 @@ let messagesData = { unread: 0, blocking: [], messages: [] };
 let relayData = { targets: [] };
 let relayLoadFailed = false;
 let opsData = null;
+let timeboxesData = [];
+let timeboxMode = storeGet('wf-tb-view') === 'gantt' ? 'gantt' : 'cards';
+let tbGanttRange = null;
 const selectedApprovals = new Set();
 const selectedOps = new Set();
 const expandedContexts = new Set();
@@ -821,6 +935,359 @@ function closeModal() {
   }
   if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true });
 }
+
+/* ------------------------------- timeboxes ------------------------------ */
+function tbActorLabel(a) {
+  if (!a) return '?';
+  if (a.role === 'main' || a.role === 'user' || a.role === 'system') return a.role;
+  return `${a.role}@${a.repo || '?'}${a.lane ? '/' + a.lane : ''}`;
+}
+function tbRoleClass(a) {
+  return a && ['main', 'plan', 'ops'].includes(a.role) ? `tb-role-${a.role}` : '';
+}
+function tbFmt(sec) {
+  const total = Math.max(0, Math.round(Math.abs(sec)));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+}
+function tbState(t, now = Date.now()) {
+  if (t.status === 'done') return 'done';
+  if (t.status === 'canceled') return 'canceled';
+  const start = Date.parse(t.start_at);
+  const due = Date.parse(t.due_at);
+  if (Number.isFinite(start) && now < start) return 'scheduled';
+  if (Number.isFinite(due) && now >= due) return 'overdue';
+  const near = Math.min(300000, Math.max(1, (t.window_sec || 1) * 1000 * 0.2));
+  if (Number.isFinite(due) && due - now <= near) return 'at_risk';
+  return 'active';
+}
+function tbStateLabel(s) {
+  return { scheduled: '未开始', active: '推进中', at_risk: '临近截止', overdue: '已超时', done: '已完成', canceled: '已取消' }[s] || s;
+}
+function tbRemainingSec(t, now = Date.now()) {
+  const due = Date.parse(t.due_at);
+  if (!Number.isFinite(due)) return 0;
+  return (due - now) / 1000;
+}
+function tbCountdown(t, now = Date.now()) {
+  const st = tbState(t, now);
+  if (st === 'done' || st === 'canceled') return tbStateLabel(st);
+  if (st === 'scheduled') return '待开始';
+  const rem = tbRemainingSec(t, now);
+  return rem <= 0 ? `超时 ${tbFmt(-rem)}` : tbFmt(rem);
+}
+function tbRemainingText(t, now = Date.now()) {
+  const st = tbState(t, now);
+  if (st === 'scheduled') return `开始于 ${new Date(t.start_at).toLocaleString()}`;
+  if (st === 'done') return `用时 ${tbFmt(t.used_sec || 0)} / 窗口 ${tbFmt(t.window_sec)}`;
+  if (st === 'canceled') return '已取消';
+  if (st === 'overdue') return `超时 ${tbFmt(-tbRemainingSec(t, now))} / 窗口 ${tbFmt(t.window_sec)}`;
+  return `剩余 ${tbFmt(tbRemainingSec(t, now))} / 窗口 ${tbFmt(t.window_sec)}`;
+}
+function tbPct(t, now = Date.now()) {
+  const start = Date.parse(t.start_at);
+  if (!Number.isFinite(start) || !t.window_sec) return 0;
+  return Math.min(100, Math.max(0, ((now - start) / (t.window_sec * 1000)) * 100));
+}
+function tbCardHtml(t) {
+  const now = Date.now();
+  const st = tbState(t, now);
+  const pending = t.extension_request;
+  const cardCls = st === 'overdue' ? 'tb-overdue' : (st === 'at_risk' || pending) ? 'tb-at-risk' : '';
+  const pct = tbPct(t, now);
+  const ticks = (t.checkpoints_sec || []).map((sec, i) => {
+    const left = Math.min(100, Math.max(0, (sec / t.window_sec) * 100));
+    const hit = Boolean((t.checkpoint_notified_at || [])[i]);
+    return `<span class="tb-bar-tick ${hit ? 'hit' : ''}" style="left:${left}%" title="检查点 ${tbFmt(sec)}"></span>`;
+  }).join('');
+  const kicker = pending
+    ? `<div class="tb-meta" style="color:var(--serious);font-weight:650">⚠ ${st === 'overdue' ? '延期申请 · 已超时，等待上级批准' : '延期申请 · 等待上级批准'}</div>`
+    : st === 'overdue'
+      ? `<div class="tb-meta" style="color:var(--critical);font-weight:650">⚠ 超时 · 需要处理</div>`
+      : '';
+  const assigner = tbActorLabel(t.assigner);
+  const owner = tbActorLabel(t.owner);
+  let actions = '';
+  if (st === 'overdue' || pending) {
+    if (pending) {
+      actions += `<button class="btn primary" type="button" data-tb-action="approve-ext" data-id="${esc(t.id)}">批准 +${esc(pending.minutes)} 分钟</button>`;
+      actions += `<button class="btn ghost" type="button" data-tb-action="deny-ext" data-id="${esc(t.id)}">拒绝并催办</button>`;
+    } else {
+      actions += `<button class="btn primary" type="button" data-tb-action="extend" data-id="${esc(t.id)}" data-min="10">延期 10 分钟</button>`;
+      actions += `<button class="btn ghost" type="button" data-tb-action="push" data-id="${esc(t.id)}">再催一次</button>`;
+    }
+    actions += `<button class="btn ghost" type="button" data-tb-action="done" data-id="${esc(t.id)}">完成</button>`;
+  } else if (st === 'active' || st === 'at_risk' || st === 'scheduled') {
+    actions += `<button class="btn" type="button" data-tb-action="push" data-id="${esc(t.id)}">催一下</button>`;
+    actions += `<button class="btn ghost" type="button" data-tb-action="extend" data-id="${esc(t.id)}" data-min="5">+5 分钟</button>`;
+    actions += `<button class="btn ghost" type="button" data-tb-action="done" data-id="${esc(t.id)}">完成</button>`;
+    actions += `<button class="btn ghost" type="button" data-tb-action="cancel" data-id="${esc(t.id)}">取消</button>`;
+  }
+  const pushLines = (t.pushes || []).slice(-10).reverse().map((p) => {
+    const ts = Date.parse(p.at);
+    const time = Number.isFinite(ts) ? new Date(ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+    return `<div class="tb-push-line"><span class="t">${esc(time)}</span><span>${esc(p.text)}</span></div>`;
+  }).join('');
+  return `<article class="tb-card ${cardCls}">
+    <div class="tb-card-head">
+      <div style="min-width:0">
+        ${kicker}
+        <h3 class="tb-title">${esc(t.title)}</h3>
+        <div class="tb-meta">
+          <span class="tb-owner">${esc(assigner)} →</span>
+          <span class="tb-owner ${tbRoleClass(t.owner)}">${esc(owner)}</span>
+          <span>窗口 ${tbFmt(t.window_sec)} · 已用 <span data-tb-elapsed="${esc(t.id)}">${tbFmt((now - Date.parse(t.start_at)) / 1000)}</span></span>
+        </div>
+      </div>
+      <div class="tb-count-wrap">
+        <div class="tb-count" data-tb-count="${esc(t.id)}">${esc(tbCountdown(t, now))}</div>
+        <span class="tb-state tb-state-${st}">${esc(tbStateLabel(st))}</span>
+      </div>
+    </div>
+    <div class="tb-bar-row">
+      <div class="tb-bar">
+        <div class="tb-bar-fill" data-tb-fill="${esc(t.id)}" style="width:${pct}%"></div>${ticks}
+      </div>
+      <div class="tb-bar-scale"><span>0:00</span><span>${esc(tbRemainingText(t, now))}</span></div>
+    </div>
+    ${pending ? `<div class="tb-checkin tb-ext-req"><b>延期申请 +${esc(pending.minutes)} 分钟</b> · ${esc(pending.reason)} <span style="color:var(--muted)">· ${esc(ago(pending.requested_at))}前</span></div>` : ''}
+    ${t.last_checkin ? `<div class="tb-checkin"><b>上次回报</b> · ${esc(ago(t.last_checkin.at))}前：${esc(t.last_checkin.note)}${t.last_checkin.eta_min !== undefined ? `（预计还需 ${esc(t.last_checkin.eta_min)} 分钟）` : ''}</div>` : ''}
+    <div class="tb-actions">${actions}<span class="tb-push-count">已推送 ${(t.pushes || []).length} 次</span></div>
+    ${pushLines ? `<details class="tb-details"><summary>推送记录（${(t.pushes || []).length}）</summary><div class="tb-push-log">${pushLines}</div></details>` : ''}
+  </article>`;
+}
+function tbGanttRangeFor(list, now) {
+  let minSec = 0;
+  let maxSec = 0;
+  for (const t of list) {
+    const start = Date.parse(t.start_at);
+    const due = Date.parse(t.due_at);
+    if (!Number.isFinite(start) || !Number.isFinite(due)) continue;
+    minSec = Math.min(minSec, (start - now) / 1000);
+    maxSec = Math.max(maxSec, (due - now) / 1000);
+  }
+  const pad = 120;
+  const span = Math.max(1200, maxSec - minSec + pad * 2);
+  const stepSec = span <= 5400 ? 600 : span <= 10800 ? 1200 : 1800;
+  const min = Math.floor((minSec - pad) / stepSec) * stepSec;
+  const max = Math.ceil((maxSec + pad) / stepSec) * stepSec;
+  return { minSec: min, maxSec: max, stepSec };
+}
+function tbGanttHtml(list, now) {
+  const range = tbGanttRangeFor(list, now);
+  tbGanttRange = range;
+  const total = Math.max(1, range.maxSec - range.minSec);
+  const pos = (sec) => ((sec - range.minSec) / total) * 100;
+  const pct = (sec) => Math.min(100, Math.max(0, pos(sec)));
+  const intervals = Math.max(1, Math.round(total / range.stepSec));
+  const ticks = [];
+  for (let s = range.minSec; s <= range.maxSec + 0.01; s += range.stepSec) ticks.push(s);
+  const axis = `<div class="tb-gantt-axis-row"><div></div><div class="tb-gantt-axis" style="--intervals:${intervals}">
+    ${ticks.map((s) => {
+      const left = pos(s);
+      const align = left < 4 ? 'transform:none;' : left > 96 ? 'transform:translateX(-100%);' : 'transform:translateX(-50%);';
+      const label = s === 0 ? '现在' : `${s > 0 ? '+' : ''}${Math.round(s / 60)}m`;
+      return `<span class="tb-gantt-tick-label ${s === 0 ? 'now' : ''}" style="left:${left}%;${align}">${label}</span>`;
+    }).join('')}
+  </div></div>`;
+  const nowPos = pos(0);
+  const rank = { overdue: 0, at_risk: 1, active: 2, scheduled: 3 };
+  const sorted = list.slice().sort((a, b) => (rank[tbState(a, now)] ?? 9) - (rank[tbState(b, now)] ?? 9));
+  const rows = sorted.map((t) => {
+    const st = tbState(t, now);
+    const start = Date.parse(t.start_at);
+    const due = Date.parse(t.due_at);
+    const startSec = (start - now) / 1000;
+    const endSec = (due - now) / 1000;
+    const left = pct(startSec);
+    const right = pct(endSec);
+    const width = Math.max(0.8, right - left);
+    const usedPct = tbPct(t, now);
+    const cps = (t.checkpoints_sec || []).map((sec, i) => {
+      const p = Math.min(100, Math.max(0, (sec / t.window_sec) * 100));
+      return `<span class="tb-gantt-cp ${(t.checkpoint_notified_at || [])[i] ? 'hit' : ''}" style="left:${p}%"></span>`;
+    }).join('');
+    const cls = st === 'overdue' ? 'overdue' : st === 'at_risk' ? 'at-risk' : '';
+    return `<div class="tb-gantt-row">
+      <div class="tb-gantt-label">
+        <div class="tb-gantt-name" title="${esc(t.title)}">${esc(t.title)}</div>
+        <div class="tb-gantt-sub"><span class="tb-owner">${esc(tbActorLabel(t.assigner))} → ${esc(tbActorLabel(t.owner))}</span><span class="tb-state tb-state-${st}">${esc(tbStateLabel(st))}</span><span data-tb-gtime="${esc(t.id)}">${esc(tbCountdown(t, now))}</span></div>
+      </div>
+      <div class="tb-gantt-track" style="--intervals:${intervals}">
+        <span class="tb-gantt-now" style="left:${nowPos}%"></span>
+        <div class="tb-gantt-bar ${cls}" data-tb-gbar="${esc(t.id)}" style="left:${left}%;width:${width}%" title="${esc(t.title)} · ${esc(tbRemainingText(t, now))}">
+          <span class="used" data-tb-gused="${esc(t.id)}" style="width:${usedPct}%"></span>${cps}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  return `${axis}${rows || '<div class="tb-empty">没有活跃时间盒。</div>'}`;
+}
+function renderTimeboxes() {
+  const host = $('#timeboxes');
+  if (!host) return;
+  document.querySelectorAll('[data-tb-view]').forEach((b) => b.classList.toggle('active', b.dataset.tbView === timeboxMode));
+  const count = $('#timebox-count');
+  const all = timeboxesData || [];
+  const now = Date.now();
+  const activeBoxes = all.filter((t) => t.status === 'active');
+  const attention = activeBoxes.filter((t) => tbState(t, now) === 'overdue' || t.extension_request);
+  const active = activeBoxes.filter((t) => !attention.includes(t));
+  const done = all.filter((t) => t.status !== 'active').sort((a, b) => String(b.completed_at || '').localeCompare(String(a.completed_at || ''))).slice(0, 5);
+  if (count) count.textContent = `${attention.length} 待处理 · ${active.length} 进行中${done.length ? ` · ${all.length - activeBoxes.length} 已完成` : ''}`;
+  if (timeboxMode === 'gantt') {
+    const ganttList = activeBoxes.slice().sort((a, b) => {
+      const rank = { overdue: 0, at_risk: 1, active: 2, scheduled: 3 };
+      return (rank[tbState(a, now)] ?? 9) - (rank[tbState(b, now)] ?? 9);
+    });
+    host.innerHTML = ganttList.length
+      ? `<div class="tb-gantt-scroll"><div class="tb-gantt-inner">${tbGanttHtml(ganttList, now)}</div></div>`
+      : '<div class="tb-empty">没有活跃时间盒。</div>';
+    return;
+  }
+  let html = '';
+  if (attention.length) {
+    html += `<div class="tb-group-head">需要你处理 · ${attention.length}</div>`;
+    html += attention.sort((a, b) => (tbState(a, now) === 'overdue' ? 0 : 1) - (tbState(b, now) === 'overdue' ? 0 : 1)).map(tbCardHtml).join('');
+  }
+  if (active.length) {
+    html += `<div class="tb-group-head">进行中 · ${active.length}</div>`;
+    html += active.map(tbCardHtml).join('');
+  }
+  if (done.length) {
+    html += `<div class="tb-group-head">最近完成</div><div class="tb-checkin">${done.map((t) => `<div style="padding:2px 0">✓ <span class="tb-owner">${esc(tbActorLabel(t.owner))}</span> <b>${esc(t.title)}</b> · 用时 ${tbFmt(t.used_sec || 0)} / 窗口 ${tbFmt(t.window_sec)}${t.early_sec > 0 ? ` · 提前 ${tbFmt(t.early_sec)}` : ''}${t.status === 'canceled' ? ' · 已取消' : ''}</div>`).join('')}</div>`;
+  }
+  if (!html) {
+    html = '<div class="tb-empty">还没有时间盒。点右上角「+ 新建时间盒」创建；agent 可以用 MCP <code>timebox_assign</code> 给下级指派窗口。</div>';
+  }
+  host.innerHTML = html;
+}
+function renderTimeboxLive() {
+  if (!timeboxesData || !timeboxesData.length) return;
+  const now = Date.now();
+  for (const t of timeboxesData) {
+    const st = tbState(t, now);
+    document.querySelectorAll(`[data-tb-count="${t.id}"]`).forEach((n) => { n.textContent = tbCountdown(t, now); });
+    document.querySelectorAll(`[data-tb-elapsed="${t.id}"]`).forEach((n) => {
+      const start = Date.parse(t.start_at);
+      n.textContent = tbFmt((now - start) / 1000);
+    });
+    const fill = document.querySelector(`[data-tb-fill="${t.id}"]`);
+    if (fill) fill.style.width = tbPct(t, now) + '%';
+    const gtime = document.querySelector(`[data-tb-gtime="${t.id}"]`);
+    if (gtime) gtime.textContent = tbCountdown(t, now);
+    const bar = document.querySelector(`[data-tb-gbar="${t.id}"]`);
+    if (bar && tbGanttRange) {
+      const range = tbGanttRange;
+      const total = Math.max(1, range.maxSec - range.minSec);
+      const startSec = (Date.parse(t.start_at) - now) / 1000;
+      const endSec = (Date.parse(t.due_at) - now) / 1000;
+      const pos = (s) => ((s - range.minSec) / total) * 100;
+      const left = Math.min(100, Math.max(0, pos(startSec)));
+      const right = Math.min(100, Math.max(0, pos(endSec)));
+      bar.style.left = left + '%';
+      bar.style.width = Math.max(0.8, right - left) + '%';
+      const used = document.querySelector(`[data-tb-gused="${t.id}"]`);
+      if (used) used.style.width = tbPct(t, now) + '%';
+    }
+  }
+}
+function openNewTimeboxModal() {
+  const repos = (data && data.repos ? data.repos : []).map((r) => r.id);
+  const opsRepo = repos.find((r) => r === 'ops' || r === 'infra') || repos[0] || 'ops';
+  const options = ['<option value="main"></option>', ...repos.map((r) => `<option value="plan@${esc(r)}"></option>`), `<option value="ops@${esc(opsRepo)}"></option>`].join('');
+  openModal('新建时间盒', `<div class="tb-form">
+    <label>任务标题<input id="tb-f-title" type="text" maxlength="160" placeholder="例如：拆解 M101 增量数据方案"></label>
+    <label>指派给（上级 = 当前 Web 用户 user）
+      <input id="tb-f-to" type="text" list="tb-to-list" placeholder="plan@repo / ops@repo / main" autocomplete="off">
+      <datalist id="tb-to-list">${options}</datalist>
+    </label>
+    <div class="tb-form-row">
+      <label>时间窗口（分钟）<input id="tb-f-window" type="number" min="0.1" max="1440" step="1" value="20"></label>
+      <label>检查点（分钟，逗号分隔，可空）<input id="tb-f-cp" type="text" placeholder="默认 25% / 50% / 75%"></label>
+    </div>
+    <label>说明（可选）<input id="tb-f-desc" type="text" maxlength="300" placeholder="目标 / 验收 / 卡点"></label>
+    <div class="tb-form-hint">指派层级：user→main、main→plan/ops、plan→todo/test。main 可以改用 MCP <code>timebox_assign</code> 指派 plan/ops；Web 上的所有操作与 MCP <code>timebox_*</code> 工具一一对应。</div>
+    <div class="modal-actions">
+      <button class="btn primary" type="button" id="tb-f-create">创建时间盒</button>
+      <button class="btn ghost" type="button" id="tb-f-cancel">取消</button>
+    </div>
+  </div>`);
+  const title = $('#tb-f-title');
+  if (title) title.focus();
+}
+async function tbCreateFromModal() {
+  const title = ($('#tb-f-title')?.value || '').trim();
+  const to = ($('#tb-f-to')?.value || '').trim();
+  const windowMin = Number($('#tb-f-window')?.value || 0);
+  const cpRaw = ($('#tb-f-cp')?.value || '').trim();
+  const desc = ($('#tb-f-desc')?.value || '').trim();
+  if (!title || !to || !windowMin) {
+    showToast('请填写任务标题、指派对象和时间窗口');
+    return;
+  }
+  const body = { to, title, window_min: windowMin, description: desc || undefined };
+  if (cpRaw) {
+    const arr = cpRaw.split(/[,，\s]+/).filter(Boolean).map((x) => Number(x));
+    if (!arr.length || arr.some((x) => !Number.isFinite(x) || x <= 0)) {
+      showToast('检查点格式应为逗号分隔的分钟数，例如 5,10,15');
+      return;
+    }
+    body.checkpoints_min = arr;
+  }
+  try {
+    await post('/api/timeboxes/assign', body);
+    closeModal();
+    showToast('已创建时间盒', 'ok');
+    await load();
+  } catch (e) {
+    showToast(e.message);
+  }
+}
+document.addEventListener('click', async (e) => {
+  const view = e.target.closest('[data-tb-view]');
+  if (view) {
+    timeboxMode = view.dataset.tbView === 'gantt' ? 'gantt' : 'cards';
+    storeSet('wf-tb-view', timeboxMode);
+    renderTimeboxes();
+    return;
+  }
+  if (e.target.closest('#tb-new')) {
+    openNewTimeboxModal();
+    return;
+  }
+  if (e.target.closest('#tb-f-cancel')) {
+    closeModal();
+    return;
+  }
+  if (e.target.closest('#tb-f-create')) {
+    await tbCreateFromModal();
+    return;
+  }
+  const btn = e.target.closest('[data-tb-action]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  if (!id) return;
+  const action = btn.dataset.tbAction;
+  try {
+    if (action === 'push') await post('/api/timeboxes/push', { id });
+    else if (action === 'extend') await post('/api/timeboxes/extend', { id, minutes: Number(btn.dataset.min || 5) });
+    else if (action === 'approve-ext') await post('/api/timeboxes/approve-extension', { id, approved: true });
+    else if (action === 'deny-ext') await post('/api/timeboxes/approve-extension', { id, approved: false, note: '延期未批准，请立即回报卡点' });
+    else if (action === 'done') await post('/api/timeboxes/done', { id });
+    else if (action === 'cancel') {
+      if (!window.confirm('取消这个时间盒？')) return;
+      await post('/api/timeboxes/cancel', { id, reason: 'web 取消' });
+    } else return;
+    showToast('操作成功', 'ok');
+    await load();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
 
 function renderTiles(st) {
   const milestones = st.repos.flatMap(r => r.milestones);
@@ -2030,9 +2497,11 @@ async function load(opts = {}) {
     opsData = ov.ops ?? null;
     markdownData = ov.markdown ?? null;
     incidentData = ov.incidents ?? incidentData;
+    timeboxesData = ov.timeboxes ?? [];
     tddEnabled = Boolean(ov.tdd);
     window.__lanes = ov.lanes ?? st.lanes ?? [];
     renderTiles(st);
+    renderTimeboxes();
     renderRepos(st, window.__lanes);
     renderQuestions(st);
     renderRelay(ov.relay ?? null);
@@ -2136,6 +2605,9 @@ const saved = storeGet('wf-theme');
 if (saved) document.documentElement.setAttribute('data-theme', saved);
 
 load({ silent: true });
+setInterval(() => {
+  if (document.visibilityState !== 'hidden') renderTimeboxLive();
+}, 1000);
 setInterval(() => {
   if (!autoRefresh || document.visibilityState === 'hidden' || isEditing() || modalOpen) {
     updateAutoState();

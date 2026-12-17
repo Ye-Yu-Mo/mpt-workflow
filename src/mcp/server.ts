@@ -19,6 +19,7 @@ import { opsApprovalState, opsCommandAdvisory, opsInFlight, opsResourcesOf } fro
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
 import { logEvent } from '../core/state.js';
+import { formatTimeboxDetail, formatTimeboxLine } from '../core/timeboxes.js';
 import type { Role } from '../core/types.js';
 import { isRole } from '../core/types.js';
 import { nextForRole, Workflow } from '../core/workflow.js';
@@ -65,6 +66,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     '严格阶梯与协调：main 仍是全局协调者；可直接完成任何角色的工作，但修改里程碑状态仍通过 milestone_*，测试/构建证据优先用 evidence_run。',
     '并行优先：按仓和「影响文件」拆分 lane；独立项立即并行，只有同文件、同主机或共享 manifest（如根 Cargo.toml）才串行；共享文件只串行该改动或指定 owner，不要因此阻塞整个里程碑。',
     '会话卫生：每完成里程碑/阶段或每约 2 小时，agent_status(refresh=true, reconcile=true) 回收 settled worker，关闭已完成/空闲的 todo/test 终端，只保留 main/plan/ops 和 active lane；用 mpt-workflow gc --apply 清旧 session/binding/outbox/lane。',
+    '时间盒：用 timebox_assign 给 plan/ops 划定时间窗口与检查点（检查点/临近截止/超时由 timebox-tick 自动推送）；批准/拒绝下级的延期申请用 timebox_approve_extension。Web 看板的所有时间盒操作都有同名 MCP 工具。',
     'main 承担绝大多数批准：routine commit/ops 可自批；user 只处理显式例外（生产 ops、契约变更）。',
     'git push / git commit / git merge / gh pr merge 均可由 main 直接执行（含 --force push）；其他角色仍不能 push。',
     '大需求/架构/范围/验收不清时先向 user 提问（ask(to="user", blocking=true) 留痕）；一次 ask 一个决策。',
@@ -80,6 +82,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     '部署/重启/回滚不是 plan 的职责；运维变更走 ops_request → main/user 批准。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '消息降噪：只发需要对方行动或会改变判断的 alert；例行进度不要逐条发消息，用 status/next 看；同一主题合并成一条。',
+    '时间盒：plan 可给同仓 todo/test 用 timebox_assign 划定窗口；收到上级时间盒按检查点 timebox_checkin 回报；预期超长时用 timebox_request_extension 向 assigner 申请延期，等上级批准。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   todo: [
@@ -89,6 +92,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     '有歧义先 ask plan；不要自行扩大范围或做架构决定。',
     '收到 alert 先 read_message → ack_message 再继续；未 ack 的 blocking 消息会拦住推进。',
     '里程碑完成需要部署时直接 alert plan，由 plan 决定如何向 main 汇报；不要和 main 来回确认。',
+    '时间盒：收到 plan 指派的时间盒按检查点用 timebox_checkin 回报；预期会超长时用 timebox_request_extension 向 plan 申请延期，不要自行改截止时间。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
   ops: [
@@ -98,6 +102,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     'ops 命令规范：用绝对路径的短 wrapper 脚本（如 /home/.../start.sh >> /home/.../x.log 2>&1），优先 PID 文件精准启停，避免 pkill/killall、长内联命令和 heredoc；不要保留冗余临时脚本。',
     'ops_apply 会在后台执行并实时写日志；长任务返回 running 后用 ops_status 查看，完成后会自动记录证据；exit=124 先读日志再决定，不要盲目重试。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
+    '时间盒：收到 main 指派的时间盒按时用 timebox_checkin 回报；部署等长任务预计超长时用 timebox_request_extension 向 main 申请延期。',
     '收到 alert 先 read_message → ack_message 再继续；部署顺序由 main 协调。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
@@ -107,6 +112,7 @@ const ROLE_RULES: Record<Role, string[]> = {
     'TDD：先写会让实现失败的 red tests 并记录证据，再交给 todo 实现；todo complete 后重新跑验收测试并报告 plan。',
     '不验收自己的测试，也不调用 milestone_accept；最终 accept 由 plan/main 决定。',
     'evidence_run 只用于测试、构建和只读检查；ssh/部署/重启/回滚会被拒绝。',
+    '时间盒：收到 plan 指派的时间盒按检查点用 timebox_checkin 回报；预期会超长时用 timebox_request_extension 向 plan 申请延期。',
     '收到 alert 先 read_message → ack_message 再继续；有歧义 ask plan。',
     'ask 创建问题后、answer 回答后，用 send_message(kind="alert") 通知对方 agent；to=user 不发消息。',
   ],
@@ -202,6 +208,24 @@ function statusText(
     }
     if (open.some((q) => q.status === 'answered')) {
       lines.push(`  提示：${QUESTION_STATUS_HELP}`);
+    }
+  }
+  if (role) {
+    const myTimeboxes = wf
+      .listTimeboxes()
+      .filter(
+        (tb) =>
+          actorKey(tb.owner) ===
+          actorKey({ role, repo: repo ?? undefined, lane: lane ?? undefined }),
+      );
+    const attention = wf
+      .listTimeboxes()
+      .filter((tb) => tb.extension_request || tb.state === 'overdue');
+    const shown = new Map(myTimeboxes.concat(attention).map((tb) => [tb.id, tb] as const));
+    if (shown.size) {
+      lines.push('');
+      lines.push('时间盒:');
+      for (const tb of shown.values()) lines.push(`  ${formatTimeboxLine(tb)}`);
     }
   }
   if (st.next.length) {
@@ -1503,6 +1527,240 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .filter(Boolean)
           .join('\n');
         return out;
+      },
+    },
+    {
+      name: 'timebox_assign',
+      description:
+        '上级给下级指派时间盒（时间窗口 + 检查点 + 截止升级）：user→main、main→plan/ops、plan@repo→todo/test@同仓。到检查点/临近截止/超时时由 tick 自动向 owner 推送；下级可用 timebox_request_extension 申请延期。',
+      roles: READ_ROLES,
+      schema: {
+        to: z
+          .string()
+          .describe(
+            '被指派的 agent：main / plan@repo / ops@repo[/Mn] / todo@repo[/Mn] / test@repo[/Mn]',
+          ),
+        title: z.string().describe('时间盒标题/任务说明'),
+        window_min: z.number().describe('时间窗口（分钟，可小数；上限 1440）'),
+        checkpoints_min: z
+          .array(z.number())
+          .optional()
+          .describe('检查点（从开始算的分钟偏移）；省略默认 25%/50%/75%'),
+        description: z.string().optional(),
+        start_at: z.string().optional().describe('ISO 开始时间；省略为立即开始，可排未来窗口'),
+        on_miss: z
+          .enum(['push_then_escalate', 'none'])
+          .optional()
+          .describe('默认 push_then_escalate；none 关闭自动推送'),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.assignTimebox({
+            caller: meActor(ctx),
+            to: String(args.to),
+            title: String(args.title),
+            windowMin: Number(args.window_min),
+            checkpointsMin: Array.isArray(args.checkpoints_min)
+              ? (args.checkpoints_min as unknown[]).map((x) => Number(x))
+              : undefined,
+            description: typeof args.description === 'string' ? args.description : undefined,
+            startAt: typeof args.start_at === 'string' ? args.start_at : undefined,
+            onMiss: args.on_miss as 'push_then_escalate' | 'none' | undefined,
+          });
+          return [
+            `时间盒已指派: ${v.id} (${v.assigner.role === 'main' ? 'main' : actorKey(v.assigner)} → ${actorKey(v.owner)})`,
+            formatTimeboxDetail(v),
+            'tick 会自动按检查点/临近截止/超时推送；下级超长时用 timebox_request_extension 申请。',
+          ].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_status',
+      description:
+        '查看时间盒：默认列出活跃（含超时/延期申请）；传 id 查看单个详情；all=true 包含已完成/已取消。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().optional().describe('时间盒 id 或唯一前缀'),
+        all: z.boolean().optional().describe('包含 done/canceled'),
+      },
+      handler: (args, ctx) => {
+        try {
+          if (args.id) return formatTimeboxDetail(ctx.wf.getTimebox(String(args.id)));
+          const list = ctx.wf.listTimeboxes({ all: Boolean(args.all) });
+          if (!list.length) return '没有时间盒。';
+          return list.map((v) => formatTimeboxLine(v)).join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_checkin',
+      description:
+        '时间盒 owner 回报进度/卡点（可带预计还需多少分钟）；会记录到 timebox 推送历史，供上级和看板查看。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        note: z.string().describe('当前进度/卡点'),
+        eta_min: z.number().optional().describe('预计还需多少分钟'),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.checkinTimebox({
+            id: String(args.id),
+            caller: meActor(ctx),
+            note: String(args.note),
+            etaMin: args.eta_min === undefined ? undefined : Number(args.eta_min),
+          });
+          return [`已记录回报：${v.id}`, formatTimeboxLine(v)].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_request_extension',
+      description:
+        '下级（时间盒 owner）预期长任务会超长时，向上级（assigner）申请延期并说明原因；等待上级用 timebox_approve_extension 批准/拒绝。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        minutes: z.number().describe('申请延长的分钟数'),
+        reason: z.string().describe('为什么需要延长'),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.requestTimeboxExtension({
+            id: String(args.id),
+            caller: meActor(ctx),
+            minutes: Number(args.minutes),
+            reason: String(args.reason),
+          });
+          return [
+            `已提交延期申请：+${v.extension_request?.minutes ?? args.minutes} 分钟（等待 ${actorKey(v.assigner)} 批准）`,
+            formatTimeboxLine(v),
+          ].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_approve_extension',
+      description:
+        '上级（assigner 或其上级/user）批准或拒绝下级的延期申请；批准后自动延长 due_at 并通知 owner。Web 看板上的批准/拒绝对应同一个操作。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        approved: z.boolean().describe('true=批准，false=拒绝'),
+        note: z.string().optional().describe('给下级的说明/理由'),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.approveTimeboxExtension({
+            id: String(args.id),
+            caller: meActor(ctx),
+            approved: Boolean(args.approved),
+            note: typeof args.note === 'string' ? args.note : undefined,
+          });
+          return [
+            `${v.id} 延期申请${args.approved ? '已批准' : '已拒绝'}`,
+            formatTimeboxLine(v),
+          ].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_extend',
+      description:
+        '上级直接延长/调整时间盒窗口（类似审批通过但无需已有申请）；会重置临近截止/超时提醒并通知 owner。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        minutes: z.number().describe('增加多少分钟'),
+        reason: z.string().optional(),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.extendTimebox({
+            id: String(args.id),
+            caller: meActor(ctx),
+            minutes: Number(args.minutes),
+            reason: typeof args.reason === 'string' ? args.reason : undefined,
+          });
+          return [`已延长 ${args.minutes} 分钟`, formatTimeboxLine(v)].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_push',
+      description:
+        '立即催办时间盒 owner（通过 Orca 发送高优先级提醒并记录在推送日志）；Web 看板的“催一下”对应同一个操作。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        note: z.string().optional().describe('催促内容'),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.pushTimebox({
+            id: String(args.id),
+            caller: meActor(ctx),
+            note: typeof args.note === 'string' ? args.note : undefined,
+          });
+          return [`已催办：${actorKey(v.owner)}`, formatTimeboxLine(v)].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_done',
+      description: '标记时间盒完成（owner 或上级/user）；记录实际用时/提前完成并停止自动提醒。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        note: z.string().optional(),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.doneTimebox({
+            id: String(args.id),
+            caller: meActor(ctx),
+            note: typeof args.note === 'string' ? args.note : undefined,
+          });
+          return [`已完成 ${v.id} · ${formatTimeboxLine(v)}`].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
+      },
+    },
+    {
+      name: 'timebox_cancel',
+      description: '取消时间盒（上级/assigner/user）；通知 owner 并停止自动提醒。',
+      roles: READ_ROLES,
+      schema: {
+        id: z.string().describe('时间盒 id'),
+        reason: z.string().optional(),
+      },
+      handler: (args, ctx) => {
+        try {
+          const v = ctx.wf.cancelTimebox({
+            id: String(args.id),
+            caller: meActor(ctx),
+            reason: typeof args.reason === 'string' ? args.reason : undefined,
+          });
+          return [`已取消 ${v.id}`, formatTimeboxLine(v)].join('\n');
+        } catch (e) {
+          return err((e as Error).message);
+        }
       },
     },
     {

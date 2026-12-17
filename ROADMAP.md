@@ -3,6 +3,11 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## 1.20 — timeboxes
+
+- [x] `timebox_*` MCP tools with superior→subordinate assignment, checkpoints, overdue escalation, check-ins and extension approval.
+- [x] Web dashboard cards + Gantt view; CLI timebox-list/timebox-tick; auto-tick from dashboard or standalone tick.
+
 ## 1.19 — main full permissions
 
 - [x] Main gets full ACL, CLI, git (including force push), Orca and spawn permissions.

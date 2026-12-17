@@ -23,6 +23,7 @@ import { opsApprovalState, opsCommandAdvisory, opsResourcesOf } from './core/ops
 import { listWorkers } from './core/orca.js';
 import { sessionDisplay } from './core/session.js';
 import { logEvent, resolveApproval } from './core/state.js';
+import { formatTimeboxLine } from './core/timeboxes.js';
 import { type AgentBinding, isRole, type LaneState, type Role } from './core/types.js';
 import { nextForRole, Workflow } from './core/workflow.js';
 import { runMcpServer } from './mcp/server.js';
@@ -62,6 +63,8 @@ function usage(): string {
   mpt-workflow ops-run <op-id> [--wait-ms N] [--root DIR]
   mpt-workflow ops-status <op-id> [--tail N] [--json] [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
+  mpt-workflow timebox-list [--all] [--json] [--root DIR]
+  mpt-workflow timebox-tick [--once] [--interval MS] [--root DIR]
   mpt-workflow markdown-list [--root DIR]
   mpt-workflow markdown-approve <md-id> [--root DIR]
   mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
@@ -796,6 +799,54 @@ async function main() {
           if (boolFlag(flags, 'all')) {
             for (const a of stale) console.log(`  - ${a.id} ${a.repo}: ${a.problem}`);
           }
+        }
+        return;
+      }
+
+      case 'timebox-list': {
+        const wf = resolveWorkflow(flags);
+        const list = wf.listTimeboxes({ all: boolFlag(flags, 'all') });
+        if (boolFlag(flags, 'json')) {
+          process.stdout.write(JSON.stringify(list, null, 2) + '\n');
+          return;
+        }
+        if (!list.length) {
+          console.log('没有活跃时间盒。');
+          return;
+        }
+        for (const v of list) console.log(formatTimeboxLine(v));
+        return;
+      }
+
+      case 'timebox-tick': {
+        const wf = resolveWorkflow(flags);
+        const once = boolFlag(flags, 'once');
+        const interval = typeof flags.interval === 'string' ? Number(flags.interval) : 10_000;
+        if (!Number.isFinite(interval) || interval < 200) {
+          throw new Error('--interval 必须 >= 200 毫秒');
+        }
+        if (once) {
+          const r = wf.tickTimeboxes();
+          console.log(`timebox tick: pushed=${r.pushed} changed=${r.changed.length}`);
+          return;
+        }
+        let stopping = false;
+        const stop = () => {
+          stopping = true;
+        };
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+        console.log(`timebox tick daemon: interval=${interval}ms（Ctrl-C 退出）`);
+        while (!stopping) {
+          try {
+            const r = wf.tickTimeboxes();
+            if (r.pushed || r.changed.length) {
+              console.log(`timebox tick: pushed=${r.pushed} changed=${r.changed.length}`);
+            }
+          } catch (e) {
+            console.error(`timebox tick error: ${(e as Error).message}`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, interval));
         }
         return;
       }

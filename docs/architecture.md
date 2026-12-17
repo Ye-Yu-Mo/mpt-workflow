@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.19.0.
+> Status: current as of v1.20.0.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -131,6 +131,15 @@ outside Orca the queue + dashboard relay behave exactly as before.
   Claude Code's session id. Without Claude Code hooks, enforcement is the MCP
   ACL + git pre-commit scope/ACL + approval snapshots (cooperative), not
   tool-call interception.
+- **Timeboxes (1.20).** A superior assigns a subordinate a task window
+  (`user -> main -> plan/ops -> todo/test`) with checkpoints; `timebox_*` MCP
+  tools and the dashboard panel share the same workflow methods. Records live
+  in `.workflow/runtime/timeboxes/<id>.json`; state is derived from the clock.
+  `timebox-tick` (or the dashboard's built-in 2s tick) sends checkpoint,
+  near-deadline and overdue reminders/escalations through normal inbox
+  messages + Orca delivery, idempotently. Owners check in and request
+  extensions from the assigner; assigner/superior/user approves or extends
+  directly. See [timebox.md](timebox.md).
 - **Parallel ops.** `agent_spawn(role="ops", milestone="Mn")` gives an ops
   worker the run-scoped identity `ops@repo/Mn` (different milestones can run in
   the same repo; canonical checkout, no worktree lane). `ops_request` declares

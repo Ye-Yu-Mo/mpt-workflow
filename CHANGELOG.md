@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-17
+
+### Added
+
+- **Timeboxes (时间盒)**: superior→subordinate time windows with checkpoints,
+  near-deadline warnings, overdue escalation, owner check-ins and extension
+  requests/approval. New MCP tools: `timebox_assign`, `timebox_status`,
+  `timebox_checkin`, `timebox_request_extension`,
+  `timebox_approve_extension`, `timebox_extend`, `timebox_push`,
+  `timebox_done`, `timebox_cancel`. Assignment follows
+  `user -> main -> plan/ops -> todo/test`; only owners check in/request
+  extensions; assigners/superiors approve or extend; `main` can call every
+  web-available action through MCP.
+- CLI `timebox-list` and `timebox-tick` (`--once` or daemon interval);
+  the web dashboard runs a built-in 2s tick. Records are stored under
+  `.workflow/runtime/timeboxes/`; states are derived from the clock.
+- Dashboard **时间盒** panel with cards view (attention, active, recent done)
+  and now-centered **Gantt view**, plus create/approve/deny/push/extend/done
+  /cancel buttons and live countdowns. Automatic pushes are persisted in the
+  normal inbox and delivered through Orca when a mailbox is bound.
+- Docs: `docs/timebox.md`; status output lists the caller's timeboxes and
+  pending extension/overdue items.
+
 ## [1.19.0] - 2026-12-16
 
 ### Changed
@@ -1161,7 +1184,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.19.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.0...HEAD
+[1.20.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.19.0...v1.20.0
 [1.19.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.0...v1.17.1

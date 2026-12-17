@@ -334,6 +334,7 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
               incidents: safe(() => dashboardIncidents(wf), null),
               agents: safe(() => wf.orcaAgents.list(), []),
               lanes: safe(() => wf.lanes.open(), []),
+              timeboxes: safe(() => wf.listTimeboxes({ all: true }), []),
               // 1.14 enables TDD by default; only orca.tdd: false disables it.
               tdd: wf.tddConfigured(),
               version: VERSION,
@@ -346,6 +347,72 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         }
         if (req.method === 'GET' && p === '/api/lanes') {
           return json(res, wf.lanes.open());
+        }
+        if (req.method === 'GET' && p === '/api/timeboxes') {
+          return json(res, wf.listTimeboxes({ all: true }));
+        }
+        if (req.method === 'POST' && p === '/api/timeboxes/assign') {
+          const body = await readBody(req);
+          const v = wf.assignTimebox({
+            caller: { role: 'user' },
+            to: String(body.to || ''),
+            title: String(body.title || ''),
+            windowMin: Number(body.window_min),
+            checkpointsMin: Array.isArray(body.checkpoints_min)
+              ? (body.checkpoints_min as unknown[]).map((x) => Number(x))
+              : undefined,
+            description: typeof body.description === 'string' ? body.description : undefined,
+            startAt: typeof body.start_at === 'string' ? body.start_at : undefined,
+            onMiss: body.on_miss as 'push_then_escalate' | 'none' | undefined,
+          });
+          return json(res, v);
+        }
+        if (req.method === 'POST' && p === '/api/timeboxes/push') {
+          const body = await readBody(req);
+          const v = wf.pushTimebox({
+            id: String(body.id || ''),
+            caller: { role: 'user' },
+            note: typeof body.note === 'string' ? body.note : undefined,
+          });
+          return json(res, v);
+        }
+        if (req.method === 'POST' && p === '/api/timeboxes/extend') {
+          const body = await readBody(req);
+          const v = wf.extendTimebox({
+            id: String(body.id || ''),
+            caller: { role: 'user' },
+            minutes: Number(body.minutes),
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+          });
+          return json(res, v);
+        }
+        if (req.method === 'POST' && p === '/api/timeboxes/approve-extension') {
+          const body = await readBody(req);
+          const v = wf.approveTimeboxExtension({
+            id: String(body.id || ''),
+            caller: { role: 'user' },
+            approved: Boolean(body.approved),
+            note: typeof body.note === 'string' ? body.note : undefined,
+          });
+          return json(res, v);
+        }
+        if (req.method === 'POST' && p === '/api/timeboxes/done') {
+          const body = await readBody(req);
+          const v = wf.doneTimebox({
+            id: String(body.id || ''),
+            caller: { role: 'user' },
+            note: typeof body.note === 'string' ? body.note : undefined,
+          });
+          return json(res, v);
+        }
+        if (req.method === 'POST' && p === '/api/timeboxes/cancel') {
+          const body = await readBody(req);
+          const v = wf.cancelTimebox({
+            id: String(body.id || ''),
+            caller: { role: 'user' },
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+          });
+          return json(res, v);
         }
         if (req.method === 'GET' && p === '/api/questions') {
           return json(res, wf.allQuestions());
@@ -653,6 +720,16 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
     }
   });
 
+  // While the dashboard is open, tick timeboxes so reminders fire without a
+  // separate daemon; headless deployments can run `mpt-workflow timebox-tick`.
+  const tickTimer = setInterval(() => {
+    try {
+      wf.tickTimeboxes();
+    } catch {
+      /* tick failures must not crash the dashboard */
+    }
+  }, 2_000);
+  tickTimer.unref?.();
   return new Promise((resolve, reject) => {
     server.on('error', reject);
     server.listen(port, '127.0.0.1', () => {
@@ -665,6 +742,7 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
         url,
         close: () =>
           new Promise<void>((done) => {
+            clearInterval(tickTimer);
             server.close(() => done());
           }),
       });

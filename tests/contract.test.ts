@@ -103,6 +103,24 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   },
   ops_approvals: { roles: 'todo,ops,main,user', inputs: [] },
   ops_status: { roles: 'todo,ops,main,user', inputs: ['approval', 'tail_lines'] },
+  timebox_assign: {
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['to', 'title', 'window_min', 'checkpoints_min', 'description', 'start_at', 'on_miss'],
+  },
+  timebox_status: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'all'] },
+  timebox_checkin: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'note', 'eta_min'] },
+  timebox_request_extension: {
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['id', 'minutes', 'reason'],
+  },
+  timebox_approve_extension: {
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['id', 'approved', 'note'],
+  },
+  timebox_extend: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'minutes', 'reason'] },
+  timebox_push: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'note'] },
+  timebox_done: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'note'] },
+  timebox_cancel: { roles: 'main,plan,todo,ops,test,user', inputs: ['id', 'reason'] },
   agent_spawn: {
     roles: 'main,plan,user',
     inputs: [
@@ -223,6 +241,8 @@ test('CLI help still lists every frozen command', { skip: !fs.existsSync(CLI) },
     'ops-run',
     'ops-status',
     'ops-cancel',
+    'timebox-list',
+    'timebox-tick',
     'markdown-list',
     'markdown-approve',
     'markdown-cancel',
