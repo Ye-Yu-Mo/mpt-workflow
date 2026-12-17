@@ -492,8 +492,9 @@ export class Workflow {
     // intentionally empty
   }
 
-  /** Unacked blocking messages for an actor; used to gate transitions. */
+  /** Unacked blocking messages / questions gate transitions (main has full access). */
   private assertNotBlocked(role: Role, repoId: string, lane?: string): void {
+    if (role === 'main') return;
     const blockedMessages = this.msgs.blockingFor({ role, repo: repoId, lane });
     if (blockedMessages.length) {
       throw new Error(
@@ -507,14 +508,13 @@ export class Workflow {
       todo: 'plan',
       test: 'plan',
       ops: 'main',
-      main: 'user',
     };
     const blocked = this.allQuestions().filter((q) => {
       if (!q.blocking || q.status !== 'open') return false;
       if (lane && q.lane && q.lane !== lane) return false;
       const to = String(q.to).toLowerCase().split('@')[0];
       if (to !== role && to !== waitingOn[role]) return false;
-      return role === 'main' ? true : !q.repo || q.repo === repoId;
+      return !q.repo || q.repo === repoId;
     });
     if (blocked.length) {
       throw new Error(
@@ -1012,13 +1012,7 @@ export class Workflow {
     target: 'plan' | 'todo' | 'ops' | 'test',
     repo: string,
   ): void {
-    if (caller.role === 'user') return;
-    if (caller.role === 'main') {
-      if (target === 'todo' || target === 'test') {
-        throw new Error(`main 只能 spawn plan/ops；${target} 由 plan spawn`);
-      }
-      return;
-    }
+    if (caller.role === 'user' || caller.role === 'main') return;
     if (caller.role === 'plan') {
       if (target !== 'todo' && target !== 'test') {
         throw new Error('plan 只能 spawn todo/test');
@@ -1200,7 +1194,12 @@ export class Workflow {
     if (input.role === 'ops' && !this.repoIsOps(input.repoId)) {
       throw new Error(`ops 只能绑定 ops/infra 仓；${input.repoId} 不是`);
     }
-    if (input.role !== 'ops' && this.repoIsOps(input.repoId)) {
+    if (
+      input.role !== 'ops' &&
+      this.repoIsOps(input.repoId) &&
+      input.caller.role !== 'main' &&
+      input.caller.role !== 'user'
+    ) {
       throw new Error(`${input.repoId} 是 ops 仓；必须由 main spawn ops，而不是 ${input.role}`);
     }
     if (!this.orcaIsEnabled()) {
@@ -3819,8 +3818,10 @@ export class Workflow {
     if (role !== 'user') {
       const mutation = opsMutationReason(command);
       if (mutation) throw new Error(opsMutationMessage(mutation.reason));
-      const orcaMutation = orcaMutationReason(command);
-      if (orcaMutation) throw new Error(orcaMutationMessage(orcaMutation));
+      if (role !== 'main') {
+        const orcaMutation = orcaMutationReason(command);
+        if (orcaMutation) throw new Error(orcaMutationMessage(orcaMutation));
+      }
     }
     // evidence_run must never become an unapproved commit channel. The
     // pre-commit WF_EVIDENCE_RUN marker is the backstop for shell wrappers.
@@ -4319,7 +4320,10 @@ export class Workflow {
       if (!stage.ok) throw new Error(`git add 失败: ${stage.err}`);
       const files = stagedFiles(refAbs, env);
       if (files.length === 0) throw new Error('所选路径没有可提交的改动');
-      const scopeRole = this.repoIsOps(input.repoId) ? 'ops' : input.role;
+      const scopeRole =
+        this.repoIsOps(input.repoId) && input.role !== 'main' && input.role !== 'user'
+          ? 'ops'
+          : input.role;
       const scope = this.scopeCheck(input.repoId, milestone?.id, scopeRole, {
         enforceAcl: false,
         files,
@@ -4393,6 +4397,13 @@ export class Workflow {
     } finally {
       this.cleanupTempIndex(indexPath);
     }
+  }
+
+  /** Ops-repo commits requested by non-main roles keep the implementation scope. */
+  private commitJudgeRole(a: Approval, executor: Role): Role {
+    const requester = a.requested_by ?? executor;
+    if (requester === 'main' || requester === 'user') return requester;
+    return this.repoIsOps(a.repo) ? 'ops' : requester;
   }
 
   /** Resolve an approval's repo path, verifying its lane is still the same worktree. */
@@ -4673,7 +4684,7 @@ export class Workflow {
       } else {
         // Scope follows the role that requested the approval, not whoever
         // happens to execute the commit.
-        const judgeRole = this.repoIsOps(a.repo) ? 'ops' : (a.requested_by ?? input.role);
+        const judgeRole = this.commitJudgeRole(a, input.role);
         const scope = this.scopeCheck(
           input.repoId,
           a.milestone ?? a.lane_milestone ?? this.milestoneForCommit(input.repoId)?.id,
@@ -4697,7 +4708,7 @@ export class Workflow {
         files = allChangedFiles(this.root);
         this.assertRootCommitFiles(files);
       } else {
-        const judgeRole = this.repoIsOps(a.repo) ? 'ops' : (a.requested_by ?? input.role);
+        const judgeRole = this.commitJudgeRole(a, input.role);
         const scope = this.scopeCheck(
           input.repoId,
           a.milestone ?? a.lane_milestone ?? this.milestoneForCommit(input.repoId)?.id,

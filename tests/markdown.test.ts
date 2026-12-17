@@ -45,11 +45,11 @@ function fixture() {
   return { root, repo, wf: new Workflow(root) };
 }
 
-test('main Markdown whitelist is empty by default and can be approved', () => {
+test('main Markdown whitelist is empty by default and can be approved (main already has full ACL)', () => {
   const { root, repo, wf } = fixture();
   assert.deepEqual(wf.mainMarkdownAllow(), []);
   const before = checkAcl('main', path.join(repo, 'README.md'), root, 'repo-a', repo);
-  assert.equal(before.allowed, false);
+  assert.equal(before.allowed, true);
 
   const req = wf.requestMarkdown({
     kind: 'whitelist',
@@ -101,23 +101,24 @@ test('a write grant is path-level, temporary and can be canceled', () => {
   assert.equal(wf.markdownWriteAllowed('repo-a', 'README.md').allowed, false);
 });
 
-test('whitelist paths remain protected from the enforcement plane', () => {
+test('main has full ACL access including enforcement-plane and source paths', () => {
   const { root, repo } = fixture();
   const allow = ['**/*.md'];
   assert.equal(
     checkAcl('main', path.join(repo, '.claude/settings.md'), root, 'repo-a', repo, [], allow)
       .allowed,
-    false,
+    true,
   );
   assert.equal(
     checkAcl('main', path.join(repo, 'docs/evidence/M1.md'), root, 'repo-a', repo, [], allow)
       .allowed,
-    false,
+    true,
   );
   assert.equal(
     checkAcl('main', path.join(repo, 'src/README.md'), root, 'repo-a', repo, [], allow).allowed,
     true,
   );
+  assert.equal(checkAcl('main', path.join(repo, 'src/lib.rs'), root, 'repo-a', repo).allowed, true);
 });
 
 test('only main/user can request Markdown permissions', () => {

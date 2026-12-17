@@ -218,8 +218,8 @@ function runPretoolInner(): number {
   const lease = readRoleLease(wf.root, input.session_id);
   warnLegacyLease(lease);
   if (!lease) {
-    // No role declared: only guard the most dangerous action.
-    return guardPush(input) ? 2 : 0;
+    // No role declared: no workflow-specific restrictions (same as user).
+    return 0;
   }
   const bad = leaseError(wf, lease);
   if (bad) {
@@ -305,29 +305,6 @@ function runPretoolInner(): number {
             return 2;
           }
         }
-        if (lease.role === 'main' && wf.requireIntake() && owned) {
-          const old = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-          const oldIds = new Set(old.match(/\bM\d+\b/g) ?? []);
-          const newIds = (content.match(/\bM\d+\b/g) ?? []).filter((id) => !oldIds.has(id));
-          const newDoc = docKind === 'todo' && !old;
-          if (newIds.length || newDoc) {
-            const decided = wf
-              .allQuestions()
-              .some(
-                (q) =>
-                  ['answered', 'closed'].includes(q.status) &&
-                  String(q.to).toLowerCase() === 'user' &&
-                  (!q.repo || q.repo === owned.id),
-              );
-            if (!decided) {
-              process.stderr.write(
-                '[workflow] governance.require_intake=true：写新的 PLAN 里程碑/TODO 前需要至少一个 answered/closed 的 user 问题。\n' +
-                  "先用 ask(to='user', blocking=true) 提问并等待答复；不要把沉默当同意。\n",
-              );
-              return 2;
-            }
-          }
-        }
       }
     }
     return 0;
@@ -344,28 +321,10 @@ function runPretoolInner(): number {
   return 0;
 }
 
-function guardPush(input: HookInput): boolean {
-  const cmd = String(input.tool_input?.command || '');
-  if (gitMutation(cmd) === 'push') {
-    process.stderr.write('[workflow] push 必须由用户手动执行：agent 只做本地 commit。\n');
-    return true;
-  }
-  return false;
-}
-
 /**
  * Best-effort detection of `git commit` / `git push`, including global options
  * such as `-C`, `-c` and `--git-dir`. Aliases are not resolved.
  */
-/** Force-like push flags/refspecs; main may only do a normal push. */
-function forcePush(cmd: string): boolean {
-  return (
-    /(?:^|\s)(?:--force(?:-with-lease|-if-includes)?|-f)(?=\s|$)/.test(cmd) ||
-    /(?:^|\s)\+\S+/.test(cmd) ||
-    /--mirror\b/.test(cmd)
-  );
-}
-
 function gitMutation(cmd: string): 'commit' | 'push' | null {
   const tokens = cmd.match(/(?:[^\s"'`;&|()]+|"[^"]*"|'[^']*')/g) ?? [];
   const takesValue = new Set([
@@ -395,20 +354,10 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
 
 /** Open blocking questions stop the implementer, for every mutating tool. */
 function blockingQuestionError(wf: Workflow, lease: RoleLease): string | null {
-  if (
-    lease.role !== 'todo' &&
-    lease.role !== 'test' &&
-    lease.role !== 'ops' &&
-    lease.role !== 'main'
-  ) {
+  if (lease.role !== 'todo' && lease.role !== 'test' && lease.role !== 'ops') {
     return null;
   }
-  const target =
-    lease.role === 'todo' || lease.role === 'test'
-      ? 'plan'
-      : lease.role === 'ops'
-        ? 'main'
-        : 'user';
+  const target = lease.role === 'todo' || lease.role === 'test' ? 'plan' : 'main';
   const blocking = wf
     .allQuestions()
     .filter(
@@ -452,23 +401,19 @@ function guardBash(
     );
     if (alias) mutation = alias[1] as 'commit' | 'push';
   }
-  if (mutation && lease.role !== 'user') {
-    if (mutation === 'push' && lease.role === 'main') {
-      if (forcePush(raw)) {
-        return '[workflow] main 只能普通 git push；--force / --force-with-lease / +refspec 仍被拒绝。\n';
-      }
-    } else {
-      return mutation === 'push'
-        ? '[workflow] push 只允许 main/user；其他 agent 只做本地 commit。\n'
-        : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需 main/user 批准）。\n';
-    }
+  if (mutation && lease.role !== 'user' && lease.role !== 'main') {
+    return mutation === 'push'
+      ? '[workflow] push 只允许 main/user；其他 agent 只做本地 commit。\n'
+      : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需 main/user 批准）。\n';
   }
   if (lease.role !== 'user') {
+    const mainPush = lease.role === 'main' && mutation === 'push';
     const opsMut = opsMutationReason(rawCmd);
-    const mainNormalPush = mutation === 'push' && lease.role === 'main' && !forcePush(raw);
-    if (opsMut && !mainNormalPush) return `${opsMutationMessage(opsMut.reason)}\n`;
-    const orcaMut = orcaMutationReason(rawCmd);
-    if (orcaMut) return `${orcaMutationMessage(orcaMut)}\n`;
+    if (opsMut && !mainPush) return `${opsMutationMessage(opsMut.reason)}\n`;
+    if (lease.role !== 'main') {
+      const orcaMut = orcaMutationReason(rawCmd);
+      if (orcaMut) return `${orcaMutationMessage(orcaMut)}\n`;
+    }
   }
   // Scan every token after the binary, not just the token next to it: global
   // flags (`--root DIR migrate`) must not smuggle a user-only command past the
@@ -487,7 +432,7 @@ function guardBash(
     }
     if (cliOp) break;
   }
-  if (lease.role !== 'user' && cliOp) {
+  if (lease.role !== 'user' && lease.role !== 'main' && cliOp) {
     return '[workflow] approve/commit/init/migrate/ops-* 是用户操作；agent 不能自己批准、提交、初始化或迁移工作区。\n';
   }
 
@@ -523,7 +468,7 @@ function guardBash(
       !targetHardLinked &&
       wf.markdownWriteAllowed(ownedTarget.id, relTarget).allowed;
     if (!d.allowed && !markdownGrant) return `[workflow] 拒绝写入 ${target}：${d.reason}\n`;
-    if (lease.role !== 'user' && planOrTodoPath(wf, abs)) {
+    if (lease.role !== 'user' && lease.role !== 'main' && planOrTodoPath(wf, abs)) {
       return '[workflow] PLAN.md / TODO-Mn.md 必须用 Write/Edit 工具写入，以便校验格式。\n';
     }
   }
@@ -742,9 +687,9 @@ export function runPreCommit(): number {
     }
   }
 
-  // A lane merge is an integration commit: the committer's ACL must not apply
-  // (main cannot write src), but the index must be exactly the approved lane
-  // commit. Validate MERGE_HEAD and the file set instead.
+  // Non-main roles have scoped ACLs; main has full filesystem access, so the
+  // guard only formats/knowledge-checks non-main changes. The index must still
+  // be exactly the approved lane commit.
   const laneMergeId = process.env.WF_LANE_MERGE;
   if (laneMergeId) {
     const lane = wf.lanes.get(laneMergeId);

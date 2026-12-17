@@ -210,19 +210,22 @@ mpt-workflow migrate --docs --apply    # move files and set doc_layout
 
 | Role | Address | May write | Must not write |
 |---|---|---|---|
-| `main` | `main` | umbrella docs, decisions, `PLAN.md`/`TODO-*.md` | source code, tests, manifests |
+| `main` | `main` | everything (same as `user`; ops boundary still applies) | — |
 | `plan` | `plan@repo` | repo `PLAN.md`, `TODO-*.md`, `docs/**`, `MS-*/**` | source, manifests, other repos |
 | `test` | `test@repo/Mn` | tests and test data (`tests/**`, `*_test`, `*.test`, `spec/**`) | production source, PLAN/TODO status, self-accept |
 | `todo` | `todo@repo/Mn` | anything in the bound repo | `PLAN.md`, `TODO-*.md`, umbrella |
 | `ops` | `ops@repo` | the bound ops repo, including PLAN/TODO/docs/source | umbrella, self-accept |
 | `user` | `user` | everything (final authority) | — |
 
-On Orca, the delegation ladder is enforced: `main` spawns only `plan`/`ops`;
-`plan` spawns `todo`/`test` in its own repo. Messages and questions follow the
-same **strict** ladder: `todo`/`test` only reach `plan@same-repo`, `plan`
-reaches `main` or `todo`/`test@same-repo`, `ops` reaches `main`, and cross-repo
-traffic goes through `main`. Only a blocking or incident escalation may go
-`todo`/`test -> main` directly. This is the default whenever Orca is enabled;
+`main` can do anything `user` can (full file ACL, all CLI commands, direct
+`git commit/merge/push` including `--force`, direct Orca operations, spawning
+any role). The one retained boundary is ops safety: remote/deploy/restart/
+rollback mutations still go through `ops_request` → approval → `ops_apply`,
+and ops commands must follow the short-script / PID / log / config rules.
+Other roles keep their scoped ladders: `plan` spawns `todo`/`test` in its own
+repo; messages and questions follow the **strict** ladder (`todo`/`test` only
+reach `plan@same-repo`, `plan` reaches `main` or `todo`/`test@same-repo`, `ops`
+reaches `main`).
 set `orca.hierarchy: legacy` to opt out. `main` makes the vast majority of
 routine commit/ops approvals (including its own); `user` is the explicit
 exception path. In 1.14 the `test` role and the
@@ -352,9 +355,10 @@ See [docs/orca-smoke.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs
 Outside Orca, nothing changes: the queue + dashboard relay remain the
 fallback.
 
-`main` may approve commit and ops requests (including its own), run a normal
-`git push`, `git merge` or `gh pr merge`; `--force` push remains refused. Other
-agent roles still never push.
+`main` may approve commit and ops requests (including its own), run
+`git commit`, `git push` (including `--force`), `git merge` or `gh pr merge`,
+run any CLI command, and use Orca directly. Other agent roles still never push
+and keep their scoped ACLs.
 
 The umbrella root is a **sentinel** (`root`), not a configured repo: no role can
 plan or implement there, and only `main`/`user` may commit its docs (see
@@ -426,9 +430,10 @@ the committed files are exactly the approved set and skips the committer's ACL;
 scope is judged against `requested_by`, not whoever executes the commit. A
 branch advance invalidates the approval only when it touches overlapping files;
 disjoint changes are overlaid. Later worktree edits do not enter the commit.
-Agent Bash `git commit` and `mpt-workflow approve|commit` are refused by the hook;
-commits go through the MCP tool. `main` may do a normal `git push`, `git merge`
-or `gh pr merge`; `--force` push remains refused. Other agents do not push.
+Agent Bash `git commit` and `mpt-workflow approve|commit` are refused by the hook
+for non-main roles; commits go through the MCP tool. `main` has full access and
+may run `git commit`, `git push` (including `--force`), `git merge` or
+`gh pr merge` directly. Other agents do not push.
 
 ### Umbrella (`root`) commits
 
@@ -466,28 +471,14 @@ Anything else is refused before staging: component-repo contents, nested
 repositories/gitlinks, `.workflow/runtime/**`, `.mcp.json`, `.claude/**`, `.git/**`
 and ad-hoc files. The approval is bound to the working tree and staged hashes
 like any other commit; a later edit makes it stale. Root commits are local only;
-`git push` stays a human action.
+`main`/`user` may push directly.
 
-### Main writing Markdown in a component repo
+### Main writing files in a component repo
 
-`main` can always write `PLAN.md`, `TODO-*.md`, `docs/**` and `MS-*/**`. For
-other Markdown (for example `README.md` or `CHANGELOG.md`), there are two ways:
-
-```text
-# standing permission: propose a whitelist change (needs user approval)
-markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
-               reason="main maintains the repo README")
-# time-boxed: request exact-path write access for 30 minutes
-markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
-               reason="update the release note")
-# user approves with: mpt-workflow markdown-approve md-...
-```
-
-The whitelist lives in `.workflow/program.yaml` as `main_markdown_allow`
-(global repo-relative globs). Approving a whitelist request writes the config
-immediately, but the change still appears in the next umbrella commit approval.
-Direct `Write` to `program.yaml` is refused for `main`; use the config tools.
-Granted paths must still pass the normal commit approval. The dashboard is
+`main` has full ACL access to every repo and root path: it can write source,
+tests, docs, Markdown, config and enforcement files directly. The older
+`markdown_allow` whitelist/write-grant tools remain available for compatibility
+but are no longer needed to unblock `main`.
 localhost-only and same-user, so approvals are a workflow guardrail, not an
 authorization boundary; use OS separation for a hard boundary.
 

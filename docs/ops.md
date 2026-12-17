@@ -241,4 +241,4 @@ runbook and be referenced from each TODO.
       `milestone_complete`.
 - [ ] Artifact digest and previous artifact are recorded.
 - [ ] Secrets are excluded and never printed.
-- [ ] `main` accepts and requests the commit; main/user pushes, normal push only.
+- [ ] `main` accepts and requests the commit; main/user may push directly (main has full git permissions).

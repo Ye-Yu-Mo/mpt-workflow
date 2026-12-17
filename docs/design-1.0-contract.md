@@ -169,11 +169,19 @@ When Orca is enabled, `hierarchy` defaults to `strict` even if the `orca:`
 block is absent; `hierarchy: legacy` is the explicit opt-out. Strict means
 `todo`/`test -> plan@same-repo`, `plan -> main` or `todo`/`test@same-repo`,
 `ops -> main`, and cross-repo via `main`; only blocking/incident escalations
-may go `todo`/`test -> main`. Direct Orca CLI mutations from agent sessions
-(other than `worker_done`, `orchestration reply/check` and read-only queries)
-are refused by the hooks and by `evidence_run`; the mpt tools are the only
-mutation path. Routine commit/ops approvals are `main`'s by default (including
-self-approval); `user` is the exception path.
+may go `todo`/`test -> main`. Direct Orca CLI mutations from non-main agent
+sessions (other than `worker_done`, `orchestration reply/check` and read-only
+queries) are refused by the hooks and by `evidence_run`; the mpt tools are the
+mutation path for them. Routine commit/ops approvals are `main`'s by default
+(including self-approval); `user` is the exception path.
+
+Main permissions (1.19): `main` has the same filesystem ACL and CLI/git/Orca
+permissions as `user` (including direct `git commit`, `git push --force`,
+`git merge`, spawning any role, and direct Orca mutations). The retained
+boundary is ops mutation safety: remote deploy/restart/rollback commands still
+require `ops_request` → `ops_apply`, and ops command conventions apply. Legacy
+`main_markdown_allow`/grant tools remain accepted but no longer restrict
+`main`.
 
 - `root` is runtime state, not configuration; it is not written back.
 - Unknown keys and hand-written comments are preserved on mutation.

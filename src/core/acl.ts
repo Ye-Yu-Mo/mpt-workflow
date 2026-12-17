@@ -29,42 +29,15 @@ export const ACL: Record<Role, RoleAcl> = {
   },
 
   main: {
+    // Main is the user's trusted coordinator: it has the same filesystem
+    // access as `user`. Ops safety is enforced separately in the Bash/evidence
+    // guards (remote mutations still go through ops_request -> ops_apply).
     crossRepo: true,
     allow: [
       { base: 'root', glob: '**' },
-      { base: 'repo', glob: 'PLAN.md' },
-      { base: 'repo', glob: 'TODO-*.md' },
-      { base: 'repo', glob: 'docs/**' },
-      { base: 'repo', glob: 'MS-*/**' },
+      { base: 'repo', glob: '**' },
     ],
-    deny: [
-      // main plans and reviews; it does not write source in any repo.
-      { base: 'repo', glob: 'src/**' },
-      { base: 'repo', glob: 'tests/**' },
-      { base: 'repo', glob: 'Cargo.toml' },
-      { base: 'repo', glob: 'Cargo.lock' },
-      { base: 'repo', glob: 'rust-toolchain.toml' },
-      { base: 'repo', glob: '.cargo/**' },
-      // The enforcement plane is for the tools and the user, not agents.
-      { base: 'root', glob: '.claude/**' },
-      { base: 'root', glob: '.mcp.json' },
-      { base: 'root', glob: '.git/**' },
-      { base: 'root', glob: '.workflow/runtime/**' },
-      // main may edit program.yaml directly (repo/phase/contract changes), but
-      // it still needs a root commit approval before the change lands.
-      // Questions are created/answered through tools, not by hand.
-      { base: 'root', glob: 'docs/agent-questions.md' },
-      { base: 'repo', glob: '.claude/**' },
-      { base: 'repo', glob: '.mcp.json' },
-      { base: 'repo', glob: '.mpt-root' },
-      { base: 'repo', glob: '.mpt-lane.json' },
-      { base: 'repo', glob: '.git/**' },
-      { base: 'repo', glob: '.workflow/**' },
-      { base: 'repo', glob: 'docs/agent-questions.md' },
-      // Evidence is machine-managed by the tools; a hand-written file could
-      // forge a passing test result.
-      { base: 'repo', glob: 'docs/evidence/**' },
-    ],
+    deny: [],
   },
 
   plan: {

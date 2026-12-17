@@ -194,8 +194,8 @@ claim/complete/accept/reject。
 - 提交伞仓文档：`commit_request(repo="root")` → main 批准（可自批；user 为例外）→ `commit(repo="root")`。
 - **严格阶梯**：只接受 plan/ops 的汇报；todo/test 只能经 plan 中转，仅 blocking/incident 可直达 main。
 - **main 承担绝大多数批准**：routine commit/ops 可自批；user 只处理生产 ops、受保护路径、契约变更等显式例外。
-- 可批准 commit/ops（含自批）、普通 `git push`、`git merge` 和 `gh pr merge`；`--force` push 会被拒绝。
-- **不写源码**（hook 会拦）。
+- 可批准 commit/ops（含自批）、直接 `git commit`、`git push`（含 `--force`）、`git merge` 和 `gh pr merge`，也可直接运行完整 CLI、操作 Orca、spawn 任意角色；唯一保留的边界是运维要求（部署/重启/回滚仍走 ops_request → 批准 → ops_apply，命令遵守短脚本/PID/日志/配置规范）。
+- 不再限制 main 的 ACL/CLI/Orca/写入范围；main 与 user 一样拥有完整权限。
 
 ### 3. PLAN agent（plan）
 
@@ -354,7 +354,7 @@ main/user: 看板点“批准”、`mpt-workflow approve ...` 或 MCP `approve_c
       （作废用 `mpt-workflow cancel ap-xxx --reason "..."`）
 agent: commit(approval="ap-xxx")
    → 校验审批快照仍可应用；分支前进时，只有与审批文件不重叠才允许
-   → 本地 git commit；main 可普通 push/merge，其他 agent 仍禁止 push
+   → 本地 git commit；main 拥有完整权限（含直接 commit/push/merge，其他 agent 仍禁止 push）
 ```
 
 - `commit_request` 在**临时 index** 里构建评审快照，绑定精确 tree oid + 每文件 hash；
@@ -363,7 +363,7 @@ agent: commit(approval="ap-xxx")
 - 看板 review 的是这份快照，`commit` 通过临时 index 直接提交，不会再次 `git add`。
   pre-commit hook 只校验“提交文件 == 审批覆盖”，跳过提交者 ACL；scope 按
   `requested_by` 判定。分支前进会让审批失效；请求后的工作区改动不影响。
-- Bash 的 `git commit` 和 `mpt-workflow approve|commit` 仍会被 hook 拒绝；main 可以用 Bash 做普通 `git push`、`git merge`、`gh pr merge`，但 `--force` push 会被拒绝。其他 agent 仍不能 push。
+- Bash 的 `git commit` 和 `mpt-workflow approve|commit` 会被 hook 拒绝（仅非 main 角色）；main 拥有完整权限，可以直接用 Bash 做 `git commit`、`git push`（含 `--force`）、`git merge`、`gh pr merge` 以及运行完整 CLI。其他 agent 仍不能 push。
 - 审批是**防误操作**，不是防恶意：同机同用户，agent 理论上能绕过。
   真正的护栏是 hook + 你 review diff 的习惯。
 
@@ -399,28 +399,16 @@ MCP 进程就在伞仓根目录运行时，`repo` 可以省略。只有 `main` /
 
 其他路径会在暂存前被拒绝：子仓内容、嵌套仓库/gitlink、`.workflow/runtime/**`、
 `.mcp.json`、`.claude/**`、`.git/**` 以及临时文件。审批绑定暂存快照；分支前进时，
-只有与审批文件不重叠的提交才能继续应用该快照。伞仓提交只在本地完成，`git push`
-始终由用户执行。
+只有与审批文件不重叠的提交才能继续应用该快照。伞仓提交只在本地完成；main/user
+可以直接 push。
 
-### main 写子仓 Markdown
+### main 写子仓文件
 
-`main` 固定可以写 `PLAN.md`、`TODO-*.md`、`docs/**`、`MS-*/**`。其他 Markdown
-（如 `README.md`、`CHANGELOG.md`）有两种方式：
-
-```text
-# 长期权限：申请白名单变更（需要用户单独批准）
-markdown_allow(action="request-whitelist", whitelist_action="add", paths=["README.md"],
-               reason="main 维护仓库 README")
-# 限时：申请精确路径的 30 分钟写权限
-markdown_allow(action="request-write", repo="repo-a", paths=["CHANGELOG.md"],
-               reason="补发布说明")
-# 用户批准：mpt-workflow markdown-approve md-...
-```
-
-白名单保存在 `.workflow/program.yaml` 的 `main_markdown_allow`（全局、仓库相对
-glob）。白名单批准后立即写入配置，但配置变更仍会进入下一次伞仓提交审批。`main`
-可以直接 `Write`/`Edit` `program.yaml` 增删仓库、阶段或契约，仍要经过 root 提交
-审批。限时授权只放行写操作，最终提交仍要经过 commit 审批。
+`main` 现在拥有与 `user` 相同的完整文件权限，可以直接写源码、测试、文档、Markdown、
+配置和受保护文件。旧的 `markdown_allow` 白名单/限时授权工具仍然保留以兼容旧流程，
+但不再用于限制 main。唯一保留的是运维边界：远端部署/重启/回滚仍走
+`ops_request → 批准 → ops_apply`，并遵守短脚本、PID 启停、日志重定向、配置/密钥
+规范路径等运维要求。
 
 ### 运维操作（部署/重启/回滚）
 

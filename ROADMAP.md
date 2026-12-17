@@ -3,6 +3,11 @@
 This project is 1.x stable. The priority remains a trustworthy workflow before a
 larger feature surface.
 
+## 1.19 — main full permissions
+
+- [x] Main gets full ACL, CLI, git (including force push), Orca and spawn permissions.
+- [x] Retain ops mutation boundary (`ops_request` → `ops_apply`) and command standards.
+
 ## 1.18 — workflow friction
 
 - [x] Async `ops_apply` + `ops_status` with live logs and evidence finalization.

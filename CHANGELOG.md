@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-16
+
+### Changed
+
+- **main 拥有与 user 相同的完整权限**（仅保留运维边界）：ACL 放开到所有 <root>/<repo> 文件；
+  Bash 允许 main 直接 `git commit`/`git push`/`git merge`（含 `--force`）与所有 CLI 子命令；
+  main 可直接操作 Orca、spawn 任意角色、跳过 hook 层的 blocking-question/intake 门禁。
+  远端部署/重启/回滚仍必须走 `ops_request` → 批准 → `ops_apply`，`evidence_run`/Bash 的远端变更仍被拒绝。
+  其他角色保持原有 ACL、消息阶梯和审批约束。
+- Legacy `markdown_allow` whitelist/grant tools remain accepted for compatibility but no longer restrict main.
+
 ## [1.18.0] - 2026-12-16
 
 ### Added
@@ -1150,7 +1161,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.18.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.16.0...v1.17.0

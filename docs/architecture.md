@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: current as of v1.18.0.
+> Status: current as of v1.19.0.
 
 `mpt-workflow` is a state layer over documents that already exist in a repo. It
 does not own the plan; it reads the plan, derives state, enforces role-scoped
@@ -188,22 +188,21 @@ Lane runtime state lives under `.workflow/runtime/orca/` and
 ## 4. Roles and ACL
 | Role | Address | Write scope |
 |---|---|---|
-| `main` | `main` | umbrella `docs/**`, `CLAUDE.md`, and repo `PLAN.md`/`TODO-*.md`/`docs/**`; extra Markdown via `main_markdown_allow` or an approved write grant; no source |
+| `main` | `main` | everything: full ACL like `user` (source, tests, docs, root config, enforcement files); ops mutations still go through ops approval |
 | `plan` | `plan@repo` | the bound repo's `PLAN.md`, `TODO-*.md`, `docs/**` (including decisions/proposals/architecture/contracts), `MS-*/**`; no source, no other repos |
 | `todo` | `todo@repo` | the bound repo except `PLAN.md`/`TODO-*.md`, evidence and high-level docs (`docs/decisions/**`, `docs/proposals/**`, `docs/architecture.md`, `docs/contracts/**`); no umbrella |
 | `ops` | `ops@repo` or `ops@repo/Mn` | the bound ops repo including `PLAN.md`/`TODO-*.md`, docs and source; no umbrella; cannot accept its own milestones; milestone suffix identifies a parallel ops run |
 | `test` | `test@repo` | tests/test data (`tests/**`, `*_test`, `*.test`, `spec/**`, fixtures); the handoff is written by the tool, not by direct edit; no source, no other docs, no PLAN/TODO status, no self-accept |
 | `user` | `user` | everything |
 
-`main` may write additional Markdown in a component repo when the repo-relative
-path matches `main_markdown_allow`, or after an approved `markdown_allow`
-write grant (30-minute window, exact paths). Whitelist changes are themselves
-approved requests; the tool writes `program.yaml`, and the config diff still
-appears in the next umbrella commit. `main` may also edit `program.yaml`
-directly (repos/phases/contracts); the change still needs a root commit
-approval. `.git/**`, `.claude/**`, `.mcp.json`,
-`.workflow/**`, `docs/agent-questions.md` and `docs/evidence/**` stay refused
-even when a whitelist glob matches.
+`main` has full filesystem access (same as `user`) and full CLI/git/Orca
+permissions; the legacy `main_markdown_allow` whitelist and write grants remain
+accepted for compatibility but no longer gate `main`. Other agent roles keep
+their scoped ACLs; `.claude/**`, `.mcp.json`, `.workflow/runtime/**`,
+`.git/**`, `docs/agent-questions.md` and `docs/evidence/**` remain denied for
+non-main roles. The only retained boundary for `main` is ops safety: remote
+mutations still route through `ops_request`/`ops_apply` and the ops command
+guard.
 
 Paths inside **any** configured repo are normalised relative to that repo, so a
 rule is repo-relative for all repos, not just the bound one. Deny rules win over
@@ -214,9 +213,11 @@ Agent roles are also denied `.claude/**`, `.mcp.json`, `.workflow/runtime/**`,
 through the guarded path. The MCP process seeds its role/repo from
 `WF_ROLE`/`WF_REPO` (or `bootstrap`), requires `plan`/`todo` to stay inside the
 bound repo, and the hooks fail closed on an invalid role or malformed config.
-Agent Bash `git commit`/`git push` and CLI `approve`/`commit` are refused; an
-agent commits through the MCP tool after main/user approval (main routinely
-self-approves; user handles exceptions).
+Agent Bash `git commit`/`git push` and CLI `approve`/`commit` are refused for
+non-main roles; those agents commit through the MCP tool after main/user
+approval. `main` has full permissions and may run git commit/merge/push
+(including force) and any CLI directly. The ops boundary still applies to
+`main`.
 
 On Orca, messages and questions follow the **strict** ladder:
 `todo`/`test -> plan@same-repo`, `plan -> main` or `todo`/`test@same-repo`,
