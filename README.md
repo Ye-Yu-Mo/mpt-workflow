@@ -524,6 +524,18 @@ ops directly, and `incident_close` is refused until
 rollback and follow-up. See
 [docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md).
 
+**Timeboxes.** A superior can assign a subordinate a task window with
+checkpoints and deadline escalations: `user -> main -> plan/ops -> todo/test`.
+`timebox_assign(to, title, window_min, checkpoints_min?, start_at?)` creates the
+box and messages the owner; `timebox-tick` (or the dashboard's built-in 2s tick)
+sends checkpoint, near-deadline and overdue reminders/escalations through the
+normal inbox + Orca delivery. The owner reports with `timebox_checkin`; if the
+work will run long, it calls `timebox_request_extension(minutes, reason)` and
+its assigner (or a higher agent/user) approves with
+`timebox_approve_extension` or uses `timebox_extend` directly. Web actions in
+the dashboard's 时间盒 panel (cards + Gantt view) map one-to-one to these MCP
+tools. See [docs/timebox.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/timebox.md).
+
 ## Claude Code skills
 
 The repository ships a Claude Code plugin with role playbooks:
@@ -707,6 +719,9 @@ leases (the current session is kept).
 | `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once (long runs return `running`) |
 | `ops_status` | todo, ops, main, user | live job state, log tail and evidence path for an ops run |
 | `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
+| `timebox_assign` / `timebox_status` | all (authority enforced) | assign superior→subordinate time windows; list/show timeboxes |
+| `timebox_checkin` / `timebox_request_extension` | owner | report progress; ask the assigner for more time |
+| `timebox_approve_extension` / `timebox_extend` / `timebox_push` / `timebox_done` / `timebox_cancel` | assigner/supervisor/main | approve direct extend, nudge, finish or cancel timeboxes |
 | `phase_update` | main, user | update phase status; repos advance in parallel |
 | `send_message` / `inbox` / `read_message` / `ack_message` | all (ACL) | targeted messages; delivered through Orca when available |
 | `wait_message` | all | long-poll for the next message (not used in Orca mode) |
@@ -761,7 +776,7 @@ Read [SECURITY.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/SECURITY.m
 
 ```
 src/core/     parsing, state machine, ACL, git, evidence, approvals, messages
-src/mcp/      MCP server (42 tools)
+src/mcp/      MCP server (52 tools)
 src/web/      HTTP API + single-page dashboard
 src/cli.ts    init / status / doctor / web / mcp / hook / inbox / send ...
 tests/        node:test suites (incl. real examples + MCP stdio)

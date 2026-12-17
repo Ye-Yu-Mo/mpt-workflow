@@ -64,6 +64,15 @@ output is human-facing and may be reworded; agents must not parse it.
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo`, `wait_ms` |
 | `ops_status` | `todo`, `ops`, `main`, `user` | `approval`, `tail_lines` |
 | `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
+| `timebox_assign` | all (authority enforced) | `to`, `title`, `window_min`, `checkpoints_min`, `description`, `start_at`, `on_miss` |
+| `timebox_status` | all | `id`, `all` |
+| `timebox_checkin` | all (owner) | `id`, `note`, `eta_min` |
+| `timebox_request_extension` | all (owner) | `id`, `minutes`, `reason` |
+| `timebox_approve_extension` | all (assigner/superior) | `id`, `approved`, `note` |
+| `timebox_extend` | all (assigner/superior) | `id`, `minutes`, `reason` |
+| `timebox_push` | all (supervisor/main) | `id`, `note` |
+| `timebox_done` | all (owner/supervisor) | `id`, `note` |
+| `timebox_cancel` | all (supervisor/user) | `id`, `reason` |
 | `phase_update` | `main`, `user` | `phase`, `status`, `accept_previous` |
 | `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note`, `environment` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
@@ -183,6 +192,15 @@ require `ops_request` → `ops_apply`, and ops command conventions apply. Legacy
 `main_markdown_allow`/grant tools remain accepted but no longer restrict
 `main`.
 
+Timeboxes (1.20, additive): `timebox_*` MCP tools add superior→subordinate
+time windows with checkpoints, deadline warnings, overdue escalation,
+owner check-ins and extension requests/approval. Assignment hierarchy is
+`user → main → plan/ops → todo/test` (user may target any agent); the owner
+asks the assigner for an extension and the assigner/superior approves. Web
+dashboard actions call the same workflow operations; `mpt-workflow
+timebox-tick` (or the dashboard's built-in tick) drives automatic pushes.
+See `docs/timebox.md`.
+
 - `root` is runtime state, not configuration; it is not written back.
 - Unknown keys and hand-written comments are preserved on mutation.
 - `program.yaml` stays tracked by git.
@@ -236,7 +254,7 @@ Commands, positional arguments and flags are frozen:
 `init`, `status`, `next`, `doctor`, `migrate`, `gc`, `questions`, `answer`,
 `inbox`, `read`, `ack`, `send`, `wait`, `watch`, `escalate`, `presence`,
 `approve`, `cancel`, `approvals`, `ops-list`, `ops-approve`, `ops-run`,
-`ops-status`, `ops-cancel`,
+`ops-status`, `ops-cancel`, `timebox-list`, `timebox-tick`,
 `commit`, `role`, `orca` (`orca status`, `orca stop`,
 `orca lane list|merge|release`), `agent-setup`, `acl`, `web`, `mcp`, `hook`, `demo`, `version`,
 `help`.

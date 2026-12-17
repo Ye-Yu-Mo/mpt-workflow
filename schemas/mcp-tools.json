@@ -1300,6 +1300,283 @@
         }
       }
     },
+    "timebox_approve_extension": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "approved": {
+            "type": "boolean",
+            "description": "true=批准，false=拒绝"
+          },
+          "note": {
+            "description": "给下级的说明/理由",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "approved"
+        ]
+      }
+    },
+    "timebox_assign": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "被指派的 agent：main / plan@repo / ops@repo[/Mn] / todo@repo[/Mn] / test@repo[/Mn]"
+          },
+          "title": {
+            "type": "string",
+            "description": "时间盒标题/任务说明"
+          },
+          "window_min": {
+            "type": "number",
+            "description": "时间窗口（分钟，可小数；上限 1440）"
+          },
+          "checkpoints_min": {
+            "description": "检查点（从开始算的分钟偏移）；省略默认 25%/50%/75%",
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "start_at": {
+            "description": "ISO 开始时间；省略为立即开始，可排未来窗口",
+            "type": "string"
+          },
+          "on_miss": {
+            "description": "默认 push_then_escalate；none 关闭自动推送",
+            "type": "string",
+            "enum": [
+              "push_then_escalate",
+              "none"
+            ]
+          }
+        },
+        "required": [
+          "to",
+          "title",
+          "window_min"
+        ]
+      }
+    },
+    "timebox_cancel": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "timebox_checkin": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "note": {
+            "type": "string",
+            "description": "当前进度/卡点"
+          },
+          "eta_min": {
+            "description": "预计还需多少分钟",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "note"
+        ]
+      }
+    },
+    "timebox_done": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "timebox_extend": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "minutes": {
+            "type": "number",
+            "description": "增加多少分钟"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "minutes"
+        ]
+      }
+    },
+    "timebox_push": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "note": {
+            "description": "催促内容",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "timebox_request_extension": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "时间盒 id"
+          },
+          "minutes": {
+            "type": "number",
+            "description": "申请延长的分钟数"
+          },
+          "reason": {
+            "type": "string",
+            "description": "为什么需要延长"
+          }
+        },
+        "required": [
+          "id",
+          "minutes",
+          "reason"
+        ]
+      }
+    },
+    "timebox_status": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "时间盒 id 或唯一前缀",
+            "type": "string"
+          },
+          "all": {
+            "description": "包含 done/canceled",
+            "type": "boolean"
+          }
+        }
+      }
+    },
     "wait_message": {
       "roles": [
         "main",

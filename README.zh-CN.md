@@ -448,6 +448,16 @@ parallel_reason="...")`（CLI: `mpt-workflow ops-approve <id> --confirm-parallel
 回滚和后续。详见
 [docs/incidents.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/incidents.md)。
 
+**时间盒（timebox）。** 上级可以给下级划定任务时间窗口、检查点和超时升级链：
+`user → main → plan/ops → todo/test`。`timebox_assign(to, title, window_min,
+checkpoints_min?, start_at?)` 创建时间盒并通知 owner；`timebox-tick`（或看板内置的
+2 秒 tick）通过普通 inbox + Orca 投递检查点/临近截止/超时提醒与升级。owner 用
+`timebox_checkin` 回报；预期任务会超长时用 `timebox_request_extension(minutes,
+reason)` 向上级申请，由 assigner（或更高层/user）调用
+`timebox_approve_extension` 批准，或直接 `timebox_extend`。看板「时间盒」面板（卡片 +
+甘特图）上的每个操作都对应同名 MCP 工具，main 都可以调用。详见
+[docs/timebox.md](https://github.com/Ye-Yu-Mo/mpt-workflow/blob/main/docs/timebox.md)。
+
 ## Claude Code skills
 
 仓库自带 Claude Code plugin，包含 `mpt-main-intake`、`mpt-milestone-loop`、
@@ -513,6 +523,9 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作（长任务返回 running，不阻塞） |
 | `ops_status` | todo/ops/main/user | 查看运维执行状态、日志尾部和证据路径 |
 | `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
+| `timebox_assign` / `timebox_status` | 全部（内部校验上下级） | 上级给下级指派时间窗口/检查点；查看时间盒 |
+| `timebox_checkin` / `timebox_request_extension` | owner | 回报进度；预期超长向上级申请延期 |
+| `timebox_approve_extension` / `timebox_extend` / `timebox_push` / `timebox_done` / `timebox_cancel` | assigner/上级/main | 批准/直接延期、催办、完成或取消时间盒 |
 | `phase_update` | main/user | 更新阶段状态；仓库之间无锁，可并行开发 |
 | `send_message` / `inbox` / `read_message` / `ack_message` | 全部（按 ACL） | agent 之间的 alert；Orca 可用时直达邮箱 |
 | `wait_message` | 全部 | 长轮询等新消息（30–120s；Orca 模式下不要用） |

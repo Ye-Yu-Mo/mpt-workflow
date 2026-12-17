@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { checkAcl } from './acl.js';
-import { type Actor, actorKey, sessionTitle } from './actors.js';
+import { type Actor, actorKey, sameActor, sessionTitle } from './actors.js';
 import {
   gitMutationReason,
   opsMutationMessage,
@@ -187,6 +187,20 @@ import {
   withLock,
   writeApproval,
 } from './state.js';
+import {
+  canAssignTimebox,
+  canCheckinTimebox,
+  canCloseTimebox,
+  canManageTimebox,
+  formatDurationMs,
+  newTimeboxId,
+  parseTimeboxTarget,
+  type Timebox,
+  TimeboxStore,
+  type TimeboxView,
+  timeboxNearThresholdMs,
+  timeboxView,
+} from './timeboxes.js';
 import type {
   AgentBinding,
   DoctorFinding,
@@ -309,6 +323,7 @@ export class Workflow {
   cfg: ProgramConfig;
   readonly lanes: LaneStore;
   readonly orcaAgents: OrcaAgentRegistry;
+  readonly timeboxes: TimeboxStore;
   private _msgs?: MessageStore;
   private cfgMtimeMs = 0;
   private cfgSize = 0;
@@ -329,6 +344,7 @@ export class Workflow {
     this.cfg = loaded;
     this.lanes = new LaneStore(this.root);
     this.orcaAgents = new OrcaAgentRegistry(this.root, this.cfg.orca);
+    this.timeboxes = new TimeboxStore(this.root);
     this.trackConfigState();
   }
 
@@ -5549,6 +5565,689 @@ export class Workflow {
     const outputTail = logAbs ? readTailBytes(logAbs, opts.tailBytes ?? 4000) : '';
     const fresh = resolveOpsApproval(this.root, a.id) ?? a;
     return { approval: fresh, state, job, logFile: logRel, outputTail };
+  }
+
+  /* ----------------------------- timeboxes ---------------------------- */
+
+  private cleanTimeboxActor(actor: Actor): Actor {
+    if (actor.role === 'main' || actor.role === 'user') return { role: actor.role };
+    return actor.lane
+      ? { role: actor.role, repo: actor.repo, lane: actor.lane }
+      : { role: actor.role, repo: actor.repo };
+  }
+
+  private validateTimeboxTargetRole(target: Actor): void {
+    if (!target.repo) return;
+    this.repoRef(target.repo);
+    if (target.role === 'ops' && !this.repoIsOps(target.repo)) {
+      throw new Error(`ops 时间盒只能绑定 ops/infra 仓；${target.repo} 不是`);
+    }
+    if (target.role !== 'ops' && this.repoIsOps(target.repo)) {
+      throw new Error(`${target.repo} 是 ops 仓；时间盒只能指派给 ops`);
+    }
+  }
+
+  private mutateTimebox<T>(idOrPrefix: string, fn: (tb: Timebox, now: number) => T): T {
+    const initial = this.timeboxes.get(idOrPrefix);
+    if (!initial) throw new Error(`timebox ${idOrPrefix} 不存在`);
+    return withLock(this.root, `timebox-${initial.id}`, () => {
+      const tb = this.timeboxes.get(initial.id);
+      if (!tb) throw new Error(`timebox ${initial.id} 不存在`);
+      return fn(tb, Date.now());
+    });
+  }
+
+  private notifyTimebox(
+    to: Actor,
+    tb: Timebox,
+    subject: string,
+    body: string,
+    kind: string,
+    idempotencyKey: string,
+  ): string | undefined {
+    if (to.role === 'user' || to.role === 'system') return undefined;
+    try {
+      const { message } = this.msgs.send({
+        from: { role: 'system' },
+        to,
+        kind: 'alert',
+        subject,
+        body,
+        refs: { timebox_id: tb.id, timebox_kind: kind },
+        auto: true,
+        idempotency_key: idempotencyKey,
+        repo: to.repo,
+      });
+      this.deliverMessage(message);
+      logEvent(this.root, {
+        role: 'system',
+        tool: 'timebox_push',
+        repo: to.repo,
+        ok: true,
+        detail: { timebox: tb.id, kind, to: actorKey(to), message: message.id },
+      });
+      return message.id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  assignTimebox(input: {
+    caller: Actor;
+    title: string;
+    to: string;
+    windowMin: number;
+    checkpointsMin?: number[];
+    description?: string;
+    startAt?: string;
+    onMiss?: 'push_then_escalate' | 'none';
+  }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    const target = parseTimeboxTarget(input.to);
+    this.validateTimeboxTargetRole(target);
+    const allowed = canAssignTimebox(caller, target);
+    if (!allowed.ok) throw new Error(allowed.reason ?? '没有指派时间盒的权限');
+    const title = String(input.title || '').trim();
+    if (!title) throw new Error('timebox title 不能为空');
+    if (title.length > 160) throw new Error('timebox title 过长（上限 160 字符）');
+    const windowMin = Number(input.windowMin);
+    if (!Number.isFinite(windowMin) || windowMin <= 0) {
+      throw new Error('window_min 必须是正数');
+    }
+    if (windowMin > 1440) throw new Error('window_min 上限 1440 分钟（24 小时）');
+    const windowSec = Math.round(windowMin * 60);
+    if (windowSec < 1) throw new Error('时间窗口至少 1 秒');
+    const now = Date.now();
+    let startMs = now;
+    if (input.startAt !== undefined && String(input.startAt).trim() !== '') {
+      const parsed = Date.parse(String(input.startAt));
+      if (!Number.isFinite(parsed)) throw new Error(`无效的 start_at: ${input.startAt}`);
+      startMs = parsed;
+    }
+    let checkpointsSec: number[];
+    if (input.checkpointsMin === undefined) {
+      checkpointsSec = [0.25, 0.5, 0.75].map((f) => Math.round(windowSec * f));
+    } else {
+      if (!Array.isArray(input.checkpointsMin)) throw new Error('checkpoints_min 必须是数字数组');
+      if (input.checkpointsMin.length > 20) throw new Error('checkpoints_min 最多 20 个');
+      const values = input.checkpointsMin.map((x) => Number(x));
+      if (values.some((x) => !Number.isFinite(x) || x <= 0)) {
+        throw new Error('checkpoints_min 必须是正数');
+      }
+      if (values.some((x) => x * 60 > windowSec)) {
+        throw new Error('checkpoints_min 不能超过窗口长度');
+      }
+      checkpointsSec = [...new Set(values.map((x) => Math.round(x * 60)))].sort((a, b) => a - b);
+    }
+    const onMiss = input.onMiss === 'none' ? 'none' : 'push_then_escalate';
+    const tb: Timebox = {
+      id: newTimeboxId(),
+      title,
+      description: input.description?.trim() || undefined,
+      assigner: caller,
+      owner: target,
+      created_at: new Date(now).toISOString(),
+      start_at: new Date(startMs).toISOString(),
+      due_at: new Date(startMs + windowSec * 1000).toISOString(),
+      window_sec: windowSec,
+      checkpoints_sec: checkpointsSec,
+      checkpoint_notified_at: checkpointsSec.map(() => null),
+      status: 'active',
+      extension_request: null,
+      extensions: [],
+      pushes: [],
+      checkins: [],
+      last_checkin: null,
+      on_miss: onMiss,
+    };
+    const messageId = this.notifyTimebox(
+      target,
+      tb,
+      `[timebox] ${title}：窗口 ${windowMin} 分钟`,
+      `${actorKey(caller)} 指派给你：${title}\n窗口 ${windowMin} 分钟，截止 ${tb.due_at}` +
+        (checkpointsSec.length
+          ? `\n检查点：${checkpointsSec.map((s) => formatDurationMs(s * 1000)).join(', ')}`
+          : '') +
+        '\n预计会超长时，用 timebox_request_extension 向上级申请延期。',
+      'assigned',
+      `timebox:${tb.id}:assigned`,
+    );
+    tb.pushes.push({
+      at: tb.created_at,
+      kind: 'assigned',
+      text: `${actorKey(caller)} 指派给 ${actorKey(target)} · 窗口 ${windowMin} 分钟`,
+      by: caller,
+      message_id: messageId,
+    });
+    this.timeboxes.save(tb);
+    logEvent(this.root, {
+      role: caller.role,
+      tool: 'timebox_assign',
+      repo: target.repo,
+      ok: true,
+      detail: {
+        timebox: tb.id,
+        assigner: actorKey(caller),
+        owner: actorKey(target),
+        due_at: tb.due_at,
+      },
+    });
+    return timeboxView(tb, now);
+  }
+
+  listTimeboxes(opts: { all?: boolean } = {}): TimeboxView[] {
+    const now = Date.now();
+    const views = this.timeboxes.list().map((tb) => timeboxView(tb, now));
+    return opts.all ? views : views.filter((tb) => tb.status === 'active');
+  }
+
+  getTimebox(idOrPrefix: string): TimeboxView {
+    const tb = this.timeboxes.get(idOrPrefix);
+    if (!tb) throw new Error(`timebox ${idOrPrefix} 不存在`);
+    return timeboxView(tb);
+  }
+
+  private timeboxActorError(caller: Actor, tb: Timebox, what: string): Error {
+    return new Error(
+      `角色 ${actorKey(caller)} 不能${what} timebox ${tb.id}（owner ${actorKey(tb.owner)}，assigner ${actorKey(tb.assigner)}）`,
+    );
+  }
+
+  checkinTimebox(input: { id: string; caller: Actor; note: string; etaMin?: number }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!canCheckinTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '回报');
+      const note = String(input.note || '').trim();
+      if (!note) throw new Error('checkin note 不能为空');
+      if (note.length > 2000) throw new Error('checkin note 过长（上限 2000 字符）');
+      let etaMin: number | undefined;
+      if (input.etaMin !== undefined) {
+        etaMin = Number(input.etaMin);
+        if (!Number.isFinite(etaMin) || etaMin < 0) throw new Error('eta_min 必须是非负数字');
+      }
+      const nowIso = isoNow();
+      const checkin = {
+        at: nowIso,
+        by: caller,
+        note,
+        ...(etaMin !== undefined ? { eta_min: etaMin } : {}),
+      };
+      tb.checkins.push(checkin);
+      tb.last_checkin = checkin;
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'checkin',
+        text: `${actorKey(caller)} 回报：${note}${etaMin !== undefined ? `（预计还需 ${etaMin} 分钟）` : ''}`,
+        by: caller,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_checkin',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, eta_min: etaMin },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  requestTimeboxExtension(input: {
+    id: string;
+    caller: Actor;
+    minutes: number;
+    reason: string;
+  }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!sameActor(caller, tb.owner)) {
+        throw new Error(`只有 owner ${actorKey(tb.owner)} 可以申请延期；当前 ${actorKey(caller)}`);
+      }
+      if (tb.extension_request) throw new Error(`timebox ${tb.id} 已有待审批的延期申请`);
+      const minutes = Number(input.minutes);
+      if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('延期 minutes 必须是正数');
+      if (minutes > 1440) throw new Error('延期 minutes 上限 1440 分钟');
+      const reason = String(input.reason || '').trim();
+      if (!reason) throw new Error('申请延期必须说明原因');
+      if (reason.length > 500) throw new Error('延期原因过长（上限 500 字符）');
+      const nowIso = isoNow();
+      const req: Timebox['extension_request'] = {
+        minutes,
+        reason,
+        requested_at: nowIso,
+        requested_by: caller,
+      };
+      tb.extension_request = req;
+      let messageId: string | undefined;
+      if (tb.assigner.role !== 'user' && !sameActor(tb.assigner, tb.owner)) {
+        messageId = this.notifyTimebox(
+          tb.assigner,
+          tb,
+          `[timebox] ${actorKey(tb.owner)} 申请延期 +${minutes} 分钟：${tb.title}`,
+          `原因：${reason}\n当前截止：${tb.due_at}\n用 timebox_approve_extension(id="${tb.id}", approved=true/false) 处理；或在前端看板操作。`,
+          'extension_request',
+          `timebox:${tb.id}:extreq:${nowIso}`,
+        );
+      }
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'extension_request',
+        text: `${actorKey(caller)} 申请延期 +${minutes} 分钟：${reason}`,
+        by: caller,
+        message_id: messageId,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_request_extension',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, minutes, assigner: actorKey(tb.assigner) },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  private resetTimeboxThresholds(tb: Timebox, nowMs: number): void {
+    tb.near_notified_at = undefined;
+    tb.overdue_notified_at = undefined;
+    const due = Date.parse(tb.due_at);
+    if (!Number.isFinite(due)) return;
+    const remaining = due - nowMs;
+    const nowIso = new Date(nowMs).toISOString();
+    if (remaining <= 0) {
+      tb.near_notified_at = nowIso;
+      tb.overdue_notified_at = nowIso;
+    } else if (remaining <= timeboxNearThresholdMs(tb)) {
+      tb.near_notified_at = nowIso;
+    }
+  }
+
+  approveTimeboxExtension(input: {
+    id: string;
+    caller: Actor;
+    approved: boolean;
+    note?: string;
+  }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!canManageTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '审批延期');
+      const req = tb.extension_request;
+      if (!req) throw new Error(`timebox ${tb.id} 没有待审批的延期申请`);
+      const nowIso = isoNow();
+      const note = String(input.note || '').trim();
+      if (!input.approved) {
+        tb.extension_request = null;
+        const text = note || '延期申请未批准，请按原时间窗口完成并回报卡点';
+        const messageId = this.notifyTimebox(
+          tb.owner,
+          tb,
+          `[timebox] 延期申请被拒绝：${tb.title}`,
+          `${actorKey(caller)} 拒绝了 +${req.minutes} 分钟延期申请。${text}\n当前截止：${tb.due_at}`,
+          'extension_denied',
+          `timebox:${tb.id}:extdeny:${req.requested_at}`,
+        );
+        tb.pushes.push({
+          at: nowIso,
+          kind: 'extension_denied',
+          text: `${actorKey(caller)} 拒绝延期 +${req.minutes} 分钟${note ? `：${note}` : ''}`,
+          by: caller,
+          message_id: messageId,
+        });
+        this.timeboxes.save(tb);
+        logEvent(this.root, {
+          role: caller.role,
+          tool: 'timebox_approve_extension',
+          repo: tb.owner.repo,
+          ok: true,
+          detail: { timebox: tb.id, approved: false, minutes: req.minutes },
+        });
+        return timeboxView(tb, now);
+      }
+      const dueMs = Date.parse(tb.due_at);
+      const addMs = Math.round(req.minutes * 60 * 1000);
+      tb.due_at = new Date((Number.isFinite(dueMs) ? dueMs : now) + addMs).toISOString();
+      tb.window_sec += Math.round(req.minutes * 60);
+      tb.extensions.push({
+        minutes: req.minutes,
+        reason: req.reason,
+        at: nowIso,
+        by: caller,
+        source: 'approval',
+      });
+      tb.extension_request = null;
+      this.resetTimeboxThresholds(tb, now);
+      const messageId = this.notifyTimebox(
+        tb.owner,
+        tb,
+        `[timebox] 延期已批准 +${req.minutes} 分钟：${tb.title}`,
+        `${actorKey(caller)} 批准了 +${req.minutes} 分钟延期。新截止：${tb.due_at}`,
+        'extension_approved',
+        `timebox:${tb.id}:extapprove:${req.requested_at}`,
+      );
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'extension_approved',
+        text: `${actorKey(caller)} 批准延期 +${req.minutes} 分钟 → 新截止 ${tb.due_at}`,
+        by: caller,
+        message_id: messageId,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_approve_extension',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, approved: true, minutes: req.minutes, due_at: tb.due_at },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  extendTimebox(input: {
+    id: string;
+    caller: Actor;
+    minutes: number;
+    reason?: string;
+  }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!canManageTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '延长');
+      const minutes = Number(input.minutes);
+      if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('延期 minutes 必须是正数');
+      if (minutes > 1440) throw new Error('延期 minutes 上限 1440 分钟');
+      const nowIso = isoNow();
+      const dueMs = Date.parse(tb.due_at);
+      tb.due_at = new Date(
+        (Number.isFinite(dueMs) ? dueMs : now) + Math.round(minutes * 60 * 1000),
+      ).toISOString();
+      tb.window_sec += Math.round(minutes * 60);
+      tb.extension_request = null;
+      const reason = input.reason?.trim() || undefined;
+      tb.extensions.push({ minutes, reason, at: nowIso, by: caller, source: 'direct' });
+      this.resetTimeboxThresholds(tb, now);
+      const messageId = this.notifyTimebox(
+        tb.owner,
+        tb,
+        `[timebox] 上级延长窗口 +${minutes} 分钟：${tb.title}`,
+        `${actorKey(caller)} 把窗口延长了 +${minutes} 分钟。新截止：${tb.due_at}${reason ? `\n原因：${reason}` : ''}`,
+        'extended',
+        `timebox:${tb.id}:extend:${nowIso}`,
+      );
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'extended',
+        text: `${actorKey(caller)} 延长窗口 +${minutes} 分钟 → 新截止 ${tb.due_at}`,
+        by: caller,
+        message_id: messageId,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_extend',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, minutes, due_at: tb.due_at },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  pushTimebox(input: { id: string; caller: Actor; note?: string }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!canManageTimebox(caller, tb) && caller.role !== 'main' && !sameActor(caller, tb.owner)) {
+        throw this.timeboxActorError(caller, tb, '催办');
+      }
+      const note = input.note?.trim() || '请回报当前进度、卡点和预计完成时间';
+      const nowIso = isoNow();
+      const messageId = this.notifyTimebox(
+        tb.owner,
+        tb,
+        `[timebox] 请回报进度：${tb.title}`,
+        `${actorKey(caller)} 催办：${note}\n当前截止：${tb.due_at}`,
+        'manual',
+        `timebox:${tb.id}:manual:${nowIso}`,
+      );
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'manual',
+        text: `${actorKey(caller)} 催办：${note}`,
+        by: caller,
+        message_id: messageId,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_push',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, note, message: messageId },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  doneTimebox(input: { id: string; caller: Actor; note?: string }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!canCloseTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '完成');
+      const nowIso = isoNow();
+      const startMs = Date.parse(tb.start_at);
+      const dueMs = Date.parse(tb.due_at);
+      tb.status = 'done';
+      tb.outcome = 'done';
+      tb.completed_at = nowIso;
+      tb.extension_request = null;
+      const elapsedMs = Number.isFinite(startMs) ? Math.max(0, now - startMs) : 0;
+      tb.used_sec = Math.round(Math.min(elapsedMs, Math.max(0, tb.window_sec * 1000)) / 1000);
+      tb.early_sec = Number.isFinite(dueMs) ? Math.round(Math.max(0, dueMs - now) / 1000) : 0;
+      const note = input.note?.trim();
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'done',
+        text: `${actorKey(caller)} 标记完成${note ? `：${note}` : ''}`,
+        by: caller,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_done',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, used_sec: tb.used_sec, early_sec: tb.early_sec },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  cancelTimebox(input: { id: string; caller: Actor; reason?: string }): TimeboxView {
+    const caller = this.cleanTimeboxActor(input.caller);
+    return this.mutateTimebox(input.id, (tb, now) => {
+      if (tb.status !== 'active') {
+        throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
+      }
+      if (!canCloseTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '取消');
+      const nowIso = isoNow();
+      const reason = input.reason?.trim() || undefined;
+      tb.status = 'canceled';
+      tb.outcome = 'canceled';
+      tb.completed_at = nowIso;
+      tb.extension_request = null;
+      const messageId = this.notifyTimebox(
+        tb.owner,
+        tb,
+        `[timebox] 已取消：${tb.title}`,
+        `${actorKey(caller)} 取消了该时间盒${reason ? `：${reason}` : ''}`,
+        'canceled',
+        `timebox:${tb.id}:cancel:${nowIso}`,
+      );
+      tb.pushes.push({
+        at: nowIso,
+        kind: 'canceled',
+        text: `${actorKey(caller)} 取消${reason ? `：${reason}` : ''}`,
+        by: caller,
+        message_id: messageId,
+      });
+      this.timeboxes.save(tb);
+      logEvent(this.root, {
+        role: caller.role,
+        tool: 'timebox_cancel',
+        repo: tb.owner.repo,
+        ok: true,
+        detail: { timebox: tb.id, reason },
+      });
+      return timeboxView(tb, now);
+    });
+  }
+
+  /**
+   * Advance timeboxes: fire checkpoint/near-deadline/overdue reminders.
+   * Idempotent per checkpoint/deadline; safe to call from web server or cron.
+   */
+  tickTimeboxes(now = Date.now()): { changed: string[]; pushed: number } {
+    const changed: string[] = [];
+    let pushed = 0;
+    for (const initial of this.timeboxes.list()) {
+      if (initial.status !== 'active' || initial.on_miss === 'none') continue;
+      const startMs = Date.parse(initial.start_at);
+      if (startMs > now) continue;
+      let didChange = false;
+      try {
+        withLock(this.root, `timebox-tick-${initial.id}`, () => {
+          const tb = this.timeboxes.get(initial.id);
+          if (tb?.status !== 'active' || tb.on_miss === 'none') return;
+          const nowIso = new Date(now).toISOString();
+          const start = Date.parse(tb.start_at);
+          const due = Date.parse(tb.due_at);
+          if (!Number.isFinite(start) || !Number.isFinite(due)) return;
+          const remaining = due - now;
+          const elapsed = now - start;
+          let changedHere = false;
+
+          if (remaining > 0) {
+            for (let i = 0; i < tb.checkpoints_sec.length; i++) {
+              if (tb.checkpoint_notified_at[i]) continue;
+              const cpMs = tb.checkpoints_sec[i] * 1000;
+              if (cpMs < 0 || cpMs > tb.window_sec * 1000) continue;
+              if (elapsed < cpMs) continue;
+              tb.checkpoint_notified_at[i] = nowIso;
+              const label = formatDurationMs(cpMs);
+              const messageId = this.notifyTimebox(
+                tb.owner,
+                tb,
+                `[timebox] 检查点 ${label} · ${tb.title}`,
+                `已用 ${label} / 窗口 ${formatDurationMs(tb.window_sec * 1000)}，剩余 ${formatDurationMs(remaining)}。\n请回报当前进度、卡点和预计完成时间（timebox_checkin）。`,
+                'checkpoint',
+                `timebox:${tb.id}:checkpoint:${i}`,
+              );
+              tb.pushes.push({
+                at: nowIso,
+                kind: 'checkpoint',
+                text: `检查点提醒 ${label} → ${actorKey(tb.owner)}（Orca escalation）`,
+                message_id: messageId,
+              });
+              changedHere = true;
+              pushed++;
+            }
+            if (!tb.near_notified_at && remaining <= timeboxNearThresholdMs(tb)) {
+              tb.near_notified_at = nowIso;
+              const messageId = this.notifyTimebox(
+                tb.owner,
+                tb,
+                `[timebox] 临近截止 · ${tb.title}`,
+                `还剩 ${formatDurationMs(remaining)}（截止 ${tb.due_at}）。请回报当前卡点和预计完成时间；如需延期请用 timebox_request_extension 向上级申请。`,
+                'near_deadline',
+                `timebox:${tb.id}:near:${tb.due_at}`,
+              );
+              tb.pushes.push({
+                at: nowIso,
+                kind: 'near_deadline',
+                text: `临近截止提醒：还剩 ${formatDurationMs(remaining)} → ${actorKey(tb.owner)}`,
+                message_id: messageId,
+              });
+              changedHere = true;
+              pushed++;
+            }
+          } else {
+            // Overdue: mark passed checkpoints so an extension doesn't replay them.
+            for (let i = 0; i < tb.checkpoints_sec.length; i++) {
+              if (!tb.checkpoint_notified_at[i]) {
+                tb.checkpoint_notified_at[i] = nowIso;
+                changedHere = true;
+              }
+            }
+            if (!tb.overdue_notified_at) {
+              tb.overdue_notified_at = nowIso;
+              const overdueText = formatDurationMs(-remaining);
+              const ownerMsg = this.notifyTimebox(
+                tb.owner,
+                tb,
+                `[timebox] 已超时 ${overdueText} · ${tb.title}`,
+                `时间盒已超时 ${overdueText}（原截止 ${tb.due_at}）。\n请立即用 timebox_checkin 回报卡点；如需延期用 timebox_request_extension 向上级申请。`,
+                'overdue',
+                `timebox:${tb.id}:overdue:${tb.due_at}`,
+              );
+              tb.pushes.push({
+                at: nowIso,
+                kind: 'overdue',
+                text: `超时 ${overdueText} → 提醒 ${actorKey(tb.owner)} 并升级给 ${actorKey(tb.assigner)}`,
+                message_id: ownerMsg,
+              });
+              if (tb.assigner.role !== 'user' && !sameActor(tb.assigner, tb.owner)) {
+                const escMsg = this.notifyTimebox(
+                  tb.assigner,
+                  tb,
+                  `[timebox] 超时升级 · ${actorKey(tb.owner)} · ${tb.title}`,
+                  `${actorKey(tb.owner)} 的时间盒已超时 ${overdueText}（原截止 ${tb.due_at}）。\n当前进度：${tb.last_checkin?.note ?? '尚无回报'}。\n可用 timebox_push / timebox_extend / timebox_cancel 处理。`,
+                  'overdue_escalation',
+                  `timebox:${tb.id}:overdue_esc:${tb.due_at}`,
+                );
+                if (escMsg) tb.pushes[tb.pushes.length - 1].message_id = ownerMsg ?? escMsg;
+              }
+              changedHere = true;
+              pushed++;
+            }
+          }
+          if (changedHere) {
+            tb.updated_at = nowIso;
+            this.timeboxes.save(tb);
+            changed.push(tb.id);
+            didChange = true;
+          }
+        });
+      } catch {
+        /* a concurrent lock/data issue must not abort other timeboxes */
+      }
+      if (didChange) {
+        logEvent(this.root, {
+          role: 'system',
+          tool: 'timebox_tick',
+          repo: initial.owner.repo,
+          ok: true,
+          detail: { timebox: initial.id },
+        });
+      }
+    }
+    return { changed, pushed };
   }
 
   /* ----------------------------- doctor ------------------------------ */
