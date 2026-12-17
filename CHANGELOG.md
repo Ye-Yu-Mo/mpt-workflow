@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.20.1] - 2026-12-17
+
+### Fixed
+
+- **Timebox QA fixes**:
+  - tick and all timebox mutations now share the same per-timebox lock
+    (`timebox-<id>`), preventing lost check-ins/extensions/done/cancel under
+    concurrent tick and MCP/Web operations.
+  - repo-level targets (`todo@repo`, `test@repo`, `ops@repo`) now accept
+    lane-bound owners (`role@repo/Mn`), plan actors canonicalize to
+    `plan@repo` even from lane worktrees, and notifications fan out to bound
+    lane mailboxes.
+  - owners can no longer cancel or push their own timebox (supervisor/user
+    only); `timebox_done` remains available to owners.
+  - extensions approved after the deadline now start from `now` (never a past
+    due date); extensions reset near/overdue reminder flags so the new deadline
+    gets fresh reminders.
+  - reject invalid/over-long inputs before writing (description 2000, notes
+    1000, reasons 500, check-in notes 2000), normalize newlines in titles,
+    validate `on_miss`, reject checkpoint offsets at/after the deadline and
+    dedupe/default-filter short-window checkpoints; cap `early_sec`.
+  - Web `approve-extension` requires a strict boolean `approved`; timebox
+    API returns proper 400/404/409/400 for invalid/null bodies, unknown ids
+    and state conflicts; `on_miss` rejects unknown values.
+  - Dashboard: show description on cards, preserve expanded push logs/focus
+    during auto-refresh, disable action buttons while a request is in flight,
+    re-render on state transitions, keep Gantt now-line synchronized, wrap
+    long text at 375px, show scheduled elapsed as 0, separate canceled counts.
+  - CLI `timebox-tick` exits promptly on SIGINT/SIGTERM, rejects missing
+    `--interval` values, and corrupt `program.yaml` reports a parse/read
+    error instead of "not found".
+  - npm package now ships `docs/timebox.md` and `schemas/mcp-tools.json`.
+
 ## [1.20.0] - 2026-12-17
 
 ### Added
@@ -1184,7 +1217,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.0...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.1...HEAD
+[1.20.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.0...v1.20.1
 [1.20.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.19.0...v1.20.0
 [1.19.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.17.1...v1.18.0

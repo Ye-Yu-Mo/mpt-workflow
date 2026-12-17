@@ -451,7 +451,10 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .tb-card {
   background: var(--surface-1); border: 1px solid var(--grid); border-left: 3px solid var(--blue);
   border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  min-width: 0; overflow-wrap: anywhere; word-break: break-word;
 }
+.tb-card * { min-width: 0; }
+.tb-title, .tb-meta, .tb-note, .tb-checkin, .tb-push-line, .tb-push-line span, .tb-gantt-sub { overflow-wrap: anywhere; word-break: break-word; }
 .tb-card.tb-at-risk { border-left-color: var(--warning); }
 .tb-card.tb-overdue { border-left-color: var(--critical); }
 .tb-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
@@ -487,6 +490,7 @@ details.ms-detail[open] summary::before { content: "▾"; }
 .tb-checkin.tb-ext-req { border-color: color-mix(in srgb, var(--warning) 45%, var(--grid)); }
 .tb-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tb-actions .btn { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
+.tb-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
 .tb-push-count { margin-left: auto; font-size: 11px; color: var(--muted); }
 .tb-empty { padding: 10px 2px; color: var(--muted); font-size: 12.5px; }
 .tb-details { font-size: 11.5px; color: var(--muted); }
@@ -751,6 +755,7 @@ let opsData = null;
 let timeboxesData = [];
 let timeboxMode = storeGet('wf-tb-view') === 'gantt' ? 'gantt' : 'cards';
 let tbGanttRange = null;
+let tbRenderStates = new Map();
 const selectedApprovals = new Set();
 const selectedOps = new Set();
 const expandedContexts = new Set();
@@ -835,8 +840,10 @@ function ago(ts) {
 function isEditing() {
   if (openDetail || modalOpen) return true;
   if (document.querySelector('#relay details[open]')) return true;
+  if (document.querySelector('#timeboxes details[open]')) return true;
   const a = document.activeElement;
   if (a) {
+    if (a.closest && a.closest('#timeboxes')) return true;
     if (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') return true;
     if (a.tagName === 'INPUT') {
       const type = String(a.type || 'text').toLowerCase();
@@ -1039,7 +1046,7 @@ function tbCardHtml(t) {
         <div class="tb-meta">
           <span class="tb-owner">${esc(assigner)} →</span>
           <span class="tb-owner ${tbRoleClass(t.owner)}">${esc(owner)}</span>
-          <span>窗口 ${tbFmt(t.window_sec)} · 已用 <span data-tb-elapsed="${esc(t.id)}">${tbFmt((now - Date.parse(t.start_at)) / 1000)}</span></span>
+          <span>窗口 ${tbFmt(t.window_sec)} · 已用 <span data-tb-elapsed="${esc(t.id)}">${tbFmt(Math.max(0, (now - Date.parse(t.start_at)) / 1000))}</span></span>
         </div>
       </div>
       <div class="tb-count-wrap">
@@ -1047,6 +1054,7 @@ function tbCardHtml(t) {
         <span class="tb-state tb-state-${st}">${esc(tbStateLabel(st))}</span>
       </div>
     </div>
+    ${t.description ? `<div class="tb-note">${esc(t.description)}</div>` : ''}
     <div class="tb-bar-row">
       <div class="tb-bar">
         <div class="tb-bar-fill" data-tb-fill="${esc(t.id)}" style="width:${pct}%"></div>${ticks}
@@ -1060,50 +1068,52 @@ function tbCardHtml(t) {
   </article>`;
 }
 function tbGanttRangeFor(list, now) {
-  let minSec = 0;
-  let maxSec = 0;
+  let minMs = now;
+  let maxMs = now;
   for (const t of list) {
     const start = Date.parse(t.start_at);
     const due = Date.parse(t.due_at);
     if (!Number.isFinite(start) || !Number.isFinite(due)) continue;
-    minSec = Math.min(minSec, (start - now) / 1000);
-    maxSec = Math.max(maxSec, (due - now) / 1000);
+    minMs = Math.min(minMs, start);
+    maxMs = Math.max(maxMs, due);
   }
-  const pad = 120;
-  const span = Math.max(1200, maxSec - minSec + pad * 2);
-  const stepSec = span <= 5400 ? 600 : span <= 10800 ? 1200 : 1800;
-  const min = Math.floor((minSec - pad) / stepSec) * stepSec;
-  const max = Math.ceil((maxSec + pad) / stepSec) * stepSec;
-  return { minSec: min, maxSec: max, stepSec };
+  const padMs = 120 * 1000;
+  const spanMs = Math.max(1200 * 1000, maxMs - minMs + padMs * 2);
+  const stepSec = spanMs <= 5400 * 1000 ? 600 : spanMs <= 10800 * 1000 ? 1200 : 1800;
+  const stepMs = stepSec * 1000;
+  const min = Math.floor((minMs - padMs) / stepMs) * stepMs;
+  const max = Math.ceil((maxMs + padMs) / stepMs) * stepMs;
+  return { minMs: min, maxMs: max, stepSec };
 }
 function tbGanttHtml(list, now) {
   const range = tbGanttRangeFor(list, now);
   tbGanttRange = range;
-  const total = Math.max(1, range.maxSec - range.minSec);
-  const pos = (sec) => ((sec - range.minSec) / total) * 100;
-  const pct = (sec) => Math.min(100, Math.max(0, pos(sec)));
-  const intervals = Math.max(1, Math.round(total / range.stepSec));
+  const total = Math.max(1, range.maxMs - range.minMs);
+  const pos = (ms) => ((ms - range.minMs) / total) * 100;
+  const pct = (ms) => Math.min(100, Math.max(0, pos(ms)));
+  const stepMs = range.stepSec * 1000;
+  const intervals = Math.max(1, Math.round(total / stepMs));
   const ticks = [];
-  for (let s = range.minSec; s <= range.maxSec + 0.01; s += range.stepSec) ticks.push(s);
+  for (let ms = range.minMs; ms <= range.maxMs + 1; ms += stepMs) ticks.push(ms);
   const axis = `<div class="tb-gantt-axis-row"><div></div><div class="tb-gantt-axis" style="--intervals:${intervals}">
-    ${ticks.map((s) => {
-      const left = pos(s);
+    ${ticks.map((ms) => {
+      const left = pos(ms);
       const align = left < 4 ? 'transform:none;' : left > 96 ? 'transform:translateX(-100%);' : 'transform:translateX(-50%);';
-      const label = s === 0 ? '现在' : `${s > 0 ? '+' : ''}${Math.round(s / 60)}m`;
-      return `<span class="tb-gantt-tick-label ${s === 0 ? 'now' : ''}" style="left:${left}%;${align}">${label}</span>`;
+      const deltaMin = Math.round((ms - now) / 60000);
+      const isNow = Math.abs(ms - now) < 30 * 1000;
+      const label = isNow ? '现在' : `${deltaMin > 0 ? '+' : ''}${deltaMin}m`;
+      return `<span class="tb-gantt-tick-label ${isNow ? 'now' : ''}" style="left:${left}%;${align}">${label}</span>`;
     }).join('')}
   </div></div>`;
-  const nowPos = pos(0);
+  const nowPos = pct(now);
   const rank = { overdue: 0, at_risk: 1, active: 2, scheduled: 3 };
   const sorted = list.slice().sort((a, b) => (rank[tbState(a, now)] ?? 9) - (rank[tbState(b, now)] ?? 9));
   const rows = sorted.map((t) => {
     const st = tbState(t, now);
     const start = Date.parse(t.start_at);
     const due = Date.parse(t.due_at);
-    const startSec = (start - now) / 1000;
-    const endSec = (due - now) / 1000;
-    const left = pct(startSec);
-    const right = pct(endSec);
+    const left = pct(start);
+    const right = pct(due);
     const width = Math.max(0.8, right - left);
     const usedPct = tbPct(t, now);
     const cps = (t.checkpoints_sec || []).map((sec, i) => {
@@ -1118,7 +1128,7 @@ function tbGanttHtml(list, now) {
       </div>
       <div class="tb-gantt-track" style="--intervals:${intervals}">
         <span class="tb-gantt-now" style="left:${nowPos}%"></span>
-        <div class="tb-gantt-bar ${cls}" data-tb-gbar="${esc(t.id)}" style="left:${left}%;width:${width}%" title="${esc(t.title)} · ${esc(tbRemainingText(t, now))}">
+        <div class="tb-gantt-bar ${cls}" data-tb-gbar="${esc(t.id)}" style="left:${left}%;width:${width}%" title="${esc(t.title)}${t.description ? ` · ${esc(t.description)}` : ''} · ${esc(tbRemainingText(t, now))}">
           <span class="used" data-tb-gused="${esc(t.id)}" style="width:${usedPct}%"></span>${cps}
         </div>
       </div>
@@ -1136,8 +1146,12 @@ function renderTimeboxes() {
   const activeBoxes = all.filter((t) => t.status === 'active');
   const attention = activeBoxes.filter((t) => tbState(t, now) === 'overdue' || t.extension_request);
   const active = activeBoxes.filter((t) => !attention.includes(t));
-  const done = all.filter((t) => t.status !== 'active').sort((a, b) => String(b.completed_at || '').localeCompare(String(a.completed_at || ''))).slice(0, 5);
-  if (count) count.textContent = `${attention.length} 待处理 · ${active.length} 进行中${done.length ? ` · ${all.length - activeBoxes.length} 已完成` : ''}`;
+  const ended = all.filter((t) => t.status !== 'active');
+  const doneOnly = ended.filter((t) => t.status === 'done').length;
+  const canceledOnly = ended.filter((t) => t.status === 'canceled').length;
+  const done = ended.sort((a, b) => String(b.completed_at || '').localeCompare(String(a.completed_at || ''))).slice(0, 5);
+  tbRenderStates = new Map(activeBoxes.map((t) => [t.id, tbState(t, now)]));
+  if (count) count.textContent = `${attention.length} 待处理 · ${active.length} 进行中${ended.length ? ` · ${doneOnly} 已完成${canceledOnly ? ` · ${canceledOnly} 已取消` : ''}` : ''}`;
   if (timeboxMode === 'gantt') {
     const ganttList = activeBoxes.slice().sort((a, b) => {
       const rank = { overdue: 0, at_risk: 1, active: 2, scheduled: 3 };
@@ -1158,7 +1172,7 @@ function renderTimeboxes() {
     html += active.map(tbCardHtml).join('');
   }
   if (done.length) {
-    html += `<div class="tb-group-head">最近完成</div><div class="tb-checkin">${done.map((t) => `<div style="padding:2px 0">✓ <span class="tb-owner">${esc(tbActorLabel(t.owner))}</span> <b>${esc(t.title)}</b> · 用时 ${tbFmt(t.used_sec || 0)} / 窗口 ${tbFmt(t.window_sec)}${t.early_sec > 0 ? ` · 提前 ${tbFmt(t.early_sec)}` : ''}${t.status === 'canceled' ? ' · 已取消' : ''}</div>`).join('')}</div>`;
+    html += `<div class="tb-group-head">最近结束</div><div class="tb-checkin">${done.map((t) => `<div style="padding:2px 0">${t.status === 'canceled' ? '⊘' : '✓'} <span class="tb-owner">${esc(tbActorLabel(t.owner))}</span> <b>${esc(t.title)}</b> · 用时 ${tbFmt(t.used_sec || 0)} / 窗口 ${tbFmt(t.window_sec)}${t.status === 'canceled' ? ' · 已取消' : t.early_sec > 0 ? ` · 提前 ${tbFmt(t.early_sec)}` : ''}</div>`).join('')}</div>`;
   }
   if (!html) {
     html = '<div class="tb-empty">还没有时间盒。点右上角「+ 新建时间盒」创建；agent 可以用 MCP <code>timebox_assign</code> 给下级指派窗口。</div>';
@@ -1168,30 +1182,35 @@ function renderTimeboxes() {
 function renderTimeboxLive() {
   if (!timeboxesData || !timeboxesData.length) return;
   const now = Date.now();
+  const activeBoxes = timeboxesData.filter((t) => t.status === 'active');
+  if (activeBoxes.some((t) => tbRenderStates.get(t.id) !== tbState(t, now))) {
+    renderTimeboxes();
+    return;
+  }
   for (const t of timeboxesData) {
-    const st = tbState(t, now);
     document.querySelectorAll(`[data-tb-count="${t.id}"]`).forEach((n) => { n.textContent = tbCountdown(t, now); });
     document.querySelectorAll(`[data-tb-elapsed="${t.id}"]`).forEach((n) => {
       const start = Date.parse(t.start_at);
-      n.textContent = tbFmt((now - start) / 1000);
+      n.textContent = tbFmt(Math.max(0, (now - start) / 1000));
     });
     const fill = document.querySelector(`[data-tb-fill="${t.id}"]`);
     if (fill) fill.style.width = tbPct(t, now) + '%';
     const gtime = document.querySelector(`[data-tb-gtime="${t.id}"]`);
     if (gtime) gtime.textContent = tbCountdown(t, now);
-    const bar = document.querySelector(`[data-tb-gbar="${t.id}"]`);
-    if (bar && tbGanttRange) {
+    if (tbGanttRange) {
       const range = tbGanttRange;
-      const total = Math.max(1, range.maxSec - range.minSec);
-      const startSec = (Date.parse(t.start_at) - now) / 1000;
-      const endSec = (Date.parse(t.due_at) - now) / 1000;
-      const pos = (s) => ((s - range.minSec) / total) * 100;
-      const left = Math.min(100, Math.max(0, pos(startSec)));
-      const right = Math.min(100, Math.max(0, pos(endSec)));
-      bar.style.left = left + '%';
-      bar.style.width = Math.max(0.8, right - left) + '%';
-      const used = document.querySelector(`[data-tb-gused="${t.id}"]`);
-      if (used) used.style.width = tbPct(t, now) + '%';
+      const total = Math.max(1, range.maxMs - range.minMs);
+      const pos = (ms) => Math.min(100, Math.max(0, ((ms - range.minMs) / total) * 100));
+      document.querySelectorAll('.tb-gantt-now').forEach((n) => { n.style.left = pos(now) + '%'; });
+      const bar = document.querySelector(`[data-tb-gbar="${t.id}"]`);
+      if (bar) {
+        const left = pos(Date.parse(t.start_at));
+        const right = pos(Date.parse(t.due_at));
+        bar.style.left = left + '%';
+        bar.style.width = Math.max(0.8, right - left) + '%';
+        const used = document.querySelector(`[data-tb-gused="${t.id}"]`);
+        if (used) used.style.width = tbPct(t, now) + '%';
+      }
     }
   }
 }
@@ -1209,7 +1228,7 @@ function openNewTimeboxModal() {
       <label>时间窗口（分钟）<input id="tb-f-window" type="number" min="0.1" max="1440" step="1" value="20"></label>
       <label>检查点（分钟，逗号分隔，可空）<input id="tb-f-cp" type="text" placeholder="默认 25% / 50% / 75%"></label>
     </div>
-    <label>说明（可选）<input id="tb-f-desc" type="text" maxlength="300" placeholder="目标 / 验收 / 卡点"></label>
+    <label>说明（可选）<input id="tb-f-desc" type="text" maxlength="2000" placeholder="目标 / 验收 / 卡点"></label>
     <div class="tb-form-hint">指派层级：user→main、main→plan/ops、plan→todo/test。main 可以改用 MCP <code>timebox_assign</code> 指派 plan/ops；Web 上的所有操作与 MCP <code>timebox_*</code> 工具一一对应。</div>
     <div class="modal-actions">
       <button class="btn primary" type="button" id="tb-f-create">创建时间盒</button>
@@ -1272,6 +1291,9 @@ document.addEventListener('click', async (e) => {
   const id = btn.dataset.id;
   if (!id) return;
   const action = btn.dataset.tbAction;
+  const actionBtns = [...(btn.closest('.tb-actions')?.querySelectorAll('[data-tb-action]') || [btn])];
+  if (actionBtns.some((b) => b.disabled)) return;
+  actionBtns.forEach((b) => { b.disabled = true; });
   try {
     if (action === 'push') await post('/api/timeboxes/push', { id });
     else if (action === 'extend') await post('/api/timeboxes/extend', { id, minutes: Number(btn.dataset.min || 5) });
@@ -1286,6 +1308,8 @@ document.addEventListener('click', async (e) => {
     await load();
   } catch (err) {
     showToast(err.message);
+  } finally {
+    actionBtns.forEach((b) => { b.disabled = false; });
   }
 });
 

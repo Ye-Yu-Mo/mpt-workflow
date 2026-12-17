@@ -189,12 +189,14 @@ import {
 } from './state.js';
 import {
   canAssignTimebox,
+  canCancelTimebox,
   canCheckinTimebox,
   canCloseTimebox,
   canManageTimebox,
   formatDurationMs,
   newTimeboxId,
   parseTimeboxTarget,
+  sameTimeboxOwner,
   type Timebox,
   TimeboxStore,
   type TimeboxView,
@@ -340,7 +342,14 @@ export class Workflow {
   constructor(root: string, cfg?: ProgramConfig) {
     this.root = path.resolve(root);
     const loaded = cfg || loadConfig(this.root);
-    if (!loaded) throw new Error(`未找到 ${path.join(this.root, '.workflow/program.yaml')}`);
+    if (!loaded) {
+      const cfgPath = path.join(this.root, '.workflow/program.yaml');
+      throw new Error(
+        exists(cfgPath)
+          ? `无法读取或解析 ${cfgPath}（检查 YAML 语法和 program.yaml schema）`
+          : `未找到 ${cfgPath}`,
+      );
+    }
     this.cfg = loaded;
     this.lanes = new LaneStore(this.root);
     this.orcaAgents = new OrcaAgentRegistry(this.root, this.cfg.orca);
@@ -5570,7 +5579,14 @@ export class Workflow {
   /* ----------------------------- timeboxes ---------------------------- */
 
   private cleanTimeboxActor(actor: Actor): Actor {
-    if (actor.role === 'main' || actor.role === 'user') return { role: actor.role };
+    // plan is a repo-level identity (parseTimeboxTarget rejects plan@repo/Mn),
+    // so a plan session running from a lane worktree must still canonicalize
+    // to plan@repo for assigner/owner comparisons.
+    if (actor.role === 'main' || actor.role === 'user' || actor.role === 'plan') {
+      return actor.role === 'plan' && actor.repo
+        ? { role: 'plan', repo: actor.repo }
+        : { role: actor.role };
+    }
     return actor.lane
       ? { role: actor.role, repo: actor.repo, lane: actor.lane }
       : { role: actor.role, repo: actor.repo };
@@ -5597,6 +5613,34 @@ export class Workflow {
     });
   }
 
+  /** Resolve repo-level todo/test/ops targets to concrete mailboxes/lanes. */
+  private timeboxDeliveryTargets(to: Actor): Actor[] {
+    if (!to.repo || to.lane || to.role === 'main' || to.role === 'user') return [to];
+    const out: Actor[] = [];
+    const seen = new Set<string>();
+    const add = (a: Actor) => {
+      const k = actorKey(a);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(a);
+      }
+    };
+    const fan = this.fanoutTargets(to);
+    if (!(fan.length === 1 && sameActor(fan[0], to))) {
+      for (const a of fan) add(a);
+    }
+    if (to.role === 'todo' || to.role === 'test' || to.role === 'ops') {
+      for (const b of this.orcaAgents.list()) {
+        if (b.role !== to.role || b.repo !== to.repo) continue;
+        const lane =
+          b.milestone ||
+          (b.actor.includes('/') ? b.actor.slice(b.actor.lastIndexOf('/') + 1) : undefined);
+        add(lane ? { role: to.role, repo: to.repo, lane } : { role: to.role, repo: to.repo });
+      }
+    }
+    return out.length ? out : [to];
+  }
+
   private notifyTimebox(
     to: Actor,
     tb: Timebox,
@@ -5606,30 +5650,47 @@ export class Workflow {
     idempotencyKey: string,
   ): string | undefined {
     if (to.role === 'user' || to.role === 'system') return undefined;
-    try {
-      const { message } = this.msgs.send({
-        from: { role: 'system' },
-        to,
-        kind: 'alert',
-        subject,
-        body,
-        refs: { timebox_id: tb.id, timebox_kind: kind },
-        auto: true,
-        idempotency_key: idempotencyKey,
-        repo: to.repo,
-      });
-      this.deliverMessage(message);
-      logEvent(this.root, {
-        role: 'system',
-        tool: 'timebox_push',
-        repo: to.repo,
-        ok: true,
-        detail: { timebox: tb.id, kind, to: actorKey(to), message: message.id },
-      });
-      return message.id;
-    } catch {
-      return undefined;
+    const targets = this.timeboxDeliveryTargets(to);
+    let firstId: string | undefined;
+    for (const target of targets) {
+      try {
+        const suffix = targets.length > 1 ? `:${actorKey(target)}` : '';
+        const { message } = this.msgs.send({
+          from: { role: 'system' },
+          to: target,
+          kind: 'alert',
+          subject,
+          body,
+          refs: { timebox_id: tb.id, timebox_kind: kind },
+          auto: true,
+          idempotency_key: `${idempotencyKey}${suffix}`,
+          repo: target.repo,
+        });
+        if (!firstId) firstId = message.id;
+        this.deliverMessage(message);
+        logEvent(this.root, {
+          role: 'system',
+          tool: 'timebox_push',
+          repo: target.repo,
+          ok: true,
+          detail: { timebox: tb.id, kind, to: actorKey(target), message: message.id },
+        });
+      } catch (e) {
+        logEvent(this.root, {
+          role: 'system',
+          tool: 'timebox_push',
+          repo: target.repo,
+          ok: false,
+          detail: {
+            timebox: tb.id,
+            kind,
+            to: actorKey(target),
+            error: (e as Error).message,
+          },
+        });
+      }
     }
+    return firstId;
   }
 
   assignTimebox(input: {
@@ -5647,9 +5708,22 @@ export class Workflow {
     this.validateTimeboxTargetRole(target);
     const allowed = canAssignTimebox(caller, target);
     if (!allowed.ok) throw new Error(allowed.reason ?? '没有指派时间盒的权限');
-    const title = String(input.title || '').trim();
+    const title = String(input.title || '')
+      .replace(/\s*[\r\n]+\s*/g, ' ')
+      .trim();
     if (!title) throw new Error('timebox title 不能为空');
     if (title.length > 160) throw new Error('timebox title 过长（上限 160 字符）');
+    const description = input.description?.trim() || undefined;
+    if (description && description.length > 2000) {
+      throw new Error('timebox description 过长（上限 2000 字符）');
+    }
+    if (
+      input.onMiss !== undefined &&
+      input.onMiss !== 'push_then_escalate' &&
+      input.onMiss !== 'none'
+    ) {
+      throw new Error('on_miss 只能是 push_then_escalate 或 none');
+    }
     const windowMin = Number(input.windowMin);
     if (!Number.isFinite(windowMin) || windowMin <= 0) {
       throw new Error('window_min 必须是正数');
@@ -5664,9 +5738,23 @@ export class Workflow {
       if (!Number.isFinite(parsed)) throw new Error(`无效的 start_at: ${input.startAt}`);
       startMs = parsed;
     }
+    const dueMs = startMs + windowSec * 1000;
+    if (!Number.isFinite(dueMs) || Math.abs(dueMs) > 8.64e15 || Math.abs(startMs) > 8.64e15) {
+      throw new Error('开始时间 + 时间窗口超出可表示范围');
+    }
+    let startAtIso: string;
+    let dueAtIso: string;
+    try {
+      startAtIso = new Date(startMs).toISOString();
+      dueAtIso = new Date(dueMs).toISOString();
+    } catch {
+      throw new Error('开始时间 + 时间窗口超出可表示范围');
+    }
     let checkpointsSec: number[];
     if (input.checkpointsMin === undefined) {
-      checkpointsSec = [0.25, 0.5, 0.75].map((f) => Math.round(windowSec * f));
+      checkpointsSec = [...new Set([0.25, 0.5, 0.75].map((f) => Math.round(windowSec * f)))]
+        .filter((sec) => sec > 0 && sec < windowSec)
+        .sort((a, b) => a - b);
     } else {
       if (!Array.isArray(input.checkpointsMin)) throw new Error('checkpoints_min 必须是数字数组');
       if (input.checkpointsMin.length > 20) throw new Error('checkpoints_min 最多 20 个');
@@ -5674,21 +5762,25 @@ export class Workflow {
       if (values.some((x) => !Number.isFinite(x) || x <= 0)) {
         throw new Error('checkpoints_min 必须是正数');
       }
-      if (values.some((x) => x * 60 > windowSec)) {
-        throw new Error('checkpoints_min 不能超过窗口长度');
+      if (values.some((x) => x * 60 >= windowSec)) {
+        throw new Error('checkpoints_min 必须小于窗口长度');
       }
-      checkpointsSec = [...new Set(values.map((x) => Math.round(x * 60)))].sort((a, b) => a - b);
+      const rounded = values.map((x) => Math.round(x * 60));
+      if (rounded.some((sec) => sec < 1 || sec >= windowSec)) {
+        throw new Error('checkpoints_min 必须在窗口内（至少 1 秒且早于截止）');
+      }
+      checkpointsSec = [...new Set(rounded)].sort((a, b) => a - b);
     }
     const onMiss = input.onMiss === 'none' ? 'none' : 'push_then_escalate';
     const tb: Timebox = {
       id: newTimeboxId(),
       title,
-      description: input.description?.trim() || undefined,
+      description,
       assigner: caller,
       owner: target,
       created_at: new Date(now).toISOString(),
-      start_at: new Date(startMs).toISOString(),
-      due_at: new Date(startMs + windowSec * 1000).toISOString(),
+      start_at: startAtIso,
+      due_at: dueAtIso,
       window_sec: windowSec,
       checkpoints_sec: checkpointsSec,
       checkpoint_notified_at: checkpointsSec.map(() => null),
@@ -5806,13 +5898,14 @@ export class Workflow {
       if (tb.status !== 'active') {
         throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
       }
-      if (!sameActor(caller, tb.owner)) {
+      if (!sameTimeboxOwner(caller, tb.owner)) {
         throw new Error(`只有 owner ${actorKey(tb.owner)} 可以申请延期；当前 ${actorKey(caller)}`);
       }
       if (tb.extension_request) throw new Error(`timebox ${tb.id} 已有待审批的延期申请`);
       const minutes = Number(input.minutes);
       if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('延期 minutes 必须是正数');
       if (minutes > 1440) throw new Error('延期 minutes 上限 1440 分钟');
+      if (Math.round(minutes * 60) < 1) throw new Error('延期至少 1 秒');
       const reason = String(input.reason || '').trim();
       if (!reason) throw new Error('申请延期必须说明原因');
       if (reason.length > 500) throw new Error('延期原因过长（上限 500 字符）');
@@ -5854,19 +5947,11 @@ export class Workflow {
     });
   }
 
-  private resetTimeboxThresholds(tb: Timebox, nowMs: number): void {
+  private resetTimeboxThresholds(tb: Timebox): void {
+    // Clear flags so the new due_at gets its own near/overdue reminders; the
+    // message idempotency keys include due_at, so this is safe across extensions.
     tb.near_notified_at = undefined;
     tb.overdue_notified_at = undefined;
-    const due = Date.parse(tb.due_at);
-    if (!Number.isFinite(due)) return;
-    const remaining = due - nowMs;
-    const nowIso = new Date(nowMs).toISOString();
-    if (remaining <= 0) {
-      tb.near_notified_at = nowIso;
-      tb.overdue_notified_at = nowIso;
-    } else if (remaining <= timeboxNearThresholdMs(tb)) {
-      tb.near_notified_at = nowIso;
-    }
   }
 
   approveTimeboxExtension(input: {
@@ -5885,6 +5970,7 @@ export class Workflow {
       if (!req) throw new Error(`timebox ${tb.id} 没有待审批的延期申请`);
       const nowIso = isoNow();
       const note = String(input.note || '').trim();
+      if (note.length > 1000) throw new Error('审批说明过长（上限 1000 字符）');
       if (!input.approved) {
         tb.extension_request = null;
         const text = note || '延期申请未批准，请按原时间窗口完成并回报卡点';
@@ -5914,9 +6000,18 @@ export class Workflow {
         return timeboxView(tb, now);
       }
       const dueMs = Date.parse(tb.due_at);
-      const addMs = Math.round(req.minutes * 60 * 1000);
-      tb.due_at = new Date((Number.isFinite(dueMs) ? dueMs : now) + addMs).toISOString();
-      tb.window_sec += Math.round(req.minutes * 60);
+      const addSec = Math.round(req.minutes * 60);
+      if (addSec < 1) throw new Error('延期至少 1 秒');
+      // Overdue extension starts from now, never in the past.
+      const baseMs = Math.max(now, Number.isFinite(dueMs) ? dueMs : now);
+      let newDueIso: string;
+      try {
+        newDueIso = new Date(baseMs + addSec * 1000).toISOString();
+      } catch {
+        throw new Error('延期后的截止时间超出可表示范围');
+      }
+      tb.due_at = newDueIso;
+      tb.window_sec += addSec;
       tb.extensions.push({
         minutes: req.minutes,
         reason: req.reason,
@@ -5925,7 +6020,7 @@ export class Workflow {
         source: 'approval',
       });
       tb.extension_request = null;
-      this.resetTimeboxThresholds(tb, now);
+      this.resetTimeboxThresholds(tb);
       const messageId = this.notifyTimebox(
         tb.owner,
         tb,
@@ -5968,21 +6063,38 @@ export class Workflow {
       const minutes = Number(input.minutes);
       if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('延期 minutes 必须是正数');
       if (minutes > 1440) throw new Error('延期 minutes 上限 1440 分钟');
+      const addSec = Math.round(minutes * 60);
+      if (addSec < 1) throw new Error('延期至少 1 秒');
+      const reason = input.reason?.trim() || undefined;
+      if (reason && reason.length > 500) throw new Error('延期原因过长（上限 500 字符）');
       const nowIso = isoNow();
       const dueMs = Date.parse(tb.due_at);
-      tb.due_at = new Date(
-        (Number.isFinite(dueMs) ? dueMs : now) + Math.round(minutes * 60 * 1000),
-      ).toISOString();
-      tb.window_sec += Math.round(minutes * 60);
+      const baseMs = Math.max(now, Number.isFinite(dueMs) ? dueMs : now);
+      let newDueIso: string;
+      try {
+        newDueIso = new Date(baseMs + addSec * 1000).toISOString();
+      } catch {
+        throw new Error('延期后的截止时间超出可表示范围');
+      }
+      const pending = tb.extension_request;
+      tb.due_at = newDueIso;
+      tb.window_sec += addSec;
       tb.extension_request = null;
-      const reason = input.reason?.trim() || undefined;
+      if (pending) {
+        tb.pushes.push({
+          at: nowIso,
+          kind: 'extension_denied',
+          text: `待审批的 +${pending.minutes} 分钟延期申请被直接延长覆盖`,
+          by: caller,
+        });
+      }
       tb.extensions.push({ minutes, reason, at: nowIso, by: caller, source: 'direct' });
-      this.resetTimeboxThresholds(tb, now);
+      this.resetTimeboxThresholds(tb);
       const messageId = this.notifyTimebox(
         tb.owner,
         tb,
         `[timebox] 上级延长窗口 +${minutes} 分钟：${tb.title}`,
-        `${actorKey(caller)} 把窗口延长了 +${minutes} 分钟。新截止：${tb.due_at}${reason ? `\n原因：${reason}` : ''}`,
+        `${actorKey(caller)} 把窗口延长了 +${minutes} 分钟。新截止：${tb.due_at}${reason ? `\n原因：${reason}` : ''}${pending ? `\n原待审批的 +${pending.minutes} 分钟申请已被本次直接延长覆盖。` : ''}`,
         'extended',
         `timebox:${tb.id}:extend:${nowIso}`,
       );
@@ -6011,10 +6123,11 @@ export class Workflow {
       if (tb.status !== 'active') {
         throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
       }
-      if (!canManageTimebox(caller, tb) && caller.role !== 'main' && !sameActor(caller, tb.owner)) {
+      if (!canManageTimebox(caller, tb)) {
         throw this.timeboxActorError(caller, tb, '催办');
       }
       const note = input.note?.trim() || '请回报当前进度、卡点和预计完成时间';
+      if (note.length > 1000) throw new Error('催办内容过长（上限 1000 字符）');
       const nowIso = isoNow();
       const messageId = this.notifyTimebox(
         tb.owner,
@@ -6059,8 +6172,11 @@ export class Workflow {
       tb.extension_request = null;
       const elapsedMs = Number.isFinite(startMs) ? Math.max(0, now - startMs) : 0;
       tb.used_sec = Math.round(Math.min(elapsedMs, Math.max(0, tb.window_sec * 1000)) / 1000);
-      tb.early_sec = Number.isFinite(dueMs) ? Math.round(Math.max(0, dueMs - now) / 1000) : 0;
+      tb.early_sec = Number.isFinite(dueMs)
+        ? Math.round(Math.min(Math.max(0, tb.window_sec * 1000), Math.max(0, dueMs - now)) / 1000)
+        : 0;
       const note = input.note?.trim();
+      if (note && note.length > 1000) throw new Error('完成说明过长（上限 1000 字符）');
       tb.pushes.push({
         at: nowIso,
         kind: 'done',
@@ -6085,9 +6201,10 @@ export class Workflow {
       if (tb.status !== 'active') {
         throw new Error(`timebox ${tb.id} 已${tb.status === 'done' ? '完成' : '取消'}`);
       }
-      if (!canCloseTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '取消');
+      if (!canCancelTimebox(caller, tb)) throw this.timeboxActorError(caller, tb, '取消');
       const nowIso = isoNow();
       const reason = input.reason?.trim() || undefined;
+      if (reason && reason.length > 500) throw new Error('取消原因过长（上限 500 字符）');
       tb.status = 'canceled';
       tb.outcome = 'canceled';
       tb.completed_at = nowIso;
@@ -6132,7 +6249,7 @@ export class Workflow {
       if (startMs > now) continue;
       let didChange = false;
       try {
-        withLock(this.root, `timebox-tick-${initial.id}`, () => {
+        withLock(this.root, `timebox-${initial.id}`, () => {
           const tb = this.timeboxes.get(initial.id);
           if (tb?.status !== 'active' || tb.on_miss === 'none') return;
           const nowIso = new Date(now).toISOString();
@@ -6206,12 +6323,13 @@ export class Workflow {
                 'overdue',
                 `timebox:${tb.id}:overdue:${tb.due_at}`,
               );
-              tb.pushes.push({
+              const overduePush: Timebox['pushes'][number] = {
                 at: nowIso,
                 kind: 'overdue',
                 text: `超时 ${overdueText} → 提醒 ${actorKey(tb.owner)} 并升级给 ${actorKey(tb.assigner)}`,
                 message_id: ownerMsg,
-              });
+              };
+              tb.pushes.push(overduePush);
               if (tb.assigner.role !== 'user' && !sameActor(tb.assigner, tb.owner)) {
                 const escMsg = this.notifyTimebox(
                   tb.assigner,
@@ -6221,7 +6339,7 @@ export class Workflow {
                   'overdue_escalation',
                   `timebox:${tb.id}:overdue_esc:${tb.due_at}`,
                 );
-                if (escMsg) tb.pushes[tb.pushes.length - 1].message_id = ownerMsg ?? escMsg;
+                if (escMsg) overduePush.escalation_message_id = escMsg;
               }
               changedHere = true;
               pushed++;
