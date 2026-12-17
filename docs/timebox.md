@@ -9,9 +9,11 @@ closes, and overdue windows escalate.
 
 - **A superior assigns to a subordinate.**
   - `user` → any agent (`main`, `plan`, `ops`, `todo`, `test`)
-  - `main` → `plan` / `ops`
+  - `main` → `plan` / `ops` (an ops/infra repo accepts `ops` and `plan`)
   - `plan@repo` → `todo` / `test` in the same repo
   - `todo` / `test` / `ops` cannot assign.
+  - `todo@repo/Mn` / `test@repo/Mn` require an existing live lane; a
+    missing/released lane is rejected with the repo's active lanes listed.
 - **The owner reports progress** with `timebox_checkin` (`note`, optional
   `eta_min`). Only the owner (or `user`) can check in. Repo-level targets
   (`todo@repo`, `test@repo`, `ops@repo`) accept any lane-bound session in that
@@ -53,7 +55,11 @@ does the automatic pushes, idempotently per checkpoint/deadline:
 
 Messages are persisted in the normal mpt inbox (from `system`, kind `alert`)
 and delivered through Orca when a mailbox is bound, so an idle main/plan/todo
-agent is woken. Every timebox action is also appended to its `pushes` history
+agent is woken. Repo-level targets fan out only to active lanes / live recent
+bindings (never stopped/settled/stale bindings or duplicate repo+lane targets).
+Routine timebox notifications use Orca `status` (normal priority); extension
+requests use `question` (high); overdue/manual escalations use `escalation`
+(urgent). Every timebox action is also appended to its `pushes` history
 and to the event log (`timebox_*`). Inputs are bounded (title 160, description
 2000, check-in note 2000, reasons 500, other notes 1000 characters; checkpoints
 must be inside the window) and titles are normalized to one line.
@@ -94,6 +100,16 @@ timebox_approve_extension(id="tb-...", approved=true)
 ```
 
 ## Running the tick
+
+Every tick writes a heartbeat to `.workflow/runtime/timeboxes/.tick.json`;
+`doctor`, `status`, `timebox-list` and `timebox_status` warn when active
+timeboxes exist but the heartbeat is missing/stale or from another version.
+Outbox/Orca delivery happens outside the per-timebox lock, and tick skips a
+contended box instead of blocking the web server event loop.
+
+**After upgrading `mpt-workflow`**, restart any long-running dashboard or MCP
+processes so they load the new code (check `/api/status` version and
+`/api/timeboxes` returning 200), or run `timebox-tick` as a daemon/cron.
 
 The web dashboard ticks timeboxes every 2 seconds while it is open. For
 headless / always-on use, run either a daemon:

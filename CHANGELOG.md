@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.20.2] - 2026-12-17
+
+### Fixed
+
+- **Second-round QA fixes (trade_system 1.19 usage-driven)**:
+  - repo-level timebox notifications now resolve only to active lanes or live recent bindings;
+    stopped/settled/old bindings are not woken and repo-level targets no longer duplicate
+    lane deliveries.
+  - timebox notifications map to proper Orca types/priorities (routine assigned/checkpoint/
+    near/extended/approved = `status` normal; extension requests = `question` high;
+    overdue/manual escalation = `escalation` urgent) instead of all urgent escalations.
+  - timebox idempotency keys are stable per target; duplicate persisted messages skip
+    redundant Orca delivery; Orca delivery is queued and flushed outside the per-timebox lock;
+    tick uses non-blocking lock acquisition and logs skipped/failed ticks.
+  - tick heartbeat (`.workflow/runtime/timeboxes/.tick.json`); `doctor`, `status`,
+    `timebox-list`/`timebox_status` warn when active timeboxes have no fresh tick or the
+    ticker version differs.
+  - corrupt timebox records are validated/skipped instead of crashing list/tick/CLI.
+  - todo/test timebox targets validate the lane exists and is live (actionable error lists
+    active lanes); `plan@<ops-repo>` is allowed as a timebox recipient.
+  - `inbox` (MCP/CLI) defaults to unread-only and 30 rows with total/displayed counts and a
+    truncation hint; `--all` / `unread_only=false` restore full history.
+  - MCP `status` shows team timeboxes for main/user and repo-related timeboxes for plan/ops;
+    CLI `status` / `timebox-list` show timeboxes and tick health.
+  - dashboard: compact JSON API responses; collapsed old agents/lanes and relay message lists
+    (expand on demand), actual relay totals with truncation hints, new actionable tiles
+    (timebox attention, next steps, agent unread), preserved timebox details/focus across
+    live state refreshes, and milestone chips wrap on narrow screens.
+
 ## [1.20.1] - 2026-12-17
 
 ### Fixed
@@ -1217,7 +1246,8 @@ default was `false`.
   timeline.
 - 16 tests.
 
-[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.1...HEAD
+[Unreleased]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.2...HEAD
+[1.20.2]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.1...v1.20.2
 [1.20.1]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.20.0...v1.20.1
 [1.20.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.19.0...v1.20.0
 [1.19.0]: https://github.com/Ye-Yu-Mo/mpt-workflow/compare/v1.18.0...v1.19.0

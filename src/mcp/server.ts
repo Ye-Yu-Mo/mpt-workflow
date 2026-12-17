@@ -216,15 +216,28 @@ function statusText(
       repo: repo ?? undefined,
       lane: lane ?? undefined,
     };
-    const myTimeboxes = wf.listTimeboxes().filter((tb) => sameTimeboxOwner(callerActor, tb.owner));
-    const attention = wf
-      .listTimeboxes()
-      .filter((tb) => tb.extension_request || tb.state === 'overdue');
+    const allActive = wf.listTimeboxes();
+    const myTimeboxes = allActive.filter((tb) => sameTimeboxOwner(callerActor, tb.owner));
+    const attention = allActive.filter((tb) => tb.extension_request || tb.state === 'overdue');
     const shown = new Map(myTimeboxes.concat(attention).map((tb) => [tb.id, tb] as const));
+    if (role === 'main' || role === 'user') {
+      for (const tb of allActive) shown.set(tb.id, tb);
+    } else if (role === 'plan' || role === 'ops') {
+      for (const tb of allActive) {
+        if (tb.owner.repo === repo || tb.assigner.repo === repo) shown.set(tb.id, tb);
+      }
+    }
     if (shown.size) {
       lines.push('');
-      lines.push('时间盒:');
-      for (const tb of shown.values()) lines.push(`  ${formatTimeboxLine(tb)}`);
+      const maxShown = 20;
+      const items = [...shown.values()];
+      lines.push(`时间盒（${items.length} 个活跃/待处理）:`);
+      for (const tb of items.slice(0, maxShown)) lines.push(`  ${formatTimeboxLine(tb)}`);
+      if (items.length > maxShown) {
+        lines.push(`  … 另有 ${items.length - maxShown} 个（timebox_status(all=true) 查看）`);
+      }
+      const health = wf.timeboxTickHealth();
+      if (health) lines.push(`  WARN: ${health}`);
     }
   }
   if (st.next.length) {
@@ -812,7 +825,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'inbox',
       description:
-        '列出消息。默认当前 actor；main/user 可查任意 role。会顺带把 queued 提升为 unread。',
+        '列出消息（默认只显示未读，最多 30 条；unread_only=false / limit 可扩大范围）。默认当前 actor；main/user 可查任意 role。会顺带把 queued 提升为 unread。',
       roles: READ_ROLES,
       schema: {
         role: z.enum(['main', 'plan', 'todo', 'ops', 'test', 'user']).optional(),
@@ -835,17 +848,28 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         assertCanQuery(ctx, target);
         ctx.wf.msgs.promoteQueued(target);
         ctx.wf.msgs.expireDue();
-        const list = ctx.wf.msgs.forActor(target, {
-          unreadOnly: Boolean(args.unread_only),
+        const all = ctx.wf.msgs.forActor(target, {
+          unreadOnly: args.unread_only === undefined ? true : Boolean(args.unread_only),
           includeAcked: Boolean(args.include_acked),
           kind: args.kind as 'alert' | undefined,
-          limit: args.limit as number | undefined,
         });
+        const maxDefault = 30;
+        const requested =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.floor(args.limit))
+            : maxDefault;
+        const list = requested < all.length ? all.slice(0, requested) : all;
         const unread = ctx.wf.msgs.unreadCount(target);
         const blocking = ctx.wf.msgs.blockingFor(target).length;
         if (!list.length) return `${actorKey(target)}: 没有消息（未读 0）。`;
+        const hidden = all.length - list.length;
         return [
-          `${actorKey(target)}: ${list.length} 条 · 未读 ${unread} · blocking ${blocking}`,
+          `${actorKey(target)}: 显示 ${list.length} / ${all.length} 条 · 未读 ${unread} · blocking ${blocking}`,
+          ...(hidden > 0
+            ? [
+                `… 另有 ${hidden} 条未显示（limit 查看更多；unread_only=true 只看未读；用 refs/repo/role 收窄范围）`,
+              ]
+            : []),
           '',
           ...list.map((m) => formatMessage(m)),
         ].join('\n');
@@ -1587,10 +1611,18 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         try {
-          if (args.id) return formatTimeboxDetail(ctx.wf.getTimebox(String(args.id)));
+          if (args.id) {
+            const v = ctx.wf.getTimebox(String(args.id));
+            const health = v.status === 'active' ? ctx.wf.timeboxTickHealth() : null;
+            return [formatTimeboxDetail(v), ...(health ? [`WARN: ${health}`] : [])].join('\n');
+          }
           const list = ctx.wf.listTimeboxes({ all: Boolean(args.all) });
           if (!list.length) return '没有时间盒。';
-          return list.map((v) => formatTimeboxLine(v)).join('\n');
+          const health = ctx.wf.timeboxTickHealth();
+          return [
+            ...list.map((v) => formatTimeboxLine(v)),
+            ...(health ? [`WARN: ${health}`] : []),
+          ].join('\n');
         } catch (e) {
           return err((e as Error).message);
         }

@@ -255,6 +255,14 @@ function printStatus(wf: Workflow, json: boolean, laneFilter?: string, full = fa
         printLaneDetail(l, wf.orcaAgents.get(l.actor), tddOn && !wf.repoIsOps(l.repo));
     }
   }
+  const tbs = wf.listTimeboxes();
+  if (tbs.length) {
+    console.log(`\n时间盒: ${tbs.length} 个活跃/待处理`);
+    for (const tb of tbs.slice(0, 20)) console.log(`  ${formatTimeboxLine(tb)}`);
+    if (tbs.length > 20) console.log(`  … 另有 ${tbs.length - 20} 个（timebox-list 查看）`);
+    const health = wf.timeboxTickHealth();
+    if (health) console.log(`  WARN: ${health}`);
+  }
   const open = st.questions.filter(
     (q) =>
       (q.status === 'open' || q.status === 'answered') && (!laneState || q.repo === laneState.repo),
@@ -553,22 +561,44 @@ async function main() {
         const target = { role: role as Role, repo };
         wf.msgs.promoteQueued(target);
         wf.msgs.expireDue();
-        const list = wf.msgs.forActor(target, {
-          unreadOnly: boolFlag(flags, 'unread'),
-          includeAcked: boolFlag(flags, 'all'),
-          limit: typeof flags.limit === 'string' ? Number(flags.limit) : undefined,
+        const allFlag = boolFlag(flags, 'all');
+        const unreadOnly = allFlag
+          ? false
+          : flags.unread === undefined
+            ? true
+            : boolFlag(flags, 'unread');
+        const all = wf.msgs.forActor(target, {
+          unreadOnly,
+          includeAcked: allFlag,
         });
+        const rawLimit = typeof flags.limit === 'string' ? Number(flags.limit) : undefined;
+        const limit =
+          rawLimit !== undefined && Number.isFinite(rawLimit)
+            ? Math.max(1, Math.floor(rawLimit))
+            : allFlag
+              ? all.length
+              : 30;
+        const list = all.length > limit ? all.slice(0, limit) : all;
+        const unread = wf.msgs.unreadCount(target);
+        const blocking = wf.msgs.blockingFor(target).length;
         if (boolFlag(flags, 'json')) {
           console.log(
-            JSON.stringify({ unread: wf.msgs.unreadCount(target), messages: list }, null, 2),
+            JSON.stringify(
+              { unread, total: all.length, displayed: list.length, messages: list },
+              null,
+              2,
+            ),
           );
           return;
         }
-        const unread = wf.msgs.unreadCount(target);
-        const blocking = wf.msgs.blockingFor(target).length;
         console.log(
-          `${role}${repo ? '@' + repo : ''}: ${list.length} 条 · 未读 ${unread} · blocking ${blocking}`,
+          `${role}${repo ? '@' + repo : ''}: 显示 ${list.length} / ${all.length} 条 · 未读 ${unread} · blocking ${blocking}${unreadOnly ? ' · 未读优先' : ''}`,
         );
+        if (all.length > list.length) {
+          console.log(
+            `… 另有 ${all.length - list.length} 条未显示（--unread 只看未读，--all 包括已读/已 ack，--limit N 查看更多）`,
+          );
+        }
         for (const m of list) console.log('\n' + formatMessage(m));
         return;
       }
@@ -812,9 +842,13 @@ async function main() {
         }
         if (!list.length) {
           console.log('没有活跃时间盒。');
+          const health = wf.timeboxTickHealth();
+          if (health) console.log(`WARN: ${health}`);
           return;
         }
         for (const v of list) console.log(formatTimeboxLine(v));
+        const health = wf.timeboxTickHealth();
+        if (health) console.log(`WARN: ${health}`);
         return;
       }
 

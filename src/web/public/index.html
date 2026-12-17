@@ -132,7 +132,7 @@ header.top {
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
 /* tiles */
-.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 20px; }
+.tiles { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
 .tile {
   background: var(--card); border: 1px solid var(--ring); border-radius: 12px; padding: 14px 16px;
   min-height: 92px; display: flex; flex-direction: column; justify-content: space-between;
@@ -171,13 +171,14 @@ section.card {
 .meter { height: 4px; background: var(--track); border-radius: 999px; margin: 10px 0 12px; overflow: hidden; }
 .meter > i { display: block; height: 100%; background: var(--blue); border-radius: 999px; }
 
-.track { display: flex; gap: 6px; flex-wrap: wrap; }
+.track { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .ms-more { align-self: center; font-size: 11px; padding: 3px 8px; }
 .ms {
   display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid var(--ring); background: var(--surface-1);
   border-radius: 8px; padding: 5px 9px; font-size: 12px; color: var(--ink-2);
-  cursor: pointer; text-align: left; white-space: nowrap;
+  cursor: pointer; text-align: left; white-space: normal; flex-wrap: wrap;
+  max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
 }
 .ms:hover { border-color: var(--line); }
 .ms .id { font-weight: 650; color: var(--ink); }
@@ -756,6 +757,12 @@ let timeboxesData = [];
 let timeboxMode = storeGet('wf-tb-view') === 'gantt' ? 'gantt' : 'cards';
 let tbGanttRange = null;
 let tbRenderStates = new Map();
+const openTimeboxDetails = new Set();
+let showAllAgents = false;
+let lastAgents = [];
+let lastLanes = [];
+const expandedRelayActors = new Set();
+let relaySummary = { unread: 0, targets: 0 };
 const selectedApprovals = new Set();
 const selectedOps = new Set();
 const expandedContexts = new Set();
@@ -843,7 +850,6 @@ function isEditing() {
   if (document.querySelector('#timeboxes details[open]')) return true;
   const a = document.activeElement;
   if (a) {
-    if (a.closest && a.closest('#timeboxes')) return true;
     if (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') return true;
     if (a.tagName === 'INPUT') {
       const type = String(a.type || 'text').toLowerCase();
@@ -858,6 +864,22 @@ function captureFocus() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
   const refocus = (node) => { if (node) node.focus({ preventScroll: true }); };
+  if (a.closest && a.closest('#timeboxes')) {
+    if (a.tagName === 'SUMMARY') {
+      const d = a.closest('details[data-tb-details]');
+      if (d) {
+        const key = d.dataset.tbDetails;
+        return () => refocus(document.querySelector(`details[data-tb-details="${key}"] summary`));
+      }
+    }
+    const action = a.dataset.tbAction;
+    const id = a.dataset.id;
+    if (action && id) {
+      return () => refocus(document.querySelector(`[data-tb-action="${action}"][data-id="${id}"]`));
+    }
+    const view = a.dataset.tbView;
+    if (view) return () => refocus(document.querySelector(`[data-tb-view="${view}"]`));
+  }
   for (const attr of ['data-filter', 'data-ms', 'data-approval', 'data-ack', 'data-read', 'data-diff', 'data-approve', 'data-copy', 'data-relay-copy', 'data-relay-view', 'data-ops-approve', 'data-ops-cancel', 'data-md-approve', 'data-md-cancel', 'data-cancel-msg']) {
     const v = a.getAttribute(attr);
     if (v) {
@@ -1064,7 +1086,7 @@ function tbCardHtml(t) {
     ${pending ? `<div class="tb-checkin tb-ext-req"><b>延期申请 +${esc(pending.minutes)} 分钟</b> · ${esc(pending.reason)} <span style="color:var(--muted)">· ${esc(ago(pending.requested_at))}前</span></div>` : ''}
     ${t.last_checkin ? `<div class="tb-checkin"><b>上次回报</b> · ${esc(ago(t.last_checkin.at))}前：${esc(t.last_checkin.note)}${t.last_checkin.eta_min !== undefined ? `（预计还需 ${esc(t.last_checkin.eta_min)} 分钟）` : ''}</div>` : ''}
     <div class="tb-actions">${actions}<span class="tb-push-count">已推送 ${(t.pushes || []).length} 次</span></div>
-    ${pushLines ? `<details class="tb-details"><summary>推送记录（${(t.pushes || []).length}）</summary><div class="tb-push-log">${pushLines}</div></details>` : ''}
+    ${pushLines ? `<details class="tb-details" data-tb-details="${esc(t.id)}"${openTimeboxDetails.has(t.id) ? ' open' : ''}><summary>推送记录（${(t.pushes || []).length}）</summary><div class="tb-push-log">${pushLines}</div></details>` : ''}
   </article>`;
 }
 function tbGanttRangeFor(list, now) {
@@ -1139,6 +1161,10 @@ function tbGanttHtml(list, now) {
 function renderTimeboxes() {
   const host = $('#timeboxes');
   if (!host) return;
+  const restoreTbFocus =
+    document.activeElement && document.activeElement.closest && document.activeElement.closest('#timeboxes')
+      ? captureFocus()
+      : null;
   document.querySelectorAll('[data-tb-view]').forEach((b) => b.classList.toggle('active', b.dataset.tbView === timeboxMode));
   const count = $('#timebox-count');
   const all = timeboxesData || [];
@@ -1160,6 +1186,7 @@ function renderTimeboxes() {
     host.innerHTML = ganttList.length
       ? `<div class="tb-gantt-scroll"><div class="tb-gantt-inner">${tbGanttHtml(ganttList, now)}</div></div>`
       : '<div class="tb-empty">没有活跃时间盒。</div>';
+    restoreTbFocus?.();
     return;
   }
   let html = '';
@@ -1178,6 +1205,7 @@ function renderTimeboxes() {
     html = '<div class="tb-empty">还没有时间盒。点右上角「+ 新建时间盒」创建；agent 可以用 MCP <code>timebox_assign</code> 给下级指派窗口。</div>';
   }
   host.innerHTML = html;
+  restoreTbFocus?.();
 }
 function renderTimeboxLive() {
   if (!timeboxesData || !timeboxesData.length) return;
@@ -1266,6 +1294,14 @@ async function tbCreateFromModal() {
     showToast(e.message);
   }
 }
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d || !d.matches || !d.matches('details[data-tb-details]') || !d.isConnected) return;
+  const id = d.dataset.tbDetails;
+  if (!id) return;
+  if (d.open) openTimeboxDetails.add(id);
+  else openTimeboxDetails.delete(id);
+}, true);
 document.addEventListener('click', async (e) => {
   const view = e.target.closest('[data-tb-view]');
   if (view) {
@@ -1327,10 +1363,17 @@ function renderTiles(st) {
   const blocking = st.blockingQuestions.length;
   const inProgress = milestones.filter(m => ['implementing', 'review'].includes(m.status)).length;
   const dirty = st.repos.filter(r => r.git.dirty).length;
+  const tbNow = Date.now();
+  const activeTbs = (timeboxesData || []).filter(t => t.status === 'active');
+  const tbAttention = activeTbs.filter(t => tbState(t, tbNow) === 'overdue' || t.extension_request).length;
+  const tbOverdue = activeTbs.filter(t => tbState(t, tbNow) === 'overdue').length;
+  const nextFirst = st.next && st.next.length ? st.next[0] : null;
 
   const tiles = [
     { label: '阻塞问题', value: blocking, hint: blocking ? '实现必须先停下回答' : '没有阻塞', sym: blocking ? 'crit' : 'good', ch: blocking ? '!' : '✓' },
-    { label: '未读告警', value: messagesData.unread, hint: messagesData.blocking.length ? `${messagesData.blocking.length} 条 blocking` : '没有未读告警', sym: messagesData.blocking.length ? 'crit' : messagesData.unread ? 'info' : 'good', ch: messagesData.blocking.length ? '!' : '●' },
+    { label: '未读告警', value: relaySummary.unread, hint: relaySummary.targets ? `${relaySummary.targets} 个收件人待处理` : '没有未读告警', sym: relaySummary.unread ? 'warn' : 'good', ch: relaySummary.unread ? '●' : '✓' },
+    { label: '时间盒待处理', value: tbAttention, hint: tbAttention ? `超时 ${tbOverdue} · 延期待批 ${tbAttention - tbOverdue}` : (activeTbs.length ? `${activeTbs.length} 个推进中/待开始` : '没有活跃时间盒'), sym: tbAttention ? 'crit' : activeTbs.length ? 'info' : 'good', ch: tbAttention ? '!' : activeTbs.length ? '◐' : '✓' },
+    { label: '下一步', value: (st.next || []).length, hint: nextFirst ? `${nextFirst.actor}: ${String(nextFirst.action).slice(0, 24)}` : '没有待办', sym: nextFirst ? 'info' : 'good', ch: '→' },
     { label: '进行中的 M', value: inProgress, hint: '实现中 + 待验收', sym: 'info', ch: '◐' },
     (() => {
       const active = (window.__approvals || []).filter(a => !a.used_at && !a.superseded_at && !a.canceled_at && !a.stale);
@@ -1684,7 +1727,32 @@ function renderAgents(agents, lanes) {
   const count = $('#agents-count');
   agents = agents || [];
   lanes = lanes || [];
-  if (count) count.textContent = `${agents.length} agents · ${lanes.length} lanes`;
+  lastAgents = agents;
+  lastLanes = lanes;
+  const liveLaneStates = ['preparing', 'active', 'review', 'accepted', 'committed', 'stopping'];
+  const activeLaneActors = new Set(lanes.filter(l => liveLaneStates.includes(l.state)).map(l => l.actor));
+  const isRecent = (ts) => {
+    const t = Date.parse(ts || '');
+    return Number.isFinite(t) && Date.now() - t < 24 * 3600 * 1000;
+  };
+  const terminalStates = ['stopped', 'done', 'failed', 'handed_off', 'released'];
+  const sortedAgents = agents.slice().sort((a, b) => {
+    const sa = (activeLaneActors.has(a.actor) ? 2 : 0) + (isRecent(a.last_seen) ? 1 : 0) + (terminalStates.includes(a.state) ? 0 : 0.5);
+    const sb = (activeLaneActors.has(b.actor) ? 2 : 0) + (isRecent(b.last_seen) ? 1 : 0) + (terminalStates.includes(b.state) ? 0 : 0.5);
+    return sb - sa || String(a.actor).localeCompare(String(b.actor));
+  });
+  const sortedLanes = lanes.slice().sort((a, b) => {
+    const sa = liveLaneStates.includes(a.state) ? 1 : 0;
+    const sb = liveLaneStates.includes(b.state) ? 1 : 0;
+    return sb - sa || String(b.created_at || '').localeCompare(String(a.created_at || ''));
+  });
+  const visibleAgents = showAllAgents
+    ? sortedAgents
+    : sortedAgents.filter((a, idx) => idx < Math.max(12, activeLaneActors.size) && (activeLaneActors.has(a.actor) || isRecent(a.last_seen) || !terminalStates.includes(a.state) || idx < 3));
+  const visibleLanes = showAllAgents
+    ? sortedLanes
+    : sortedLanes.slice(0, Math.max(8, sortedLanes.filter(l => liveLaneStates.includes(l.state)).length));
+  if (count) count.textContent = `${visibleAgents.length}/${agents.length} agents · ${visibleLanes.length}/${lanes.length} lanes`;
   host.innerHTML = '';
   if (tddEnabled) {
     host.appendChild(tddFlowBanner(lanes));
@@ -1700,11 +1768,11 @@ function renderAgents(agents, lanes) {
     return;
   }
   const byActor = new Map(agents.map(a => [a.actor, a]));
-  if (agents.length) {
+  if (visibleAgents.length) {
     const head = el('div', 'agent-group-head');
-    head.innerHTML = `<b>Agents</b><span class="tag">${agents.length}</span>`;
+    head.innerHTML = `<b>Agents</b><span class="tag">${visibleAgents.length}${agents.length > visibleAgents.length ? ' / ' + agents.length : ''}</span>`;
     host.appendChild(head);
-    for (const a of agents) {
+    for (const a of visibleAgents) {
       const p = actorParts(a.actor);
       const role = a.role || p.role || '?';
       const repo = a.repo || p.repo;
@@ -1719,11 +1787,11 @@ function renderAgents(agents, lanes) {
       host.appendChild(row);
     }
   }
-  if (lanes.length) {
+  if (visibleLanes.length) {
     const head = el('div', 'agent-group-head');
-    head.innerHTML = `<b>Lanes</b><span class="tag">${lanes.length}</span>`;
+    head.innerHTML = `<b>Lanes</b><span class="tag">${visibleLanes.length}${lanes.length > visibleLanes.length ? ' / ' + lanes.length : ''}</span>`;
     host.appendChild(head);
-    for (const l of lanes) {
+    for (const l of visibleLanes) {
       const b = byActor.get(l.actor);
       const p = actorParts(l.actor);
       const tdd = tddEnabled ? l.tdd_phase : '';
@@ -1739,12 +1807,29 @@ function renderAgents(agents, lanes) {
       host.appendChild(row);
     }
   }
+  if (agents.length > visibleAgents.length || lanes.length > visibleLanes.length || showAllAgents) {
+    const more = el('button', 'btn ghost ms-more');
+    more.id = 'toggle-agents';
+    more.style.marginTop = '8px';
+    more.textContent = showAllAgents
+      ? '收起旧 agents / lanes'
+      : `展开全部（${agents.length} agents · ${lanes.length} lanes）`;
+    more.onclick = () => {
+      showAllAgents = !showAllAgents;
+      renderAgents(lastAgents, lastLanes);
+    };
+    host.appendChild(more);
+  }
 }
 
 function relayTargetCard(t, i) {
   const name = t.actor.role + (t.actor.repo ? '@' + t.actor.repo : '') + (t.actor.lane ? '/' + t.actor.lane : '');
+  const actorKey = `${t.actor.role}@${t.actor.repo || ''}/${t.actor.lane || ''}`;
+  const expanded = expandedRelayActors.has(actorKey);
+  const allMessages = t.messages || [];
+  const visibleMessages = expanded ? allMessages : allMessages.slice(0, 5);
   const r = el('div', 'relay-card');
-  const messages = (t.messages || []).map(m => {
+  const messages = visibleMessages.map(m => {
     const from = `${m.from.role}${m.from.repo ? '@' + m.from.repo : ''}${m.from.lane ? '/' + m.from.lane : ''}`;
     const shortId = m.id.split('-').slice(-2).join('-');
     const orca = m.deliveries && m.deliveries.orca;
@@ -1774,7 +1859,9 @@ function relayTargetCard(t, i) {
   }).join('');
   r.innerHTML = `
     <div class="relay-card-head"><b>${esc(name)}</b> <span class="tag">${t.count} 条</span>${t.blocking ? ` <span class="tag bad">${t.blocking} blocking</span>` : ''}${t.mailbox ? ` <span class="tag ok" title="Orca 投递目标">邮箱 ${esc(t.mailbox)}</span>` : ' <span class="tag bad">未绑定 Orca</span>'}${t.delivered ? ` <span class="tag ok">${t.delivered} 已送达</span>` : ''}</div>
+    ${t.truncated ? `<div class="repo-meta">仅载入最新 ${allMessages.length} 条（共 ${t.count} 条）</div>` : ''}
     ${messages}
+    ${allMessages.length > 5 ? `<button class="btn ghost relay-expand" data-relay-expand="${esc(actorKey)}">${expanded ? '收起' : `显示全部 ${allMessages.length} 条`}</button>` : ''}
     <div class="relay-actions">
       <button class="btn" data-relay-copy="${i}" aria-label="复制给 ${esc(name)} 的提示词" title="复制给 ${esc(name)} 的提示词">复制提示词</button>
       <button class="btn ghost" data-relay-view="${i}" aria-label="查看给 ${esc(name)} 的提示词">查看</button>
@@ -1931,6 +2018,15 @@ function renderRelay(relay) {
     b.onclick = () => {
       const t = relayData.targets[Number(b.dataset.relayCopy)];
       if (t) copyText(t.prompt, b);
+    };
+  });
+  box.querySelectorAll('[data-relay-expand]').forEach(b => {
+    b.onclick = () => {
+      const key = b.dataset.relayExpand || '';
+      if (!key) return;
+      if (expandedRelayActors.has(key)) expandedRelayActors.delete(key);
+      else expandedRelayActors.add(key);
+      renderRelay(relayLoadFailed ? null : relayData);
     };
   });
   box.querySelectorAll('[data-cancel-msg]').forEach(b => {
@@ -2524,6 +2620,11 @@ async function load(opts = {}) {
     timeboxesData = ov.timeboxes ?? [];
     tddEnabled = Boolean(ov.tdd);
     window.__lanes = ov.lanes ?? st.lanes ?? [];
+    const relayTargets = (ov.relay && ov.relay.targets) || [];
+    relaySummary = {
+      unread: relayTargets.reduce((n, t) => n + (t.count || 0), 0),
+      targets: relayTargets.length,
+    };
     renderTiles(st);
     renderTimeboxes();
     renderRepos(st, window.__lanes);
