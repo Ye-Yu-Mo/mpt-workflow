@@ -821,7 +821,10 @@ async function main() {
       case 'timebox-tick': {
         const wf = resolveWorkflow(flags);
         const once = boolFlag(flags, 'once');
-        const interval = typeof flags.interval === 'string' ? Number(flags.interval) : 10_000;
+        if (flags.interval !== undefined && typeof flags.interval !== 'string') {
+          throw new Error('--interval 必须 >= 200 毫秒');
+        }
+        const interval = flags.interval === undefined ? 10_000 : Number(flags.interval);
         if (!Number.isFinite(interval) || interval < 200) {
           throw new Error('--interval 必须 >= 200 毫秒');
         }
@@ -831,8 +834,10 @@ async function main() {
           return;
         }
         let stopping = false;
+        let wake: (() => void) | undefined;
         const stop = () => {
           stopping = true;
+          wake?.();
         };
         process.on('SIGINT', stop);
         process.on('SIGTERM', stop);
@@ -846,7 +851,18 @@ async function main() {
           } catch (e) {
             console.error(`timebox tick error: ${(e as Error).message}`);
           }
-          await new Promise((resolve) => setTimeout(resolve, interval));
+          if (stopping) break;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              wake = undefined;
+              resolve();
+            }, interval);
+            wake = () => {
+              clearTimeout(timer);
+              wake = undefined;
+              resolve();
+            };
+          });
         }
         return;
       }

@@ -13,13 +13,19 @@ closes, and overdue windows escalate.
   - `plan@repo` → `todo` / `test` in the same repo
   - `todo` / `test` / `ops` cannot assign.
 - **The owner reports progress** with `timebox_checkin` (`note`, optional
-  `eta_min`). Only the owner (or `user`) can check in.
+  `eta_min`). Only the owner (or `user`) can check in. Repo-level targets
+  (`todo@repo`, `test@repo`, `ops@repo`) accept any lane-bound session in that
+  repo; notifications fan out to bound lane mailboxes.
 - **Expected long tasks: ask the superior.** The owner calls
   `timebox_request_extension(id, minutes, reason)`. The assigner (or a
   higher-level agent; or `user`) approves/denies with
   `timebox_approve_extension`. The owner cannot approve its own extension.
+  If the box is already overdue, the extension starts from `now` (never the
+  past), and the new deadline gets fresh near/overdue reminders.
 - **Supervisors can act directly** with `timebox_extend` (no prior request),
-  `timebox_push` (nudge now), `timebox_done` and `timebox_cancel`.
+  `timebox_push` (nudge now), `timebox_done` (owner or supervisor) and
+  `timebox_cancel` (supervisor/user only; owners cannot cancel or push their
+  own box).
 - **Web parity:** every dashboard timebox action is backed by the same
   `timebox_*` MCP tools. `main` can call the tools for its own subordinates and
   for any timebox it can manage; `user` can operate all of them.
@@ -48,7 +54,9 @@ does the automatic pushes, idempotently per checkpoint/deadline:
 Messages are persisted in the normal mpt inbox (from `system`, kind `alert`)
 and delivered through Orca when a mailbox is bound, so an idle main/plan/todo
 agent is woken. Every timebox action is also appended to its `pushes` history
-and to the event log (`timebox_*`).
+and to the event log (`timebox_*`). Inputs are bounded (title 160, description
+2000, check-in note 2000, reasons 500, other notes 1000 characters; checkpoints
+must be inside the window) and titles are normalized to one line.
 
 ## MCP tools
 

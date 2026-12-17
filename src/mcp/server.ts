@@ -19,7 +19,7 @@ import { opsApprovalState, opsCommandAdvisory, opsInFlight, opsResourcesOf } fro
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
 import { logEvent } from '../core/state.js';
-import { formatTimeboxDetail, formatTimeboxLine } from '../core/timeboxes.js';
+import { formatTimeboxDetail, formatTimeboxLine, sameTimeboxOwner } from '../core/timeboxes.js';
 import type { Role } from '../core/types.js';
 import { isRole } from '../core/types.js';
 import { nextForRole, Workflow } from '../core/workflow.js';
@@ -211,13 +211,12 @@ function statusText(
     }
   }
   if (role) {
-    const myTimeboxes = wf
-      .listTimeboxes()
-      .filter(
-        (tb) =>
-          actorKey(tb.owner) ===
-          actorKey({ role, repo: repo ?? undefined, lane: lane ?? undefined }),
-      );
+    const callerActor: Actor = {
+      role,
+      repo: repo ?? undefined,
+      lane: lane ?? undefined,
+    };
+    const myTimeboxes = wf.listTimeboxes().filter((tb) => sameTimeboxOwner(callerActor, tb.owner));
     const attention = wf
       .listTimeboxes()
       .filter((tb) => tb.extension_request || tb.state === 'overdue');

@@ -203,6 +203,35 @@ function json(res: http.ServerResponse, data: unknown, code = 200) {
   res.end(body);
 }
 
+async function readJsonObjectBody(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<Record<string, unknown> | null> {
+  let body: unknown;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    json(res, { error: `无效的 JSON 请求体：${(e as Error).message}` }, 400);
+    return null;
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    json(res, { error: '请求体必须是 JSON 对象' }, 400);
+    return null;
+  }
+  return body as Record<string, unknown>;
+}
+
+function timeboxErrorStatus(e: unknown): number {
+  const msg = (e as Error).message || '';
+  if (/不存在/.test(msg)) return 404;
+  if (/已有待审批|已(?:完成|取消)/.test(msg)) return 409;
+  return 400;
+}
+
+function jsonTimeboxError(res: http.ServerResponse, e: unknown) {
+  return json(res, { error: (e as Error).message }, timeboxErrorStatus(e));
+}
+
 function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let data = '';
@@ -352,67 +381,108 @@ export function startWebServer(wf: Workflow, port: number): Promise<WebHandle> {
           return json(res, wf.listTimeboxes({ all: true }));
         }
         if (req.method === 'POST' && p === '/api/timeboxes/assign') {
-          const body = await readBody(req);
-          const v = wf.assignTimebox({
-            caller: { role: 'user' },
-            to: String(body.to || ''),
-            title: String(body.title || ''),
-            windowMin: Number(body.window_min),
-            checkpointsMin: Array.isArray(body.checkpoints_min)
-              ? (body.checkpoints_min as unknown[]).map((x) => Number(x))
-              : undefined,
-            description: typeof body.description === 'string' ? body.description : undefined,
-            startAt: typeof body.start_at === 'string' ? body.start_at : undefined,
-            onMiss: body.on_miss as 'push_then_escalate' | 'none' | undefined,
-          });
-          return json(res, v);
+          const body = await readJsonObjectBody(req, res);
+          if (!body) return;
+          try {
+            let checkpointsMin: number[] | undefined;
+            if (body.checkpoints_min !== undefined) {
+              if (!Array.isArray(body.checkpoints_min)) {
+                return json(res, { error: 'checkpoints_min 必须是数字数组' }, 400);
+              }
+              checkpointsMin = (body.checkpoints_min as unknown[]).map((x) => Number(x));
+            }
+            const v = wf.assignTimebox({
+              caller: { role: 'user' },
+              to: String(body.to || ''),
+              title: String(body.title || ''),
+              windowMin: Number(body.window_min),
+              checkpointsMin,
+              description: typeof body.description === 'string' ? body.description : undefined,
+              startAt: typeof body.start_at === 'string' ? body.start_at : undefined,
+              onMiss:
+                body.on_miss === undefined
+                  ? undefined
+                  : (body.on_miss as 'push_then_escalate' | 'none'),
+            });
+            return json(res, v);
+          } catch (e) {
+            return jsonTimeboxError(res, e);
+          }
         }
         if (req.method === 'POST' && p === '/api/timeboxes/push') {
-          const body = await readBody(req);
-          const v = wf.pushTimebox({
-            id: String(body.id || ''),
-            caller: { role: 'user' },
-            note: typeof body.note === 'string' ? body.note : undefined,
-          });
-          return json(res, v);
+          const body = await readJsonObjectBody(req, res);
+          if (!body) return;
+          try {
+            const v = wf.pushTimebox({
+              id: String(body.id || ''),
+              caller: { role: 'user' },
+              note: typeof body.note === 'string' ? body.note : undefined,
+            });
+            return json(res, v);
+          } catch (e) {
+            return jsonTimeboxError(res, e);
+          }
         }
         if (req.method === 'POST' && p === '/api/timeboxes/extend') {
-          const body = await readBody(req);
-          const v = wf.extendTimebox({
-            id: String(body.id || ''),
-            caller: { role: 'user' },
-            minutes: Number(body.minutes),
-            reason: typeof body.reason === 'string' ? body.reason : undefined,
-          });
-          return json(res, v);
+          const body = await readJsonObjectBody(req, res);
+          if (!body) return;
+          try {
+            const v = wf.extendTimebox({
+              id: String(body.id || ''),
+              caller: { role: 'user' },
+              minutes: Number(body.minutes),
+              reason: typeof body.reason === 'string' ? body.reason : undefined,
+            });
+            return json(res, v);
+          } catch (e) {
+            return jsonTimeboxError(res, e);
+          }
         }
         if (req.method === 'POST' && p === '/api/timeboxes/approve-extension') {
-          const body = await readBody(req);
-          const v = wf.approveTimeboxExtension({
-            id: String(body.id || ''),
-            caller: { role: 'user' },
-            approved: Boolean(body.approved),
-            note: typeof body.note === 'string' ? body.note : undefined,
-          });
-          return json(res, v);
+          const body = await readJsonObjectBody(req, res);
+          if (!body) return;
+          if (typeof body.approved !== 'boolean') {
+            return json(res, { error: 'approved 必须是布尔值' }, 400);
+          }
+          try {
+            const v = wf.approveTimeboxExtension({
+              id: String(body.id || ''),
+              caller: { role: 'user' },
+              approved: body.approved,
+              note: typeof body.note === 'string' ? body.note : undefined,
+            });
+            return json(res, v);
+          } catch (e) {
+            return jsonTimeboxError(res, e);
+          }
         }
         if (req.method === 'POST' && p === '/api/timeboxes/done') {
-          const body = await readBody(req);
-          const v = wf.doneTimebox({
-            id: String(body.id || ''),
-            caller: { role: 'user' },
-            note: typeof body.note === 'string' ? body.note : undefined,
-          });
-          return json(res, v);
+          const body = await readJsonObjectBody(req, res);
+          if (!body) return;
+          try {
+            const v = wf.doneTimebox({
+              id: String(body.id || ''),
+              caller: { role: 'user' },
+              note: typeof body.note === 'string' ? body.note : undefined,
+            });
+            return json(res, v);
+          } catch (e) {
+            return jsonTimeboxError(res, e);
+          }
         }
         if (req.method === 'POST' && p === '/api/timeboxes/cancel') {
-          const body = await readBody(req);
-          const v = wf.cancelTimebox({
-            id: String(body.id || ''),
-            caller: { role: 'user' },
-            reason: typeof body.reason === 'string' ? body.reason : undefined,
-          });
-          return json(res, v);
+          const body = await readJsonObjectBody(req, res);
+          if (!body) return;
+          try {
+            const v = wf.cancelTimebox({
+              id: String(body.id || ''),
+              caller: { role: 'user' },
+              reason: typeof body.reason === 'string' ? body.reason : undefined,
+            });
+            return json(res, v);
+          } catch (e) {
+            return jsonTimeboxError(res, e);
+          }
         }
         if (req.method === 'GET' && p === '/api/questions') {
           return json(res, wf.allQuestions());

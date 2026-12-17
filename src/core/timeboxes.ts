@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { type Actor, actorKey, sameActor } from './actors.js';
+import { type Actor, actorKey, actorMatches, sameActor } from './actors.js';
 import { runtimeDir } from './config.js';
 import { ensureDir, exists, isoNow, readText, writeAtomic } from './fsutil.js';
 import type { Role } from './types.js';
@@ -42,6 +42,7 @@ export interface TimeboxPush {
   text: string;
   by?: Actor;
   message_id?: string;
+  escalation_message_id?: string;
 }
 
 export interface TimeboxCheckin {
@@ -185,7 +186,12 @@ export function canAssignTimebox(caller: Actor, target: Actor): { ok: boolean; r
 
 /** Is `caller` the assigner or an ancestor/更高层 of the assigner? */
 export function canManageTimebox(caller: Actor, tb: Timebox): boolean {
-  if (sameActor(caller, tb.assigner)) return true;
+  // plan is a repo-level identity; tolerate legacy 1.20.0 records whose
+  // assigner was saved from a lane worktree as plan@repo/Mn.
+  const callerNorm = caller.role === 'plan' ? { role: 'plan' as const, repo: caller.repo } : caller;
+  const assignerNorm =
+    tb.assigner.role === 'plan' ? { role: 'plan' as const, repo: tb.assigner.repo } : tb.assigner;
+  if (sameActor(callerNorm, assignerNorm)) return true;
   if (caller.role === 'user') return true;
   if (caller.role === 'system') return true;
   const cr = ROLE_RANK[caller.role] ?? 0;
@@ -199,14 +205,28 @@ export function canManageTimebox(caller: Actor, tb: Timebox): boolean {
   return true;
 }
 
-/** Owner or assigner/higher can close a timebox. */
-export function canCloseTimebox(caller: Actor, tb: Timebox): boolean {
-  return sameActor(caller, tb.owner) || canManageTimebox(caller, tb);
+/**
+ * Does `caller` own this timebox? Repo-level owners (e.g. todo@repo) accept
+ * any lane-bound session in that repo, matching message routing semantics;
+ * lane-bound owners require the exact lane.
+ */
+export function sameTimeboxOwner(caller: Actor, owner: Actor): boolean {
+  return actorMatches(owner, caller);
 }
 
-/** Only the owner (or main/user) reports progress. */
+/** Owner or assigner/higher can mark a timebox done. */
+export function canCloseTimebox(caller: Actor, tb: Timebox): boolean {
+  return sameTimeboxOwner(caller, tb.owner) || canManageTimebox(caller, tb);
+}
+
+/** Only a superior/assigner/user can cancel a timebox; owners cannot self-cancel. */
+export function canCancelTimebox(caller: Actor, tb: Timebox): boolean {
+  return canManageTimebox(caller, tb);
+}
+
+/** Owner (including repo-level lanes) or user/system reports progress. */
 export function canCheckinTimebox(caller: Actor, tb: Timebox): boolean {
-  return sameActor(caller, tb.owner) || caller.role === 'user' || caller.role === 'system';
+  return sameTimeboxOwner(caller, tb.owner) || caller.role === 'user' || caller.role === 'system';
 }
 
 export class TimeboxStore {
@@ -302,12 +322,13 @@ export function timeboxRemainingText(v: TimeboxView): string {
 
 /** One-line CLI/MCP summary for a timebox. */
 export function formatTimeboxLine(v: TimeboxView): string {
+  const oneLine = (s: string) => s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
   const ext = v.extension_request
-    ? ` · 延期待批 +${v.extension_request.minutes} 分钟（${v.extension_request.reason}）`
+    ? ` · 延期待批 +${v.extension_request.minutes} 分钟（${oneLine(v.extension_request.reason)}）`
     : '';
   const assigner = timeboxActorLabel(v.assigner);
   const owner = timeboxActorLabel(v.owner);
-  return `${v.id} [${timeboxStateLabel(v.state)}] ${v.title} · ${assigner} → ${owner} · ${timeboxRemainingText(v)}${ext}`;
+  return `${v.id} [${timeboxStateLabel(v.state)}] ${oneLine(v.title)} · ${assigner} → ${owner} · ${timeboxRemainingText(v)}${ext}`;
 }
 
 /** Multi-line detail for timebox_status(id=...). */
