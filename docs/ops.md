@@ -146,9 +146,16 @@ ops_apply(approval="op-...", repo="ops")
   committed milestones); `commit_approvals` only lists live ones.
 - Agents cannot run `mpt-workflow ops-*` from Bash; the hook blocks it. The user
   approves; the agent (or user) applies.
-- `ops_request` shows command-style advisories (`opsCommandAdvisory`) when a
-  command is very long, multi-line/heredoc, uses `pkill`/`killall`, or invokes a
-  relative `./script`; they are hints, not a block.
+- `ops_request` shows command-style advisories (`opsCommandAdvisory` /
+  `opsRequestAdvisory`) when a command is very long, multi-line/heredoc, uses
+  `pkill`/`killall`, invokes a relative `./script`, uses `/tmp`, copies full
+  directories into `.bak-*` backups without mentioning rotation/retention, or
+  performs cleanup without a dry-run/keep-list plan. They are hints, not a hard
+  block; `main` should return incomplete requests to ops before approving.
+- `main` approval gate: verify backup retention/rotation and cleanup
+  dry-run/keep lists, and check resources before approving; reject or return
+  requests that omit them. Periodically review ops logs, one-off scripts and
+  leftover backup directories for cleanup.
 
 ## Ops command style and layout
 
@@ -176,6 +183,24 @@ conventions for deployment repos (not enforced as a hard rejection):
   config to a local copy (`scp`/`rsync` read), edit and validate locally, push
   back atomically (temp file + rename) into the canonical path, then trigger/
   wait for the service's reload and run a health check; keep a rollback copy.
+- **Backup rotation is mandatory.** Never create unbounded full-directory
+  copies on every deploy (`cp -a app app.bak-<ts>`). Keep the current release
+  plus a bounded rollback window (default: latest 3 backups, or explicitly
+  named key versions); prune older backups in the deploy script or an approved
+  cleanup run. Prefer versioned release dirs + `current` symlink or
+  `rsync --link-dest` hardlink snapshots over full copies. Deployment scripts
+  that create backups must implement rotation themselves.
+- **Cleanup must be dry-run first.** Cleanup requests must show an exact list
+  of paths, sizes and the keep list from a dry-run before `ops_request`
+  approval. Use explicit paths/scripts; never delete production/current/active
+  data or use wildcard `rm -rf` globs. After approval, verify service health and
+  report reclaimed space and counts.
+- **Temp/script/log hygiene.** Put temporary files under `/tmp/<task>/` with a
+  `trap` cleanup; delete one-off scripts, temp reports and pid files after use.
+  Keep only canonical start/stop/deploy scripts (committed in the ops repo).
+  Do not create a new script for every retry: read the log, fix the root cause,
+  and reuse a parameterized script. Append logs to fixed paths and rotate or
+  archive old logs; archive/clean orphan ops logs regularly.
 - **Long runs are observable.** Use `ops_apply` + `ops_status` (above) instead
   of a blocking one-shot call; read the log before retrying a timeout (`exit
   124`).

@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (expand on demand), actual relay totals with truncation hints, new actionable tiles
     (timebox attention, next steps, agent unread), preserved timebox details/focus across
     live state refreshes, and milestone chips wrap on narrow screens.
+  - **ops hygiene limits**: `opsCommandAdvisory`/`opsRequestAdvisory` now flag unbounded
+    `cp -a` backup directories without rotation, wildcard/recursive cleanup without a
+    dry-run/keep-list plan, and `/tmp` temp paths; role rules, bootstrap guidance,
+    `AGENTS.md` generation and `docs/ops.md` require backup rotation (keep current +
+    latest 3 or named key versions), dry-run cleanup with explicit paths/keep lists,
+    temp/one-off script/log cleanup, no new script per retry, and main approval checks.
 
 ## [1.20.1] - 2026-12-17
 

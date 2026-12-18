@@ -1183,6 +1183,8 @@ export class Workflow {
           ? `- 你是并行 ops run ${input.milestone}（身份 ops@${input.repo}/${input.milestone}）；读 ${repoDocs.todoRel(input.milestone)}，不要改其他 run 的文件。`
           : '- 你未绑定 milestone（单 ops worker）；并行 run 请由 main 用 milestone 分别 spawn。',
         '- ops_request 必须声明 resources（默认 target；可加主机/服务/端口等）。资源与活跃 ops 重叠时，main 必须显式确认可并行并记录理由；不要自行假设互不影响。',
+        '- ops 备份/清理限制：备份必须轮转（默认保留当前+最近 3 份或明确关键版本，优先 release/symlink 或 hardlink 快照），禁止无上限 cp -a 整目录备份；清理先 dry-run 精确清单+大小+保留项，禁止通配删除；执行后验证健康并报告回收空间。',
+        '- ops 记录卫生：临时文件/一次性脚本用完即清（/tmp/<task> + trap）；重提前先看日志定位根因，不要盲目重试或每次重试造新脚本；日志固定追加并轮转；不要留大批 .bak-*、临时报告或孤儿日志。',
         '- 检查与部署可以并行执行；执行前确认批准里的 resources/并行确认状态。',
         '- 事故用 incident_open；关闭前完成 docs/incidents/<id>.md。',
         '- 不验收自己的里程碑；持续负责 ops，直到 main 停止你。',

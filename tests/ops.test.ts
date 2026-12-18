@@ -8,6 +8,7 @@ import { init } from '../src/core/init.js';
 import {
   opsApprovalsDir,
   opsCommandAdvisory,
+  opsRequestAdvisory,
   readOpsApproval,
   readOpsJob,
 } from '../src/core/ops.js';
@@ -443,6 +444,35 @@ test('ops command advisory flags long/inline, pkill and relative scripts', () =>
   assert.ok(warnings.some((w) => /相对路径/.test(w)));
   const long = opsCommandAdvisory(`echo ${'x'.repeat(900)}`);
   assert.ok(long.some((w) => /命令长度/.test(w)));
+});
+
+test('ops advisory flags unbounded backups, cleanup and temp paths; request needs retention/cleanup plan', () => {
+  const backup = opsCommandAdvisory(
+    'cp -a /home/jas/apps/market_data /home/jas/apps/market_data.bak-$(date +%s)',
+  );
+  assert.ok(backup.some((w) => /轮转|保留当前/.test(w)));
+  const cleanup = opsCommandAdvisory('rm -rf /home/jas/apps/market_data.bak-*');
+  assert.ok(cleanup.some((w) => /dry-run|通配/.test(w)));
+  const tmp = opsCommandAdvisory('/bin/sh /tmp/mytask/run.sh');
+  assert.ok(tmp.some((w) => /\/tmp/.test(w)));
+
+  const missingCleanupPlan = opsRequestAdvisory({
+    command: 'bash /home/jas/apps/infra/scripts/apply_market_data_cleanup.sh',
+    summary: '清理 leaf 旧备份',
+    reason: '腾空间',
+  });
+  assert.ok(missingCleanupPlan.some((w) => /dry-run|保留清单/.test(w)));
+  const missingRetention = opsRequestAdvisory({
+    command: 'bash /home/jas/apps/infra/scripts/apply_deploy.sh',
+    summary: '部署并 backup 旧目录',
+  });
+  assert.ok(missingRetention.some((w) => /保留\/轮转/.test(w)));
+  const goodCleanup = opsRequestAdvisory({
+    command: 'bash /home/jas/apps/infra/scripts/apply_cleanup.sh --dry-run',
+    summary: '清理旧备份（dry-run 精确清单；保留当前+最近3份）',
+    reason: 'retention cleanup',
+  });
+  assert.ok(!goodCleanup.some((w) => /dry-run|保留\/轮转/.test(w)));
 });
 
 test('MCP ops_request shows command advisory and ops_status reports completion', async () => {
