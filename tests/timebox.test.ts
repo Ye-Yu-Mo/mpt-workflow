@@ -36,7 +36,21 @@ function fixture() {
     git(abs, ['commit', '-qm', 'init']);
   }
   init({ root, program: 'tb-test', repos: ['repo-a', 'repo-b', 'infra'], adopt: true });
-  return { root, wf: new Workflow(root) };
+  const wf = new Workflow(root);
+  const nowIso = new Date().toISOString();
+  wf.lanes.save({
+    lane_id: 'repo-a-M1-test',
+    repo: 'repo-a',
+    milestone: 'M1',
+    actor: 'todo@repo-a/M1',
+    worktree_abs: path.join(root, 'repo-a'),
+    branch: 'main',
+    base_head: '',
+    state: 'active',
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+  return { root, wf };
 }
 
 function textOf(out: unknown): string {
@@ -140,11 +154,16 @@ test('timebox_assign enforces the superior hierarchy', () => {
       wf.assignTimebox({ caller: { role: 'main' }, to: 'ops@repo-a', title: 'x', windowMin: 5 }),
     /ops\/infra/,
   );
-  // non-ops target cannot bind an ops repo
+  // non-ops/plan target cannot bind an ops repo
   assert.throws(
     () =>
-      wf.assignTimebox({ caller: { role: 'main' }, to: 'plan@infra', title: 'x', windowMin: 5 }),
-    /只能指派给 ops/,
+      wf.assignTimebox({
+        caller: { role: 'user' },
+        to: 'todo@infra/M1',
+        title: 'x',
+        windowMin: 5,
+      }),
+    /只能指派给 ops\/plan/,
   );
 });
 
@@ -782,6 +801,129 @@ test('input validation, single-line titles, done caps and on_miss enum', () => {
   assert.throws(() => new Workflow(badRoot), /无法读取或解析/);
 });
 
+test('timebox targets reject ghost/released lanes, allow plan on ops repos', () => {
+  const { wf } = fixture();
+  assert.throws(
+    () =>
+      wf.assignTimebox({
+        caller: { role: 'plan', repo: 'repo-a' },
+        to: 'todo@repo-a/M999',
+        title: 'ghost lane',
+        windowMin: 10,
+        checkpointsMin: [],
+      }),
+    /不存在/,
+  );
+  const lane = wf.lanes.list().find((l) => l.lane_id === 'repo-a-M1-test');
+  assert.ok(lane);
+  wf.lanes.save({ ...lane, state: 'released' });
+  assert.throws(
+    () =>
+      wf.assignTimebox({
+        caller: { role: 'plan', repo: 'repo-a' },
+        to: 'todo@repo-a/M1',
+        title: 'released lane',
+        windowMin: 10,
+        checkpointsMin: [],
+      }),
+    /状态为 released/,
+  );
+  // main -> plan@infra is allowed even though infra is an ops repo
+  const planInfra = wf.assignTimebox({
+    caller: { role: 'main' },
+    to: 'plan@infra',
+    title: 'infra plan',
+    windowMin: 10,
+    checkpointsMin: [],
+  });
+  assert.equal(planInfra.owner.role, 'plan');
+  assert.equal(planInfra.owner.repo, 'infra');
+});
+
+test('repo-level fanout uses active/live lanes only and avoids duplicate repo targets', () => {
+  const { wf } = fixture();
+  const nowIso = new Date().toISOString();
+  wf.orcaAgents.bind({
+    actor: 'todo@repo-a/M1',
+    role: 'todo',
+    repo: 'repo-a',
+    milestone: 'M1',
+    mailbox: 'term_live',
+    last_seen: nowIso,
+  });
+  wf.orcaAgents.bind({
+    actor: 'todo@repo-a/M99',
+    role: 'todo',
+    repo: 'repo-a',
+    milestone: 'M99',
+    mailbox: 'term_old',
+    state: 'stopped',
+    last_seen: nowIso,
+  });
+  wf.orcaAgents.bind({
+    actor: 'todo@repo-a',
+    role: 'todo',
+    repo: 'repo-a',
+    mailbox: 'term_repo',
+    last_seen: nowIso,
+  });
+  const tb = wf.assignTimebox({
+    caller: { role: 'plan', repo: 'repo-a' },
+    to: 'todo@repo-a',
+    title: 'fanout',
+    windowMin: 10,
+    checkpointsMin: [],
+  });
+  const targets = wf.msgs
+    .list()
+    .filter((m) => m.refs.timebox_id === tb.id)
+    .map((m) => `${m.to.role}@${m.to.repo || ''}/${m.to.lane || ''}`);
+  assert.deepEqual([...new Set(targets)], ['todo@repo-a/M1']);
+  assert.ok(!targets.some((t) => t.includes('M99')));
+  assert.ok(!targets.some((t) => t === 'todo@repo-a/'));
+});
+
+test('corrupt timebox records are skipped and tick heartbeat health works', () => {
+  const { root, wf } = fixture();
+  const dir = path.join(root, '.workflow/runtime/timeboxes');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'tb-no-created.json'),
+    JSON.stringify({ id: 'tb-no-created', title: 'bad' }),
+  );
+  fs.writeFileSync(
+    path.join(dir, 'tb-no-owner.json'),
+    JSON.stringify({
+      id: 'tb-no-owner',
+      title: 'bad2',
+      assigner: { role: 'main' },
+      owner: null,
+      created_at: new Date().toISOString(),
+      start_at: new Date().toISOString(),
+      due_at: new Date().toISOString(),
+      window_sec: 60,
+      status: 'active',
+    }),
+  );
+  const tb = wf.assignTimebox({
+    caller: { role: 'main' },
+    to: 'plan@repo-a',
+    title: 'good',
+    windowMin: 10,
+    checkpointsMin: [],
+  });
+  const list = wf.listTimeboxes({ all: true });
+  assert.deepEqual(
+    list.map((v) => v.id),
+    [tb.id],
+  );
+  assert.match(wf.timeboxTickHealth() ?? '', /没有 timebox tick 心跳/);
+  wf.tickTimeboxes();
+  assert.equal(wf.timeboxTickHealth(), null);
+  const doctorRows = wf.doctor();
+  assert.ok(doctorRows.some((f) => f.code === 'timebox-tick' && f.level === 'OK'));
+});
+
 test('tick and mutations share the same per-timebox lock', () => {
   const { root, wf } = fixture();
   const now = Date.now();
@@ -848,6 +990,29 @@ test('CLI timebox-tick validates --interval and exits promptly on SIGINT', {
   child.kill('SIGINT');
   await new Promise<void>((resolve) => child.on('exit', () => resolve()));
   assert.ok(Date.now() - t0 < 1500, `daemon took ${Date.now() - t0}ms to exit`);
+});
+
+test('MCP inbox defaults to unread-only 30 rows with a truncation hint', async () => {
+  const { root, wf } = fixture();
+  for (let i = 0; i < 35; i++) {
+    wf.msgs.send({
+      from: { role: 'main' },
+      to: { role: 'plan', repo: 'repo-a' },
+      kind: 'alert',
+      subject: `bulk ${i}`,
+      body: 'x',
+    });
+  }
+  const tools = buildTools({ root });
+  const out = await invokeTool(
+    tools,
+    'inbox',
+    {},
+    { wf, role: 'plan', repo: 'repo-a', declared: true },
+  );
+  const text = textOf(out);
+  assert.match(text, /显示 30 \/ 35 条/);
+  assert.match(text, /另有 5 条未显示/);
 });
 
 test('web API supports timebox assignment, approval, push and done', async () => {

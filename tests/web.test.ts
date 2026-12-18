@@ -223,7 +223,7 @@ test('dashboard renders from a live API', async () => {
 
     assert.equal(doc.querySelectorAll('#repos .repo').length, 2, 'repo cards');
     assert.equal(doc.querySelectorAll('#repos .ms').length, 2, 'milestone chips');
-    assert.equal(doc.querySelectorAll('#tiles .tile').length, 5, 'five stat tiles');
+    assert.equal(doc.querySelectorAll('#tiles .tile').length, 7, 'seven stat tiles');
     assert.ok(doc.querySelectorAll('#next .row-item').length > 0, 'next actions');
     assert.match(doc.querySelector('#relay')?.textContent || '', /plan@repo-a/);
     assert.match(doc.querySelector('#relay')?.textContent || '', /relay-render-check/);

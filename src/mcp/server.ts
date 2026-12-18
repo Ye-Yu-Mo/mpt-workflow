@@ -15,7 +15,7 @@ import {
   formatMessage,
   sameActor,
 } from '../core/messages.js';
-import { opsApprovalState, opsCommandAdvisory, opsInFlight, opsResourcesOf } from '../core/ops.js';
+import { opsApprovalState, opsInFlight, opsRequestAdvisory, opsResourcesOf } from '../core/ops.js';
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
 import { logEvent } from '../core/state.js';
@@ -62,7 +62,8 @@ const READ_ROLES: Role[] = ['main', 'plan', 'todo', 'ops', 'test', 'user'];
 const ROLE_RULES: Record<Role, string[]> = {
   main: [
     '硬规则：main 拥有与 user 相同的完整权限（可读写任意仓库文件、运行完整 CLI、直接 git commit/merge/push 含 force、直接操作 Orca、spawn 任意角色）；不再限制 main 只写文档。',
-    '唯一保留的边界是运维要求：部署/重启/回滚等远端变更仍走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更仍被拒绝。运维命令遵守短绝对路径脚本、PID 精准启停、日志追加重定向、配置/密钥规范路径与热更新、禁止 pkill/killall 和冗余临时脚本。',
+    '唯一保留的边界是运维要求：部署/重启/回滚等远端变更仍走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。运维命令遵守短绝对路径脚本、PID 精准启停、日志追加重定向、配置/密钥规范路径与热更新、禁止 pkill/killall 和冗余临时脚本。',
+    'main 审批 ops 前必须检查：备份是否有轮转策略（禁止无上限 cp -a 整目录备份，默认保留当前 + 最近 3 份或明确关键版本，优先 release/symlink 或 hardlink 快照）；清理是否先 dry-run 精确清单+大小+保留项、是否禁止通配删除、完成后是否验证服务与报告回收空间；缺这些的请求退回 ops 补齐后再批准。main 定期检查 ops 日志/一次性脚本/备份残留并排清理。',
     '严格阶梯与协调：main 仍是全局协调者；可直接完成任何角色的工作，但修改里程碑状态仍通过 milestone_*，测试/构建证据优先用 evidence_run。',
     '并行优先：按仓和「影响文件」拆分 lane；独立项立即并行，只有同文件、同主机或共享 manifest（如根 Cargo.toml）才串行；共享文件只串行该改动或指定 owner，不要因此阻塞整个里程碑。',
     '会话卫生：每完成里程碑/阶段或每约 2 小时，agent_status(refresh=true, reconcile=true) 回收 settled worker，关闭已完成/空闲的 todo/test 终端，只保留 main/plan/ops 和 active lane；用 mpt-workflow gc --apply 清旧 session/binding/outbox/lane。',
@@ -100,6 +101,8 @@ const ROLE_RULES: Record<Role, string[]> = {
     '严格阶梯：只向 main 汇报；不要直接驱动 plan/todo。',
     '部署/重启/回滚必须走 ops_request → main/user 批准 → ops_apply；evidence_run/Bash 的远端变更是被拒绝的。ops 可用 milestone 作为并行 run 身份（ops@repo/Mn）；ops_request 声明 resources（默认 target），资源重叠时 main 必须显式确认并行并记录理由。',
     'ops 命令规范：用绝对路径的短 wrapper 脚本（如 /home/.../start.sh >> /home/.../x.log 2>&1），优先 PID 文件精准启停，避免 pkill/killall、长内联命令和 heredoc；不要保留冗余临时脚本。',
+    'ops 备份/清理限制：禁止无上限 cp -a 整目录备份；备份必须轮转（默认保留当前 + 最近 3 份或明确关键版本，优先 release 目录/current symlink 或 rsync --link-dest）。清理必须先 dry-run 输出精确清单+大小+保留列表，禁止通配删除生产/备份/当前版本；执行后验证服务健康并报告回收空间。',
+    'ops 记录卫生：一次性脚本/临时文件放 /tmp/<task>/ 并用 trap 清理，用完即删或提交 infra git；重提前先读日志定位根因，不要盲目重试或为每次重试造新脚本；日志固定追加并轮转；无对应审批的旧 ops 日志定期归档/清理。',
     'ops_apply 会在后台执行并实时写日志；长任务返回 running 后用 ops_status 查看，完成后会自动记录证据；exit=124 先读日志再决定，不要盲目重试。',
     '不要在输出、证据或提交中打印凭据；事故用 incident_open，并完成 docs/incidents/<id>.md。',
     '时间盒：收到 main 指派的时间盒按时用 timebox_checkin 回报；部署等长任务预计超长时用 timebox_request_extension 向 main 申请延期。',
@@ -216,15 +219,28 @@ function statusText(
       repo: repo ?? undefined,
       lane: lane ?? undefined,
     };
-    const myTimeboxes = wf.listTimeboxes().filter((tb) => sameTimeboxOwner(callerActor, tb.owner));
-    const attention = wf
-      .listTimeboxes()
-      .filter((tb) => tb.extension_request || tb.state === 'overdue');
+    const allActive = wf.listTimeboxes();
+    const myTimeboxes = allActive.filter((tb) => sameTimeboxOwner(callerActor, tb.owner));
+    const attention = allActive.filter((tb) => tb.extension_request || tb.state === 'overdue');
     const shown = new Map(myTimeboxes.concat(attention).map((tb) => [tb.id, tb] as const));
+    if (role === 'main' || role === 'user') {
+      for (const tb of allActive) shown.set(tb.id, tb);
+    } else if (role === 'plan' || role === 'ops') {
+      for (const tb of allActive) {
+        if (tb.owner.repo === repo || tb.assigner.repo === repo) shown.set(tb.id, tb);
+      }
+    }
     if (shown.size) {
       lines.push('');
-      lines.push('时间盒:');
-      for (const tb of shown.values()) lines.push(`  ${formatTimeboxLine(tb)}`);
+      const maxShown = 20;
+      const items = [...shown.values()];
+      lines.push(`时间盒（${items.length} 个活跃/待处理）:`);
+      for (const tb of items.slice(0, maxShown)) lines.push(`  ${formatTimeboxLine(tb)}`);
+      if (items.length > maxShown) {
+        lines.push(`  … 另有 ${items.length - maxShown} 个（timebox_status(all=true) 查看）`);
+      }
+      const health = wf.timeboxTickHealth();
+      if (health) lines.push(`  WARN: ${health}`);
     }
   }
   if (st.next.length) {
@@ -812,7 +828,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'inbox',
       description:
-        '列出消息。默认当前 actor；main/user 可查任意 role。会顺带把 queued 提升为 unread。',
+        '列出消息（默认只显示未读，最多 30 条；unread_only=false / limit 可扩大范围）。默认当前 actor；main/user 可查任意 role。会顺带把 queued 提升为 unread。',
       roles: READ_ROLES,
       schema: {
         role: z.enum(['main', 'plan', 'todo', 'ops', 'test', 'user']).optional(),
@@ -835,17 +851,28 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         assertCanQuery(ctx, target);
         ctx.wf.msgs.promoteQueued(target);
         ctx.wf.msgs.expireDue();
-        const list = ctx.wf.msgs.forActor(target, {
-          unreadOnly: Boolean(args.unread_only),
+        const all = ctx.wf.msgs.forActor(target, {
+          unreadOnly: args.unread_only === undefined ? true : Boolean(args.unread_only),
           includeAcked: Boolean(args.include_acked),
           kind: args.kind as 'alert' | undefined,
-          limit: args.limit as number | undefined,
         });
+        const maxDefault = 30;
+        const requested =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.floor(args.limit))
+            : maxDefault;
+        const list = requested < all.length ? all.slice(0, requested) : all;
         const unread = ctx.wf.msgs.unreadCount(target);
         const blocking = ctx.wf.msgs.blockingFor(target).length;
         if (!list.length) return `${actorKey(target)}: 没有消息（未读 0）。`;
+        const hidden = all.length - list.length;
         return [
-          `${actorKey(target)}: ${list.length} 条 · 未读 ${unread} · blocking ${blocking}`,
+          `${actorKey(target)}: 显示 ${list.length} / ${all.length} 条 · 未读 ${unread} · blocking ${blocking}`,
+          ...(hidden > 0
+            ? [
+                `… 另有 ${hidden} 条未显示（limit 查看更多；unread_only=true 只看未读；用 refs/repo/role 收窄范围）`,
+              ]
+            : []),
           '',
           ...list.map((m) => formatMessage(m)),
         ].join('\n');
@@ -1417,7 +1444,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             : undefined,
         });
         const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
-        const advisory = opsCommandAdvisory(a.command);
+        const advisory = opsRequestAdvisory(a);
         return [
           `运维审批已创建: ${a.id}`,
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
@@ -1587,10 +1614,18 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         try {
-          if (args.id) return formatTimeboxDetail(ctx.wf.getTimebox(String(args.id)));
+          if (args.id) {
+            const v = ctx.wf.getTimebox(String(args.id));
+            const health = v.status === 'active' ? ctx.wf.timeboxTickHealth() : null;
+            return [formatTimeboxDetail(v), ...(health ? [`WARN: ${health}`] : [])].join('\n');
+          }
           const list = ctx.wf.listTimeboxes({ all: Boolean(args.all) });
           if (!list.length) return '没有时间盒。';
-          return list.map((v) => formatTimeboxLine(v)).join('\n');
+          const health = ctx.wf.timeboxTickHealth();
+          return [
+            ...list.map((v) => formatTimeboxLine(v)),
+            ...(health ? [`WARN: ${health}`] : []),
+          ].join('\n');
         } catch (e) {
           return err((e as Error).message);
         }

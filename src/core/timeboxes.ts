@@ -141,8 +141,44 @@ export function formatDurationMs(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-export function timeboxActorLabel(a: Actor): string {
-  return actorKey(a);
+export function timeboxActorLabel(a?: Actor | null): string {
+  return a ? actorKey(a) : '?';
+}
+
+const TIMEBOX_STATUSES: TimeboxStatus[] = ['active', 'done', 'canceled'];
+
+/** Validate and normalize a persisted timebox record (skip corrupt/unsupported files). */
+function parseTimeboxRecord(raw: unknown): Timebox | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const tb = raw as Partial<Timebox> & Record<string, unknown>;
+  if (typeof tb.id !== 'string' || !TIMEBOX_ID_RE.test(tb.id)) return null;
+  if (typeof tb.title !== 'string') return null;
+  for (const key of ['assigner', 'owner'] as const) {
+    const a = tb[key] as Partial<Actor> | undefined;
+    if (!a || typeof a !== 'object' || typeof a.role !== 'string') return null;
+  }
+  if (typeof tb.created_at !== 'string') return null;
+  if (typeof tb.start_at !== 'string' || !Number.isFinite(Date.parse(tb.start_at))) return null;
+  if (typeof tb.due_at !== 'string' || !Number.isFinite(Date.parse(tb.due_at))) return null;
+  if (typeof tb.window_sec !== 'number' || !Number.isFinite(tb.window_sec) || tb.window_sec <= 0) {
+    return null;
+  }
+  if (!TIMEBOX_STATUSES.includes(tb.status as TimeboxStatus)) return null;
+  const checkpoints = Array.isArray(tb.checkpoints_sec)
+    ? tb.checkpoints_sec.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+    : [];
+  return {
+    ...(tb as Timebox),
+    checkpoints_sec: checkpoints,
+    checkpoint_notified_at: Array.isArray(tb.checkpoint_notified_at)
+      ? (tb.checkpoint_notified_at as (string | null)[])
+      : checkpoints.map(() => null),
+    extensions: Array.isArray(tb.extensions) ? tb.extensions : [],
+    pushes: Array.isArray(tb.pushes) ? tb.pushes : [],
+    checkins: Array.isArray(tb.checkins) ? tb.checkins : [],
+    last_checkin: tb.last_checkin ?? null,
+    extension_request: tb.extension_request ?? null,
+  };
 }
 
 const ROLE_RANK: Record<string, number> = {
@@ -248,20 +284,20 @@ export class TimeboxStore {
     if (!exists(this.dir)) return [];
     let names: string[] = [];
     try {
-      names = fs.readdirSync(this.dir).filter((n) => n.endsWith('.json'));
+      names = fs.readdirSync(this.dir).filter((n) => n.endsWith('.json') && !n.startsWith('.'));
     } catch {
       return [];
     }
     const out: Timebox[] = [];
     for (const n of names) {
       try {
-        const tb = JSON.parse(readText(path.join(this.dir, n))) as Timebox;
-        if (tb && typeof tb.id === 'string' && TIMEBOX_ID_RE.test(tb.id)) out.push(tb);
+        const tb = parseTimeboxRecord(JSON.parse(readText(path.join(this.dir, n))));
+        if (tb) out.push(tb);
       } catch {
         /* skip malformed record */
       }
     }
-    return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return out.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
   }
 
   get(idOrPrefix: string): Timebox | null {
@@ -269,7 +305,7 @@ export class TimeboxStore {
     const direct = this.file(key);
     if (direct && exists(direct)) {
       try {
-        return JSON.parse(readText(direct)) as Timebox;
+        return parseTimeboxRecord(JSON.parse(readText(direct)));
       } catch {
         return null;
       }
@@ -290,6 +326,46 @@ export class TimeboxStore {
     ensureDir(this.dir);
     writeAtomic(p, `${JSON.stringify(record, null, 2)}\n`);
     return record;
+  }
+}
+
+export function timeboxTickFile(root: string): string {
+  return path.join(timeboxesDir(root), '.tick.json');
+}
+
+export interface TimeboxTickHeartbeat {
+  at: string;
+  pid: number;
+  version?: string;
+}
+
+export function writeTimeboxTickHeartbeat(root: string, now = Date.now(), version?: string): void {
+  try {
+    ensureDir(timeboxesDir(root));
+    const hb: TimeboxTickHeartbeat = {
+      at: new Date(now).toISOString(),
+      pid: process.pid,
+      ...(version ? { version } : {}),
+    };
+    writeAtomic(timeboxTickFile(root), `${JSON.stringify(hb, null, 2)}\n`);
+  } catch {
+    /* heartbeat is best-effort */
+  }
+}
+
+export function readTimeboxTickHeartbeat(root: string): TimeboxTickHeartbeat | null {
+  const file = timeboxTickFile(root);
+  if (!exists(file)) return null;
+  try {
+    const raw = JSON.parse(readText(file)) as Partial<TimeboxTickHeartbeat>;
+    if (!raw || typeof raw.at !== 'string') return null;
+    return {
+      at: raw.at,
+      pid: typeof raw.pid === 'number' ? raw.pid : 0,
+      ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -322,13 +398,17 @@ export function timeboxRemainingText(v: TimeboxView): string {
 
 /** One-line CLI/MCP summary for a timebox. */
 export function formatTimeboxLine(v: TimeboxView): string {
-  const oneLine = (s: string) => s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  const oneLine = (s: string) =>
+    String(s ?? '')
+      .replace(/\s*[\r\n]+\s*/g, ' ')
+      .trim();
   const ext = v.extension_request
     ? ` · 延期待批 +${v.extension_request.minutes} 分钟（${oneLine(v.extension_request.reason)}）`
     : '';
   const assigner = timeboxActorLabel(v.assigner);
   const owner = timeboxActorLabel(v.owner);
-  return `${v.id} [${timeboxStateLabel(v.state)}] ${oneLine(v.title)} · ${assigner} → ${owner} · ${timeboxRemainingText(v)}${ext}`;
+  const title = oneLine(v.title) || '(untitled)';
+  return `${v.id} [${timeboxStateLabel(v.state)}] ${title} · ${assigner} → ${owner} · ${timeboxRemainingText(v)}${ext}`;
 }
 
 /** Multi-line detail for timebox_status(id=...). */

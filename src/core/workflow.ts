@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { VERSION } from '../version.js';
 import { checkAcl } from './acl.js';
 import { type Actor, actorKey, sameActor, sessionTitle } from './actors.js';
 import {
@@ -196,12 +197,14 @@ import {
   formatDurationMs,
   newTimeboxId,
   parseTimeboxTarget,
+  readTimeboxTickHeartbeat,
   sameTimeboxOwner,
   type Timebox,
   TimeboxStore,
   type TimeboxView,
   timeboxNearThresholdMs,
   timeboxView,
+  writeTimeboxTickHeartbeat,
 } from './timeboxes.js';
 import type {
   AgentBinding,
@@ -338,6 +341,8 @@ export class Workflow {
   private gitCache?: Map<string, GitInfo>;
   /** Short-lived Orca dispatch liveness cache (mail resolution). */
   private workerLiveCache = new Map<string, { live: boolean | null; at: number }>();
+  /** Timebox notifications persisted under the lock, delivered after release. */
+  private timeboxOutbox: Message[] = [];
 
   constructor(root: string, cfg?: ProgramConfig) {
     this.root = path.resolve(root);
@@ -887,20 +892,37 @@ export class Workflow {
     });
     // Only blocking/actionable mail wakes an agent with a question; routine
     // alerts are status, which Orca stores without expecting a reply.
-    const type: 'question' | 'handoff' | 'status' | 'escalation' =
-      message.refs.escalated_by || message.from.role === 'system'
-        ? 'escalation'
-        : message.blocking
-          ? (this.cfg.orca?.mail?.type ?? 'question')
-          : message.refs.handoff
-            ? 'handoff'
-            : 'status';
-    const priority: 'normal' | 'high' | 'urgent' =
-      type === 'escalation'
-        ? 'urgent'
-        : message.blocking
-          ? (this.cfg.orca?.mail?.priority_blocking ?? 'high')
-          : 'normal';
+    const tbKind =
+      typeof message.refs.timebox_kind === 'string' ? message.refs.timebox_kind : undefined;
+    let type: 'question' | 'handoff' | 'status' | 'escalation';
+    let priority: 'normal' | 'high' | 'urgent';
+    if (tbKind) {
+      if (tbKind === 'overdue' || tbKind === 'overdue_escalation' || tbKind === 'manual') {
+        type = 'escalation';
+        priority = 'urgent';
+      } else if (tbKind === 'extension_request') {
+        type = 'question';
+        priority = 'high';
+      } else {
+        type = 'status';
+        priority = 'normal';
+      }
+    } else {
+      type =
+        message.refs.escalated_by || message.from.role === 'system'
+          ? 'escalation'
+          : message.blocking
+            ? (this.cfg.orca?.mail?.type ?? 'question')
+            : message.refs.handoff
+              ? 'handoff'
+              : 'status';
+      priority =
+        type === 'escalation'
+          ? 'urgent'
+          : message.blocking
+            ? (this.cfg.orca?.mail?.priority_blocking ?? 'high')
+            : 'normal';
+    }
     const send = (to: string) =>
       sendOrcaMail({
         root: this.root,
@@ -1161,6 +1183,8 @@ export class Workflow {
           ? `- 你是并行 ops run ${input.milestone}（身份 ops@${input.repo}/${input.milestone}）；读 ${repoDocs.todoRel(input.milestone)}，不要改其他 run 的文件。`
           : '- 你未绑定 milestone（单 ops worker）；并行 run 请由 main 用 milestone 分别 spawn。',
         '- ops_request 必须声明 resources（默认 target；可加主机/服务/端口等）。资源与活跃 ops 重叠时，main 必须显式确认可并行并记录理由；不要自行假设互不影响。',
+        '- ops 备份/清理限制：备份必须轮转（默认保留当前+最近 3 份或明确关键版本，优先 release/symlink 或 hardlink 快照），禁止无上限 cp -a 整目录备份；清理先 dry-run 精确清单+大小+保留项，禁止通配删除；执行后验证健康并报告回收空间。',
+        '- ops 记录卫生：临时文件/一次性脚本用完即清（/tmp/<task> + trap）；重提前先看日志定位根因，不要盲目重试或每次重试造新脚本；日志固定追加并轮转；不要留大批 .bak-*、临时报告或孤儿日志。',
         '- 检查与部署可以并行执行；执行前确认批准里的 resources/并行确认状态。',
         '- 事故用 incident_open；关闭前完成 docs/incidents/<id>.md。',
         '- 不验收自己的里程碑；持续负责 ops，直到 main 停止你。',
@@ -5598,47 +5622,136 @@ export class Workflow {
     if (target.role === 'ops' && !this.repoIsOps(target.repo)) {
       throw new Error(`ops 时间盒只能绑定 ops/infra 仓；${target.repo} 不是`);
     }
-    if (target.role !== 'ops' && this.repoIsOps(target.repo)) {
-      throw new Error(`${target.repo} 是 ops 仓；时间盒只能指派给 ops`);
+    if (target.role !== 'ops' && target.role !== 'plan' && this.repoIsOps(target.repo)) {
+      throw new Error(`${target.repo} 是 ops 仓；时间盒只能指派给 ops/plan`);
+    }
+  }
+
+  private validateTimeboxTargetLane(target: Actor): void {
+    if ((target.role !== 'todo' && target.role !== 'test') || !target.repo || !target.lane) return;
+    const matches = this.lanes
+      .list()
+      .filter((l) => l.repo === target.repo && l.milestone === target.lane);
+    const latest = matches[matches.length - 1];
+    if (!latest) {
+      const active = this.lanes
+        .active(target.repo)
+        .map((l) => `${l.milestone}(${l.state})`)
+        .join(', ');
+      throw new Error(
+        `lane ${target.repo}/${target.lane} 不存在；先 agent_spawn/创建 lane，或使用 repo 级目标 ${target.role}@${target.repo}` +
+          (active ? `；当前活跃 lane: ${active}` : ''),
+      );
+    }
+    if (!isLiveLane(latest)) {
+      const active = this.lanes
+        .active(target.repo)
+        .map((l) => `${l.milestone}(${l.state})`)
+        .join(', ');
+      throw new Error(
+        `lane ${latest.lane_id} 状态为 ${latest.state}，不能指派时间盒` +
+          (active ? `；当前活跃 lane: ${active}` : '；当前没有活跃 lane'),
+      );
     }
   }
 
   private mutateTimebox<T>(idOrPrefix: string, fn: (tb: Timebox, now: number) => T): T {
     const initial = this.timeboxes.get(idOrPrefix);
     if (!initial) throw new Error(`timebox ${idOrPrefix} 不存在`);
-    return withLock(this.root, `timebox-${initial.id}`, () => {
-      const tb = this.timeboxes.get(initial.id);
-      if (!tb) throw new Error(`timebox ${initial.id} 不存在`);
-      return fn(tb, Date.now());
-    });
+    try {
+      return withLock(this.root, `timebox-${initial.id}`, () => {
+        const tb = this.timeboxes.get(initial.id);
+        if (!tb) throw new Error(`timebox ${initial.id} 不存在`);
+        return fn(tb, Date.now());
+      });
+    } finally {
+      this.flushTimeboxDeliveries();
+    }
   }
 
-  /** Resolve repo-level todo/test/ops targets to concrete mailboxes/lanes. */
+  private flushTimeboxDeliveries(): void {
+    const pending = this.timeboxOutbox.splice(0);
+    for (const message of pending) {
+      try {
+        this.deliverMessage(message);
+      } catch {
+        /* message is persisted; delivery failures are best-effort */
+      }
+    }
+  }
+
+  /**
+   * Resolve repo-level todo/test/ops targets to concrete active/deliverable
+   * actors. Never fan out to historical/stopped bindings and never combine a
+   * repo-level target with lane targets (that would duplicate lane inboxes).
+   */
   private timeboxDeliveryTargets(to: Actor): Actor[] {
     if (!to.repo || to.lane || to.role === 'main' || to.role === 'user') return [to];
-    const out: Actor[] = [];
-    const seen = new Set<string>();
-    const add = (a: Actor) => {
+    const terminalStates = new Set([
+      'stopped',
+      'done',
+      'failed',
+      'cancelled',
+      'canceled',
+      'handed_off',
+      'released',
+    ]);
+    const maxAgeMs = 24 * 60 * 60 * 1000;
+    const isLiveBinding = (b: AgentBinding): boolean => {
+      if (b.state && terminalStates.has(b.state)) return false;
+      const last = Date.parse(b.last_seen || '');
+      if (Number.isFinite(last) && Date.now() - last > maxAgeMs) return false;
+      return true;
+    };
+    const add = (out: Actor[], seen: Set<string>, a: Actor) => {
       const k = actorKey(a);
       if (!seen.has(k)) {
         seen.add(k);
         out.push(a);
       }
     };
-    const fan = this.fanoutTargets(to);
-    if (!(fan.length === 1 && sameActor(fan[0], to))) {
-      for (const a of fan) add(a);
-    }
-    if (to.role === 'todo' || to.role === 'test' || to.role === 'ops') {
-      for (const b of this.orcaAgents.list()) {
-        if (b.role !== to.role || b.repo !== to.repo) continue;
-        const lane =
-          b.milestone ||
-          (b.actor.includes('/') ? b.actor.slice(b.actor.lastIndexOf('/') + 1) : undefined);
-        add(lane ? { role: to.role, repo: to.repo, lane } : { role: to.role, repo: to.repo });
+    const out: Actor[] = [];
+    const seen = new Set<string>();
+    if (to.role === 'todo' || to.role === 'test') {
+      const activeLanes = this.fanoutTargets(to).filter((a) => !sameActor(a, to));
+      if (activeLanes.length) {
+        for (const a of activeLanes) add(out, seen, a);
+        return out;
       }
     }
-    return out.length ? out : [to];
+    const live = this.orcaAgents
+      .list()
+      .filter((b) => b.role === to.role && b.repo === to.repo && isLiveBinding(b));
+    for (const b of live) {
+      const lane =
+        b.milestone ||
+        (b.actor.includes('/') ? b.actor.slice(b.actor.lastIndexOf('/') + 1) : undefined);
+      if (lane) add(out, seen, { role: to.role, repo: to.repo, lane });
+    }
+    if (out.length) return out;
+    // No live lane target: only use an exact repo-level binding if it is live.
+    if (live.some((b) => b.actor === actorKey(to))) return [to];
+    return [to];
+  }
+
+  /** Don't wake an Orca binding that is stopped/settled or stale (>24h). */
+  private canDeliverTimeboxTo(to: Actor): boolean {
+    if (!to.repo || to.role === 'main' || to.role === 'user') return true;
+    const b = this.orcaAgents.get(actorKey(to));
+    if (!b) return true; // persisted only; deliverMessage is a no-op without a binding
+    const terminal = new Set([
+      'stopped',
+      'done',
+      'failed',
+      'cancelled',
+      'canceled',
+      'handed_off',
+      'released',
+    ]);
+    if (b.state && terminal.has(b.state)) return false;
+    const last = Date.parse(b.last_seen || '');
+    if (Number.isFinite(last) && Date.now() - last > 24 * 60 * 60 * 1000) return false;
+    return true;
   }
 
   private notifyTimebox(
@@ -5654,8 +5767,8 @@ export class Workflow {
     let firstId: string | undefined;
     for (const target of targets) {
       try {
-        const suffix = targets.length > 1 ? `:${actorKey(target)}` : '';
-        const { message } = this.msgs.send({
+        const messageKey = `${idempotencyKey}:${actorKey(target)}`;
+        const { message, duplicate } = this.msgs.send({
           from: { role: 'system' },
           to: target,
           kind: 'alert',
@@ -5663,17 +5776,25 @@ export class Workflow {
           body,
           refs: { timebox_id: tb.id, timebox_kind: kind },
           auto: true,
-          idempotency_key: `${idempotencyKey}${suffix}`,
+          idempotency_key: messageKey,
           repo: target.repo,
         });
         if (!firstId) firstId = message.id;
-        this.deliverMessage(message);
+        if ((!duplicate || !message.deliveries?.orca) && this.canDeliverTimeboxTo(target)) {
+          this.timeboxOutbox.push(message);
+        }
         logEvent(this.root, {
           role: 'system',
           tool: 'timebox_push',
           repo: target.repo,
           ok: true,
-          detail: { timebox: tb.id, kind, to: actorKey(target), message: message.id },
+          detail: {
+            timebox: tb.id,
+            kind,
+            to: actorKey(target),
+            message: message.id,
+            duplicate: duplicate || undefined,
+          },
         });
       } catch (e) {
         logEvent(this.root, {
@@ -5708,6 +5829,7 @@ export class Workflow {
     this.validateTimeboxTargetRole(target);
     const allowed = canAssignTimebox(caller, target);
     if (!allowed.ok) throw new Error(allowed.reason ?? '没有指派时间盒的权限');
+    this.validateTimeboxTargetLane(target);
     const title = String(input.title || '')
       .replace(/\s*[\r\n]+\s*/g, ' ')
       .trim();
@@ -5824,6 +5946,7 @@ export class Workflow {
         due_at: tb.due_at,
       },
     });
+    this.flushTimeboxDeliveries();
     return timeboxView(tb, now);
   }
 
@@ -6241,131 +6364,165 @@ export class Workflow {
    * Idempotent per checkpoint/deadline; safe to call from web server or cron.
    */
   tickTimeboxes(now = Date.now()): { changed: string[]; pushed: number } {
+    writeTimeboxTickHeartbeat(this.root, now, VERSION);
     const changed: string[] = [];
     let pushed = 0;
     for (const initial of this.timeboxes.list()) {
       if (initial.status !== 'active' || initial.on_miss === 'none') continue;
       const startMs = Date.parse(initial.start_at);
       if (startMs > now) continue;
-      let didChange = false;
-      try {
-        withLock(this.root, `timebox-${initial.id}`, () => {
-          const tb = this.timeboxes.get(initial.id);
-          if (tb?.status !== 'active' || tb.on_miss === 'none') return;
-          const nowIso = new Date(now).toISOString();
-          const start = Date.parse(tb.start_at);
-          const due = Date.parse(tb.due_at);
-          if (!Number.isFinite(start) || !Number.isFinite(due)) return;
-          const remaining = due - now;
-          const elapsed = now - start;
-          let changedHere = false;
-
-          if (remaining > 0) {
-            for (let i = 0; i < tb.checkpoints_sec.length; i++) {
-              if (tb.checkpoint_notified_at[i]) continue;
-              const cpMs = tb.checkpoints_sec[i] * 1000;
-              if (cpMs < 0 || cpMs > tb.window_sec * 1000) continue;
-              if (elapsed < cpMs) continue;
-              tb.checkpoint_notified_at[i] = nowIso;
-              const label = formatDurationMs(cpMs);
-              const messageId = this.notifyTimebox(
-                tb.owner,
-                tb,
-                `[timebox] 检查点 ${label} · ${tb.title}`,
-                `已用 ${label} / 窗口 ${formatDurationMs(tb.window_sec * 1000)}，剩余 ${formatDurationMs(remaining)}。\n请回报当前进度、卡点和预计完成时间（timebox_checkin）。`,
-                'checkpoint',
-                `timebox:${tb.id}:checkpoint:${i}`,
-              );
-              tb.pushes.push({
-                at: nowIso,
-                kind: 'checkpoint',
-                text: `检查点提醒 ${label} → ${actorKey(tb.owner)}（Orca escalation）`,
-                message_id: messageId,
-              });
-              changedHere = true;
-              pushed++;
-            }
-            if (!tb.near_notified_at && remaining <= timeboxNearThresholdMs(tb)) {
-              tb.near_notified_at = nowIso;
-              const messageId = this.notifyTimebox(
-                tb.owner,
-                tb,
-                `[timebox] 临近截止 · ${tb.title}`,
-                `还剩 ${formatDurationMs(remaining)}（截止 ${tb.due_at}）。请回报当前卡点和预计完成时间；如需延期请用 timebox_request_extension 向上级申请。`,
-                'near_deadline',
-                `timebox:${tb.id}:near:${tb.due_at}`,
-              );
-              tb.pushes.push({
-                at: nowIso,
-                kind: 'near_deadline',
-                text: `临近截止提醒：还剩 ${formatDurationMs(remaining)} → ${actorKey(tb.owner)}`,
-                message_id: messageId,
-              });
-              changedHere = true;
-              pushed++;
-            }
-          } else {
-            // Overdue: mark passed checkpoints so an extension doesn't replay them.
-            for (let i = 0; i < tb.checkpoints_sec.length; i++) {
-              if (!tb.checkpoint_notified_at[i]) {
-                tb.checkpoint_notified_at[i] = nowIso;
-                changedHere = true;
-              }
-            }
-            if (!tb.overdue_notified_at) {
-              tb.overdue_notified_at = nowIso;
-              const overdueText = formatDurationMs(-remaining);
-              const ownerMsg = this.notifyTimebox(
-                tb.owner,
-                tb,
-                `[timebox] 已超时 ${overdueText} · ${tb.title}`,
-                `时间盒已超时 ${overdueText}（原截止 ${tb.due_at}）。\n请立即用 timebox_checkin 回报卡点；如需延期用 timebox_request_extension 向上级申请。`,
-                'overdue',
-                `timebox:${tb.id}:overdue:${tb.due_at}`,
-              );
-              const overduePush: Timebox['pushes'][number] = {
-                at: nowIso,
-                kind: 'overdue',
-                text: `超时 ${overdueText} → 提醒 ${actorKey(tb.owner)} 并升级给 ${actorKey(tb.assigner)}`,
-                message_id: ownerMsg,
-              };
-              tb.pushes.push(overduePush);
-              if (tb.assigner.role !== 'user' && !sameActor(tb.assigner, tb.owner)) {
-                const escMsg = this.notifyTimebox(
-                  tb.assigner,
-                  tb,
-                  `[timebox] 超时升级 · ${actorKey(tb.owner)} · ${tb.title}`,
-                  `${actorKey(tb.owner)} 的时间盒已超时 ${overdueText}（原截止 ${tb.due_at}）。\n当前进度：${tb.last_checkin?.note ?? '尚无回报'}。\n可用 timebox_push / timebox_extend / timebox_cancel 处理。`,
-                  'overdue_escalation',
-                  `timebox:${tb.id}:overdue_esc:${tb.due_at}`,
-                );
-                if (escMsg) overduePush.escalation_message_id = escMsg;
-              }
-              changedHere = true;
-              pushed++;
-            }
-          }
-          if (changedHere) {
-            tb.updated_at = nowIso;
-            this.timeboxes.save(tb);
-            changed.push(tb.id);
-            didChange = true;
-          }
-        });
-      } catch {
-        /* a concurrent lock/data issue must not abort other timeboxes */
-      }
-      if (didChange) {
+      // Never block the dashboard event loop on a contended per-timebox lock:
+      // skip this box now; the next tick will retry.
+      const lock = acquireLock(this.root, `timebox-${initial.id}`);
+      if (!lock) {
         logEvent(this.root, {
           role: 'system',
           tool: 'timebox_tick',
-          repo: initial.owner.repo,
-          ok: true,
-          detail: { timebox: initial.id },
+          repo: initial.owner?.repo,
+          ok: false,
+          detail: { timebox: initial.id, skipped: 'locked' },
         });
+        continue;
+      }
+      try {
+        const tb = this.timeboxes.get(initial.id);
+        if (tb?.status !== 'active' || tb.on_miss === 'none') continue;
+        const nowIso = new Date(now).toISOString();
+        const start = Date.parse(tb.start_at);
+        const due = Date.parse(tb.due_at);
+        if (!Number.isFinite(start) || !Number.isFinite(due)) continue;
+        const remaining = due - now;
+        const elapsed = now - start;
+        let changedHere = false;
+
+        if (remaining > 0) {
+          for (let i = 0; i < tb.checkpoints_sec.length; i++) {
+            if (tb.checkpoint_notified_at[i]) continue;
+            const cpMs = tb.checkpoints_sec[i] * 1000;
+            if (cpMs < 0 || cpMs > tb.window_sec * 1000) continue;
+            if (elapsed < cpMs) continue;
+            tb.checkpoint_notified_at[i] = nowIso;
+            const label = formatDurationMs(cpMs);
+            const messageId = this.notifyTimebox(
+              tb.owner,
+              tb,
+              `[timebox] 检查点 ${label} · ${tb.title}`,
+              `已用 ${label} / 窗口 ${formatDurationMs(tb.window_sec * 1000)}，剩余 ${formatDurationMs(remaining)}。\n请回报当前进度、卡点和预计完成时间（timebox_checkin）。`,
+              'checkpoint',
+              `timebox:${tb.id}:checkpoint:${i}`,
+            );
+            tb.pushes.push({
+              at: nowIso,
+              kind: 'checkpoint',
+              text: `检查点提醒 ${label} → ${actorKey(tb.owner)}`,
+              message_id: messageId,
+            });
+            changedHere = true;
+            pushed++;
+          }
+          if (!tb.near_notified_at && remaining <= timeboxNearThresholdMs(tb)) {
+            tb.near_notified_at = nowIso;
+            const messageId = this.notifyTimebox(
+              tb.owner,
+              tb,
+              `[timebox] 临近截止 · ${tb.title}`,
+              `还剩 ${formatDurationMs(remaining)}（截止 ${tb.due_at}）。请回报当前卡点和预计完成时间；如需延期请用 timebox_request_extension 向上级申请。`,
+              'near_deadline',
+              `timebox:${tb.id}:near:${tb.due_at}`,
+            );
+            tb.pushes.push({
+              at: nowIso,
+              kind: 'near_deadline',
+              text: `临近截止提醒：还剩 ${formatDurationMs(remaining)} → ${actorKey(tb.owner)}`,
+              message_id: messageId,
+            });
+            changedHere = true;
+            pushed++;
+          }
+        } else {
+          for (let i = 0; i < tb.checkpoints_sec.length; i++) {
+            if (!tb.checkpoint_notified_at[i]) {
+              tb.checkpoint_notified_at[i] = nowIso;
+              changedHere = true;
+            }
+          }
+          if (!tb.overdue_notified_at) {
+            tb.overdue_notified_at = nowIso;
+            const overdueText = formatDurationMs(-remaining);
+            const ownerMsg = this.notifyTimebox(
+              tb.owner,
+              tb,
+              `[timebox] 已超时 ${overdueText} · ${tb.title}`,
+              `时间盒已超时 ${overdueText}（原截止 ${tb.due_at}）。\n请立即用 timebox_checkin 回报卡点；如需延期用 timebox_request_extension 向上级申请。`,
+              'overdue',
+              `timebox:${tb.id}:overdue:${tb.due_at}`,
+            );
+            const overduePush: Timebox['pushes'][number] = {
+              at: nowIso,
+              kind: 'overdue',
+              text: `超时 ${overdueText} → 提醒 ${actorKey(tb.owner)} 并升级给 ${actorKey(tb.assigner)}`,
+              message_id: ownerMsg,
+            };
+            tb.pushes.push(overduePush);
+            if (tb.assigner.role !== 'user' && !sameActor(tb.assigner, tb.owner)) {
+              const escMsg = this.notifyTimebox(
+                tb.assigner,
+                tb,
+                `[timebox] 超时升级 · ${actorKey(tb.owner)} · ${tb.title}`,
+                `${actorKey(tb.owner)} 的时间盒已超时 ${overdueText}（原截止 ${tb.due_at}）。\n当前进度：${tb.last_checkin?.note ?? '尚无回报'}。\n可用 timebox_push / timebox_extend / timebox_cancel 处理。`,
+                'overdue_escalation',
+                `timebox:${tb.id}:overdue_esc:${tb.due_at}`,
+              );
+              if (escMsg) overduePush.escalation_message_id = escMsg;
+            }
+            changedHere = true;
+            pushed++;
+          }
+        }
+        if (changedHere) {
+          tb.updated_at = nowIso;
+          this.timeboxes.save(tb);
+          changed.push(tb.id);
+          logEvent(this.root, {
+            role: 'system',
+            tool: 'timebox_tick',
+            repo: tb.owner?.repo,
+            ok: true,
+            detail: { timebox: tb.id },
+          });
+        }
+      } catch (e) {
+        logEvent(this.root, {
+          role: 'system',
+          tool: 'timebox_tick',
+          repo: initial.owner?.repo,
+          ok: false,
+          detail: { timebox: initial.id, error: (e as Error).message },
+        });
+      } finally {
+        lock.release();
+        this.flushTimeboxDeliveries();
       }
     }
     return { changed, pushed };
+  }
+
+  /** Returns a warning when active timeboxes have no fresh tick heartbeat. */
+  timeboxTickHealth(now = Date.now()): string | null {
+    const active = this.listTimeboxes();
+    if (!active.length) return null;
+    const hb = readTimeboxTickHeartbeat(this.root);
+    if (!hb) {
+      return `有 ${active.length} 个活跃时间盒但没有 timebox tick 心跳；请运行 mpt-workflow timebox-tick，或重启升级后的看板/MCP 进程`;
+    }
+    const at = Date.parse(hb.at);
+    if (!Number.isFinite(at) || now - at > 120_000) {
+      return `timebox tick 心跳已过期（最后 ${hb.at}，pid ${hb.pid}）；请检查 timebox-tick/看板进程`;
+    }
+    if (hb.version && hb.version !== VERSION) {
+      return `timebox tick 心跳版本 ${hb.version} 与当前 ${VERSION} 不一致；请重启常驻看板或 timebox-tick`;
+    }
+    return null;
   }
 
   /* ----------------------------- doctor ------------------------------ */
@@ -6768,6 +6925,25 @@ export class Workflow {
           });
         }
       }
+    }
+
+    const activeTimeboxes = this.listTimeboxes();
+    if (activeTimeboxes.length) {
+      const health = this.timeboxTickHealth();
+      push(
+        health
+          ? {
+              level: 'WARN',
+              code: 'timebox-tick',
+              message: health,
+              hint: `运行 mpt-workflow timebox-tick --root ${this.root}，或重启新版本看板/MCP 进程`,
+            }
+          : {
+              level: 'OK',
+              code: 'timebox-tick',
+              message: `timebox tick 正常（${activeTimeboxes.length} 个活跃时间盒）`,
+            },
+      );
     }
 
     if (!out.some((f) => f.level === 'FAIL')) {

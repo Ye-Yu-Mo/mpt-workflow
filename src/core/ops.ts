@@ -362,5 +362,51 @@ export function opsCommandAdvisory(command: string): string[] {
   if (/\bssh\b/.test(command) && command.length > 300) {
     out.push('长 ssh 内联命令难以审阅与复现；建议把动作固化为 infra 脚本并只传少量参数');
   }
+  if (
+    /\b(cp\s+-[A-Za-z]*[ar][A-Za-z]*|rsync\s+-[A-Za-z]*a[A-Za-z]*)\b/.test(command) &&
+    /(\.bak|bak-|backup)/i.test(command)
+  ) {
+    out.push(
+      '检测到整目录/备份复制：必须带轮转策略（默认保留当前 + 最近 3 份或明确关键版本），禁止无上限累积 .bak 目录；优先 release 目录/current symlink 或 rsync --link-dest 硬链接快照',
+    );
+  }
+  const deletesTree = /\brm\s+-[A-Za-z]*r[A-Za-z]*f|\brm\s+-[A-Za-z]*f[A-Za-z]*r/.test(command);
+  if (deletesTree && (/\*/.test(command) || /(\.bak|backup|apps|data|logs)/i.test(command))) {
+    out.push(
+      '检测到递归删除/清理：先 dry-run 输出精确清单+大小+保留列表，禁止通配删除生产/备份目录；走 ops_request 批准后执行，并在完成后验证服务健康与回收空间',
+    );
+  }
+  if (/\/tmp\//.test(command)) {
+    out.push(
+      '检测到 /tmp 路径：临时文件请集中到 /tmp/<task>/ 并用 trap 清理；执行后不要遗留一次性脚本、日志或 pid 文件',
+    );
+  }
+  return out;
+}
+
+/**
+ * Additional review hints for an ops_request that depend on its summary as
+ * well as the command (retention / cleanup planning).
+ */
+export function opsRequestAdvisory(input: {
+  command: string;
+  summary?: string;
+  reason?: string;
+  rollback?: string;
+}): string[] {
+  const out = opsCommandAdvisory(input.command);
+  const text = `${input.command}\n${input.summary ?? ''}\n${input.reason ?? ''}\n${input.rollback ?? ''}`;
+  const isBackup = /(\.bak|bak-|backup)/i.test(text);
+  const isCleanup = /(清理|cleanup|delete|删除|prune|rotate|轮转)/i.test(text);
+  if (isBackup && !/(轮转|保留|retention|keep\s+\d|保留当前)/i.test(text)) {
+    out.push(
+      '请求涉及备份但未说明保留/轮转策略；请写明保留当前 + 最近 3 份或关键版本，并在部署脚本中实现自动轮转',
+    );
+  }
+  if (isCleanup && !/(dry.?run|保留|keep|精确清单|清单)/i.test(text)) {
+    out.push(
+      '请求涉及清理但未说明 dry-run/保留清单；请先 dry-run 列出精确删除清单、大小和保留项，再提 ops_request',
+    );
+  }
   return out;
 }
