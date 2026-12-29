@@ -82,6 +82,12 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     roles: 'main,user',
     inputs: ['action', 'repo', 'paths', 'whitelist_action', 'reason'],
   },
+  orca_request: {
+    roles: 'main,plan,todo,ops,test,user',
+    inputs: ['command', 'reason'],
+  },
+  orca_approvals: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
+  orca_approve: { roles: 'main,user', inputs: ['approval'] },
   ops_request: {
     roles: 'todo,ops,main',
     inputs: [

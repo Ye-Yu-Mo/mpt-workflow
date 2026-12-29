@@ -332,7 +332,8 @@ commit/ops approvals are `main`'s job (including self-approval); `user` is the
 exception path for production ops, protected paths and contract changes. Agents
 cannot use direct Orca CLI mutations—only `worker_done`, `orchestration
 reply/check` and read-only queries are allowed; everything else goes through the
-mpt tools.
+mpt tools, or an explicit `orca_request` exception approved by `main`/`user`
+(valid for 30 minutes for that exact command).
 
 **Multi-machine.** `orca.hosts` maps a repo to a paired Orca environment; a lane
 records its `environment`. Mail uses `--on <environment>`; worktree commands use
@@ -634,7 +635,9 @@ mpt-workflow watch --role main
   `orchestration reply/check` and read-only queries are allowed. Mutations
   (`send` of other types, `worker-start/stop/release`, `worktree` changes,
   `repo add`) must go through the mpt tools, so the strict ladder and approval
-  queue cannot be bypassed.
+  queue cannot be bypassed. For an explicit exception, call
+  `orca_request(command, reason)`; `main`/`user` approve with `orca_approve`,
+  and the exact command is allowed for 30 minutes (also in `evidence_run`).
 - **Waking another agent.** An interactive Claude Code session cannot be
   injected with text from this process. Use the dashboard **relay station**: it
   groups pending alerts per recipient and generates a prompt with the bootstrap
@@ -712,6 +715,7 @@ leases (the current session is kept).
 | `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |
+| `orca_request` / `orca_approvals` / `orca_approve` | all / all / main, user | request/list/approve a 30-minute exception for one otherwise-refused Orca CLI command |
 | `incident_open` / `incident_close` / `incident_abort` | main, user | incident window; main may run ops directly after explicit open |
 | `incident_status` | all | list incident state and postmortem path |
 | `ops_request` | todo, ops, main | request main/user approval for a deploy/restart/rollback |

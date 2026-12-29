@@ -170,6 +170,18 @@ import {
   stopWorker,
 } from './orca.js';
 import {
+  createOrcaRequest,
+  listOrcaRequests,
+  type OrcaRequest,
+  orcaCommandKey,
+  orcaGrantFor,
+  orcaGrantWindowMs,
+  orcaRequestState,
+  resolveOrcaRequest,
+  touchOrcaGrant,
+  writeOrcaRequest,
+} from './orca-allow.js';
+import {
   appendRepoQuestion,
   nextQuestionIdForRepo,
   parseRepoQuestions,
@@ -2785,6 +2797,94 @@ export class Workflow {
     }
   }
 
+  /* ---------------------------- orca exceptions --------------------------- */
+
+  orcaRequests(): OrcaRequest[] {
+    return listOrcaRequests(this.root);
+  }
+
+  /** Request a one-off exception for an otherwise-refused direct Orca command. */
+  requestOrca(input: { command: string; reason: string; role: Role; repo?: string }): OrcaRequest {
+    const command = input.command.trim();
+    const reason = input.reason.trim();
+    if (!command) throw new Error('Orca 例外申请需要 command');
+    if (!reason) throw new Error('Orca 例外申请需要 reason');
+    const blocked = orcaMutationReason(command);
+    if (!blocked) {
+      throw new Error('该命令不需要 Orca 例外（未被 Orca CLI 守卫拦截）');
+    }
+    const rec = createOrcaRequest(this.root, {
+      command,
+      command_key: orcaCommandKey(command),
+      reason,
+      repo: input.repo,
+      requested_by: input.role,
+    });
+    logEvent(this.root, {
+      role: input.role,
+      tool: 'orca_request',
+      repo: input.repo,
+      ok: true,
+      detail: { request: rec.id, reason: blocked },
+    });
+    return rec;
+  }
+
+  approveOrca(idOrPrefix: string, by: Role = 'main'): OrcaRequest {
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能批准 Orca 例外');
+    const initial = resolveOrcaRequest(this.root, idOrPrefix);
+    if (!initial) throw new Error(`Orca 例外申请 ${idOrPrefix} 不存在`);
+    return withLock(this.root, `orca-${initial.id}`, () => {
+      const req = resolveOrcaRequest(this.root, initial.id);
+      if (!req) throw new Error(`Orca 例外申请 ${initial.id} 不存在`);
+      const state = orcaRequestState(req);
+      if (state === 'canceled') throw new Error(`Orca 例外申请 ${req.id} 已取消`);
+      if (state === 'expired') throw new Error(`Orca 例外申请 ${req.id} 已过期；请重新申请`);
+      if (state === 'approved') return req;
+      req.approved_at = isoNow();
+      req.approved_by = by;
+      req.grant_expires_at = new Date(Date.now() + orcaGrantWindowMs()).toISOString();
+      writeOrcaRequest(this.root, req);
+      logEvent(this.root, {
+        role: by,
+        tool: 'orca_approve',
+        ok: true,
+        detail: { request: req.id },
+      });
+      return req;
+    });
+  }
+
+  cancelOrca(idOrPrefix: string, by: Role = 'user', reason?: string): OrcaRequest {
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能取消 Orca 例外');
+    const initial = resolveOrcaRequest(this.root, idOrPrefix);
+    if (!initial) throw new Error(`Orca 例外申请 ${idOrPrefix} 不存在`);
+    return withLock(this.root, `orca-${initial.id}`, () => {
+      const req = resolveOrcaRequest(this.root, initial.id);
+      if (!req) throw new Error(`Orca 例外申请 ${initial.id} 不存在`);
+      if (!req.canceled_at) {
+        req.canceled_at = isoNow();
+        req.cancel_reason = reason;
+        writeOrcaRequest(this.root, req);
+      }
+      logEvent(this.root, {
+        role: by,
+        tool: 'orca_cancel',
+        ok: true,
+        detail: { request: req.id, reason },
+      });
+      return req;
+    });
+  }
+
+  /** Is this otherwise-refused Orca command covered by a live approved exception? */
+  orcaExceptionAllowed(command: string): { allowed: boolean; reason: string } {
+    const grant = orcaGrantFor(this.root, command);
+    if (!grant) return { allowed: false, reason: 'no exception' };
+    touchOrcaGrant(this.root, grant);
+    return { allowed: true, reason: `orca exception ${grant.id}` };
+  }
+
   /* ----------------------------- incidents ---------------------------- */
 
   incidents(): Incident[] {
@@ -2961,6 +3061,17 @@ export class Workflow {
         repo: q.repo,
         question: q.id,
         blocking: true,
+      });
+    }
+
+    for (const req of listOrcaRequests(this.root)) {
+      if (orcaRequestState(req) !== 'pending') continue;
+      out.push({
+        actor: 'main',
+        action: '批准 Orca CLI 例外',
+        detail: `${req.id}（${req.requested_by}）：${req.command.slice(0, 120)} — ${req.reason.slice(0, 120)}`,
+        repo: req.repo,
+        blocking: false,
       });
     }
 
@@ -3882,7 +3993,9 @@ export class Workflow {
       if (mutation) throw new Error(opsMutationMessage(mutation.reason));
       if (role !== 'main') {
         const orcaMutation = orcaMutationReason(command);
-        if (orcaMutation) throw new Error(orcaMutationMessage(orcaMutation));
+        if (orcaMutation && !this.orcaExceptionAllowed(command).allowed) {
+          throw new Error(orcaMutationMessage(orcaMutation));
+        }
       }
     }
     // evidence_run must never become an unapproved commit channel. The

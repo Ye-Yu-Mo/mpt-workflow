@@ -37,6 +37,8 @@ const USER_ONLY_CLI = new Set([
   'ops-cancel',
   'markdown-approve',
   'markdown-cancel',
+  'orca-approve',
+  'orca-cancel',
   'incident-open',
   'incident-close',
   'incident-abort',
@@ -412,7 +414,9 @@ function guardBash(
     if (opsMut && !mainPush) return `${opsMutationMessage(opsMut.reason)}\n`;
     if (lease.role !== 'main') {
       const orcaMut = orcaMutationReason(rawCmd);
-      if (orcaMut) return `${orcaMutationMessage(orcaMut)}\n`;
+      if (orcaMut && !wf.orcaExceptionAllowed(rawCmd).allowed) {
+        return `${orcaMutationMessage(orcaMut)}\n`;
+      }
     }
   }
   // Scan every token after the binary, not just the token next to it: global

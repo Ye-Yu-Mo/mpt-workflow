@@ -55,6 +55,9 @@ output is human-facing and may be reworded; agents must not parse it.
 | `commit` | all (`root`: `main`/`user`) | `approval`, `repo`, `dry_run` |
 | `commit_whitelist` | `main`, `user` | `action`, `paths` |
 | `markdown_allow` | `main`, `user` | `action`, `repo`, `paths`, `whitelist_action`, `reason` |
+| `orca_request` | all | `command`, `reason` |
+| `orca_approvals` | all | — |
+| `orca_approve` | `main`, `user` | `approval` |
 | `incident_open` | `main`, `user` | `kind`, `summary`, `severity`, `ttl_minutes` |
 | `incident_status` | all | — |
 | `incident_close` | `main`, `user` | `id`, `summary` |

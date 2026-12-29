@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - User-level timebox CLI actions: `mpt-workflow timebox-done`,
   `timebox-extend --minutes N` and `timebox-approve-extension --approve|--deny`
   (also used by the Orca plugin panel).
+- **Orca CLI exception requests**: non-main roles can call
+  `orca_request(command, reason)` for one otherwise-refused Orca CLI command;
+  `main`/`user` approve with `orca_approve` (or CLI `orca-approve`) and the
+  exact command is allowed for 30 minutes in both the Bash hook and
+  `evidence_run`. `orca_approvals` / `orca-list` list states and `orca-cancel`
+  withdraws a request; pending requests appear as `main` next actions. Reviews
+  match the command token-for-token (quoting/whitespace insensitive).
 
 ### Fixed
 

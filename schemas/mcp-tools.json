@@ -1076,6 +1076,65 @@
         ]
       }
     },
+    "orca_approvals": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "orca_approve": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "approval": {
+            "type": "string",
+            "description": "Orca 例外申请 id（可用唯一前缀）"
+          }
+        },
+        "required": [
+          "approval"
+        ]
+      }
+    },
+    "orca_request": {
+      "roles": [
+        "main",
+        "plan",
+        "todo",
+        "ops",
+        "test",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "要执行的完整 Orca CLI 命令（原样，审批人 review）"
+          },
+          "reason": {
+            "type": "string",
+            "description": "为什么必须直接调用 Orca；说明 mpt 工具为什么不能完成"
+          }
+        },
+        "required": [
+          "command",
+          "reason"
+        ]
+      }
+    },
     "phase_update": {
       "roles": [
         "main",

@@ -16,6 +16,7 @@ import {
   sameActor,
 } from '../core/messages.js';
 import { opsApprovalState, opsInFlight, opsRequestAdvisory, opsResourcesOf } from '../core/ops.js';
+import { orcaRequestState } from '../core/orca-allow.js';
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
 import { logEvent } from '../core/state.js';
@@ -1401,6 +1402,73 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ].join('\n');
         }
         return err(`未知 action ${action}`);
+      },
+    },
+    {
+      name: 'orca_request',
+      description:
+        '申请一次直接执行被 Orca CLI 守卫拦截的命令（例外审批）。由 main/user 批准后 30 分钟内可原样执行该命令；普通消息/生命周期仍优先走 mpt 工具。',
+      roles: READ_ROLES,
+      schema: {
+        command: z.string().describe('要执行的完整 Orca CLI 命令（原样，审批人 review）'),
+        reason: z.string().describe('为什么必须直接调用 Orca；说明 mpt 工具为什么不能完成'),
+      },
+      handler: (args, ctx) => {
+        const command = String(args.command ?? '').trim();
+        const reason = String(args.reason ?? '').trim();
+        if (!command || !reason) return err('需要 command 和 reason');
+        const rec = ctx.wf.requestOrca({
+          command,
+          reason,
+          role: ctx.role,
+          repo: ctx.repo ?? undefined,
+        });
+        return [
+          `已创建 Orca 例外申请: ${rec.id}`,
+          `命令: ${rec.command}`,
+          `理由: ${rec.reason}`,
+          `批准: main 调用 orca_approve(approval="${rec.id}")，或用户执行 mpt-workflow orca-approve ${rec.id}`,
+          '批准后 30 分钟内可原样执行该命令；通知审批人请用 send_message（按阶梯）。',
+        ].join('\n');
+      },
+    },
+    {
+      name: 'orca_approvals',
+      description: '列出 Orca CLI 例外申请及状态（pending/approved/expired/canceled）。',
+      roles: READ_ROLES,
+      schema: {},
+      handler: (_args, ctx) => {
+        const list = ctx.wf.orcaRequests();
+        if (!list.length) return '没有 Orca 例外申请。';
+        return list
+          .map((r) => {
+            const state = orcaRequestState(r);
+            const meta = [
+              `${r.id} [${state}] ${r.requested_by}${r.repo ? `@${r.repo}` : ''}`,
+              `命令: ${r.command}`,
+              `理由: ${r.reason}`,
+              r.approved_by ? `approved_by=${r.approved_by}` : '',
+              r.grant_expires_at ? `有效至=${r.grant_expires_at}` : '',
+              r.used_at ? `used_at=${r.used_at}` : '',
+            ].filter(Boolean);
+            return meta.join(' · ');
+          })
+          .join('\n');
+      },
+    },
+    {
+      name: 'orca_approve',
+      description:
+        '批准一个 Orca CLI 例外申请（main/user）；批准后该命令 30 分钟内可通过 hook 与 evidence_run。',
+      roles: ['main', 'user'],
+      schema: {
+        approval: z.string().describe('Orca 例外申请 id（可用唯一前缀）'),
+      },
+      handler: (args, ctx) => {
+        const id = String(args.approval ?? '').trim();
+        if (!id) return err('需要 approval');
+        const rec = ctx.wf.approveOrca(id, ctx.role);
+        return `已批准 Orca 例外 ${rec.id}（至 ${rec.grant_expires_at}）：${rec.command}`;
       },
     },
     {

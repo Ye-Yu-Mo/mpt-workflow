@@ -304,7 +304,8 @@ export function orcaMutationMessage(reason: string): string {
   return (
     `[workflow] 检测到 direct Orca 变更（${reason}）。` +
     'agent 只能通过 mpt 工具操作：send_message、agent_spawn/agent_stop、lane_merge/lane_release；' +
-    'Orca CLI 仅允许 worker_done、reply/check 和只读查询。'
+    'Orca CLI 仅允许 worker_done、reply/check 和只读查询。' +
+    '如需例外：先调用 orca_request(command=..., reason=...) 申请，main/user 批准后可在 30 分钟内执行该命令。'
   );
 }
 

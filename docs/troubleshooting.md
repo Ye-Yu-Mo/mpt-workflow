@@ -57,6 +57,12 @@ strict ladder and approval queue cannot be bypassed.
   delivers it through Orca mail.
 - `main` and `user` are exempt and may run Orca CLI commands directly; ops
   mutations still go through `ops_request` → approval → `ops_apply`.
+- Exception path: call `orca_request(command="<exact command>", reason="...")`,
+  have `main`/`user` approve with `orca_approve(approval=...)` (or the user
+  runs `mpt-workflow orca-approve <orc-id>`), then rerun the same command
+  within 30 minutes. Pending requests show up as a `main` next action;
+  `orca_approvals` / `mpt-workflow orca-list` show states, and
+  `orca-cancel` withdraws one.
 - Allowed for every role: `orca orchestration send --type worker_done`,
   `orchestration reply/check` and read-only queries (`worker-list/show/read`,
   `terminal list`, `status`, ...).
