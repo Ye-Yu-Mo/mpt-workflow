@@ -339,6 +339,7 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
     '--config-env',
     '--super-prefix',
   ]);
+  let hasCommit = false;
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] !== 'git' && !tokens[i].endsWith('/git')) continue;
     let j = i + 1;
@@ -348,11 +349,14 @@ function gitMutation(cmd: string): 'commit' | 'push' | null {
         j += takesValue.has(tok) ? 2 : 1;
         continue;
       }
-      if (tok === 'commit' || tok === 'push') return tok;
+      // `git commit ... && git push`: record commit but keep scanning so a
+      // later push is seen (main may push, other agents must not).
+      if (tok === 'push') return 'push';
+      if (tok === 'commit') hasCommit = true;
       break;
     }
   }
-  return null;
+  return hasCommit ? 'commit' : null;
 }
 
 /** Open blocking questions stop the implementer, for every mutating tool. */

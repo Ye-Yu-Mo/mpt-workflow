@@ -360,6 +360,19 @@ test('housekeeping releases leftover merged lanes', () => {
   assert.throws(() => wf.housekeeping(true, 'todo'), /main\/user/);
 });
 
+test('housekeeping releases a merged lane whose worktree is already gone', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  const head = git(repoAbs, ['rev-parse', 'HEAD']).trim();
+  wf.lanes.update(lane.lane_id, { state: 'merged', merged_sha: head });
+  // Simulate Orca's own cleanup having removed the worktree directory first.
+  fs.rmSync(lane.worktree_abs, { recursive: true, force: true });
+  const applied = wf.housekeeping(true, 'main');
+  assert.deepEqual(applied.released, [lane.lane_id]);
+  assert.equal(wf.lanes.get(lane.lane_id)?.state, 'released');
+});
+
 test('lane_merge requires a regression command unless forced', () => {
   const { root, repoAbs } = repoFixture();
   const wf = new Workflow(root);

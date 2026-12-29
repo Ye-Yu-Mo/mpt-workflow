@@ -2057,7 +2057,8 @@ export class Workflow {
       : lane.worktree_abs
         ? `path:${lane.worktree_abs}`
         : '';
-    if (selector && orcaEnabled(this.cfg.orca)) {
+    const worktreeOnDisk = Boolean(lane.worktree_abs && exists(lane.worktree_abs));
+    if (selector && orcaEnabled(this.cfg.orca) && worktreeOnDisk) {
       const removed = removeWorktree(selector, {
         cfg: this.cfg.orca,
         force: true,
@@ -2067,9 +2068,10 @@ export class Workflow {
         throw new Error(`删除 lane worktree 失败：${removed.error}`);
       }
     } else if (lane.worktree_abs) {
-      // Offline/tests: remove the git worktree and lane branch directly.
+      // Orca disabled, or the worktree is already gone (e.g. removed by
+      // Orca's own cleanup rules): only tidy the git branch/metadata.
       const repoAbs = this.repoRef(lane.repo).abs;
-      if (exists(lane.worktree_abs)) {
+      if (worktreeOnDisk) {
         const removed = gitCmd(repoAbs, ['worktree', 'remove', '--force', lane.worktree_abs]);
         if (!removed.ok && !/not a working tree|not found|不存在/i.test(removed.err)) {
           throw new Error(`删除 lane worktree 失败：${removed.err || removed.out}`);

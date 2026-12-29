@@ -470,6 +470,12 @@ test('main has full git and CLI access, including force-push', {
     0,
   );
   assert.equal(
+    hookStatus('main', null, root, 'Bash', {
+      command: 'git commit -am "feat: direct" && git push origin main',
+    }).status,
+    0,
+  );
+  assert.equal(
     hookStatus('todo', 'repo-a', a, 'Bash', { command: 'git push origin main' }).status,
     2,
   );
