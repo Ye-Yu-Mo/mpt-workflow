@@ -37,10 +37,14 @@ divergence — inspect before accepting.
   lane's staged tree. The commit message gets `Mpt-Lane` / `Mpt-Milestone`
   trailers.
 - `lane_merge` (main/user) merges the branch into canonical and records the
-  merge SHA. `record` mode accepts an externally merged SHA.
+  merge SHA, then releases the lane (worktree/worker/terminal) by default;
+  pass `release=false` to keep the worktree for inspection. `record` mode
+  accepts an externally merged SHA.
 - `lane_release` removes the worktree/branch. It refuses while the worker is
   active, changes are uncommitted, an approval is pending, or the lane is not
-  merged (main may force).
+  merged (main may force). Use `housekeeping(apply=true)` /
+  `mpt-workflow housekeeping --apply` to sweep leftover merged lanes and
+  reconciled workers in one pass.
 
 ## Failure
 

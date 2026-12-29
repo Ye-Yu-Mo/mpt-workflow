@@ -711,7 +711,8 @@ leases (the current session is kept).
 | `commit_request` / `commit` | main, plan, todo, ops, user (root: main/user) | request approval, commit with it |
 | `agent_spawn` | main, plan, user | start a supervised Orca worker; main→plan/ops, plan→todo/test |
 | `agent_stop` | main, plan, user | stop a registered subordinate (main any, plan its todo/test) |
-| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; `refresh`/`reconcile` worker health; merge and release worktree lanes |
+| `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; `refresh`/`reconcile` worker health; merge (auto-releases unless `release=false`) and release worktree lanes |
+| `housekeeping` | main, user | dry-run/apply cleanup: reconcile workers, release merged lanes, GC runtime |
 | `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |

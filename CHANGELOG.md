@@ -26,6 +26,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `evidence_run`. `orca_approvals` / `orca-list` list states and `orca-cancel`
   withdraws a request; pending requests appear as `main` next actions. Reviews
   match the command token-for-token (quoting/whitespace insensitive).
+- **Automatic cleanup of completed work**: `lane_merge` now auto-releases the
+  lane (worktree/worker/terminal) after a successful merge unless
+  `release=false`; a failed release is logged without hiding the merge.
+  New `housekeeping` MCP tool / `mpt-workflow housekeeping [--apply]` reconciles
+  Orca workers, releases leftover merged lanes (including `committed` lanes
+  whose `merged_sha` is an ancestor of HEAD), and runs GC. `lane_release`
+  falls back to git worktree removal when Orca is disabled.
+- **Orca CLI skill/docs refresh**: new `skills/mpt-orca-orchestration/references/cli.md`
+  documents the guard blocklist vs the allowed surface (read-only queries,
+  browser `tab create` / `snapshot --interactive` / `click` / `screenshot`,
+  plugin and cleanup commands) and the `orca_request` exception flow; the
+  skill, AGENTS.md guide, README and troubleshooting docs now point agents at
+  it and cover housekeeping.
 
 ### Fixed
 

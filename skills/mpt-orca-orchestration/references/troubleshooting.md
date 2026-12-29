@@ -14,6 +14,8 @@
 | `停止失败` / `stop_unknown` | Orca could not prove exit | inspect `agent_status`/worker-show; do not retry blindly |
 | `审批 ... 的 lane 分支已变化` | worktree rebuilt or branch moved | re-request the commit |
 | `lane 尚未合并` | release before merge | `lane_merge` first, or main `force` |
+| merged lanes / workers / worktrees piling up | `lane_merge` with `release=false`, old runs, or missed reconcile | `housekeeping(apply=true)` / `mpt-workflow housekeeping --apply`; Orca `workspace cleanup preview|run` |
+| `orca terminal send` refused | non-main role + direct Orca mutation | `send_message` (Orca mail) or `orca_request` → `main`/`user` `orca_approve` |
 | `scope 检查未通过` | change outside TODO impact files | update the TODO or revert the file |
 | `canonical 工作区有未提交改动` before merge | dirty canonical | commit/stash first |
 

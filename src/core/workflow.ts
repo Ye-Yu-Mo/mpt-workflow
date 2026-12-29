@@ -55,7 +55,7 @@ import {
   within,
   writeAtomic,
 } from './fsutil.js';
-import { dirSize, formatBytes } from './gc.js';
+import { dirSize, formatBytes, runGc } from './gc.js';
 import {
   allChangedFiles,
   changedPathsBetween,
@@ -1765,6 +1765,8 @@ export class Workflow {
     mode?: 'local' | 'record';
     mergedSha?: string;
     force?: boolean;
+    /** Release the lane worktree/worker after a successful merge (default true). */
+    release?: boolean;
   }): LaneState {
     if (input.caller.role !== 'main' && input.caller.role !== 'user') {
       throw new Error('只有 main/user 能合并 lane');
@@ -1775,7 +1777,9 @@ export class Workflow {
         ? this.laneFor(input.repoId, input.milestone)
         : null;
     if (!lane) throw new Error('找不到 lane');
-    if (lane.state === 'merged') return lane;
+    if (lane.state === 'merged') {
+      return this.autoReleaseMergedLane(lane.lane_id, input.caller, input.release);
+    }
     if (lane.state !== 'committed') {
       throw new Error(`lane ${lane.lane_id} 状态 ${lane.state}，需先 commit`);
     }
@@ -1847,7 +1851,7 @@ export class Workflow {
               }
             }
           }
-          const merged = this.lanes.markMerged(lane.lane_id, sha)!;
+          this.lanes.markMerged(lane.lane_id, sha);
           logEvent(this.root, {
             role: input.caller.role as Role,
             tool: 'lane_merge',
@@ -1855,7 +1859,7 @@ export class Workflow {
             ok: true,
             detail: { lane: lane.lane_id, mode: 'record', sha },
           });
-          return merged;
+          return this.autoReleaseMergedLane(lane.lane_id, input.caller, input.release);
         }
 
         const todo = this.requireTodo(lane.repo, lane.milestone);
@@ -1897,7 +1901,7 @@ export class Workflow {
             ok: true,
             detail: { lane: lane.lane_id, sha: rec.merged_sha, already: true },
           });
-          return rec;
+          return this.autoReleaseMergedLane(lane.lane_id, input.caller, input.release);
         }
         // Capture the merge result before any user command runs. The
         // regression must leave this exact index behind: comparing the whole
@@ -1961,7 +1965,7 @@ export class Workflow {
           throw new Error(`合并提交失败：${commit.err || commit.out}`);
         }
         const head = this.gitInfo(canonical).head;
-        const rec = this.lanes.markMerged(lane.lane_id, head)!;
+        this.lanes.markMerged(lane.lane_id, head);
         logEvent(this.root, {
           role: input.caller.role as Role,
           tool: 'lane_merge',
@@ -1974,12 +1978,30 @@ export class Workflow {
             forced: Boolean(input.force),
           },
         });
-        return rec;
+        return this.autoReleaseMergedLane(lane.lane_id, input.caller, input.release);
       },
       // The regression may run up to 10 minutes; the default 30s stale window
       // would let a second merge steal the lock.
       { timeoutMs: 5_000, staleMs: 660_000 },
     );
+  }
+
+  /** Best-effort cleanup after merge: a failed release never hides the merge. */
+  private autoReleaseMergedLane(laneId: string, caller: Actor, release?: boolean): LaneState {
+    const current = this.lanes.get(laneId)!;
+    if (release === false) return current;
+    try {
+      return this.laneRelease({ caller, laneId });
+    } catch (e) {
+      logEvent(this.root, {
+        role: caller.role as Role,
+        tool: 'lane_release',
+        repo: current.repo,
+        ok: false,
+        detail: { lane: laneId, error: (e as Error).message, auto: true },
+      });
+      return this.lanes.get(laneId) ?? current;
+    }
   }
 
   laneRelease(input: {
@@ -2035,7 +2057,8 @@ export class Workflow {
       : lane.worktree_abs
         ? `path:${lane.worktree_abs}`
         : '';
-    if (selector) {
+    const worktreeOnDisk = Boolean(lane.worktree_abs && exists(lane.worktree_abs));
+    if (selector && orcaEnabled(this.cfg.orca) && worktreeOnDisk) {
       const removed = removeWorktree(selector, {
         cfg: this.cfg.orca,
         force: true,
@@ -2044,6 +2067,17 @@ export class Workflow {
       if (!removed.ok && !/not found|不存在/i.test(removed.error || '')) {
         throw new Error(`删除 lane worktree 失败：${removed.error}`);
       }
+    } else if (lane.worktree_abs) {
+      // Orca disabled, or the worktree is already gone (e.g. removed by
+      // Orca's own cleanup rules): only tidy the git branch/metadata.
+      const repoAbs = this.repoRef(lane.repo).abs;
+      if (worktreeOnDisk) {
+        const removed = gitCmd(repoAbs, ['worktree', 'remove', '--force', lane.worktree_abs]);
+        if (!removed.ok && !/not a working tree|not found|不存在/i.test(removed.err)) {
+          throw new Error(`删除 lane worktree 失败：${removed.err || removed.out}`);
+        }
+      }
+      if (lane.branch) gitCmd(repoAbs, ['branch', '-D', lane.branch]);
     }
     const released = this.lanes.markReleased(lane.lane_id)!;
     logEvent(this.root, {
@@ -2054,6 +2088,85 @@ export class Workflow {
       detail: { lane: lane.lane_id, force },
     });
     return released;
+  }
+
+  /**
+   * One-shot cleanup for completed work: reconcile Orca workers, release
+   * merged lanes (worktree/worker/terminal), and garbage-collect runtime
+   * state. Dry-run by default; `apply` performs the cleanup.
+   */
+  housekeeping(
+    apply: boolean,
+    by: Role = 'user',
+  ): {
+    apply: boolean;
+    reconcile?: string;
+    mergedLanes: string[];
+    released: string[];
+    skipped: { lane: string; reason: string }[];
+    gc: ReturnType<typeof runGc>;
+  } {
+    if (by !== 'main' && by !== 'user') throw new Error('只有 main/user 能执行 housekeeping');
+    const eligible: LaneState[] = [];
+    for (const l of this.lanes.list()) {
+      if (l.state === 'merged') {
+        eligible.push(l);
+        continue;
+      }
+      if (l.state === 'committed' && l.merged_sha) {
+        const repoAbs = this.repoRef(l.repo).abs;
+        if (gitCmd(repoAbs, ['merge-base', '--is-ancestor', l.merged_sha, 'HEAD']).ok) {
+          eligible.push(l);
+        }
+      }
+    }
+    const report: {
+      apply: boolean;
+      reconcile?: string;
+      mergedLanes: string[];
+      released: string[];
+      skipped: { lane: string; reason: string }[];
+      gc: ReturnType<typeof runGc>;
+    } = {
+      apply,
+      mergedLanes: eligible.map((l) => l.lane_id),
+      released: [],
+      skipped: [],
+      gc: runGc(this.root, { apply: false }),
+    };
+    if (!apply) return report;
+    if (this.orcaIsEnabled()) {
+      try {
+        report.reconcile = this.agentStatus(true, true);
+      } catch (e) {
+        report.reconcile = `reconcile failed: ${(e as Error).message}`;
+      }
+    }
+    for (const l of eligible) {
+      try {
+        this.laneRelease({
+          caller: { role: 'main' },
+          laneId: l.lane_id,
+          force: l.state !== 'merged',
+        });
+        report.released.push(l.lane_id);
+      } catch (e) {
+        report.skipped.push({ lane: l.lane_id, reason: (e as Error).message });
+      }
+    }
+    report.gc = runGc(this.root, { apply: true });
+    logEvent(this.root, {
+      role: by,
+      tool: 'housekeeping',
+      ok: true,
+      detail: {
+        released: report.released.length,
+        skipped: report.skipped.length,
+        bytes_before: report.gc.runtimeBytesBefore,
+        bytes_after: report.gc.runtimeBytesAfter,
+      },
+    });
+    return report;
   }
 
   /** Alert the lane's parent when Orca reports a failed/stopped worker. */

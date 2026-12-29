@@ -64,8 +64,24 @@ strict ladder and approval queue cannot be bypassed.
   `orca_approvals` / `mpt-workflow orca-list` show states, and
   `orca-cancel` withdraws one.
 - Allowed for every role: `orca orchestration send --type worker_done`,
-  `orchestration reply/check` and read-only queries (`worker-list/show/read`,
-  `terminal list`, `status`, ...).
+  `orchestration reply/check`, read-only queries (`worker-list/show/read`,
+  `terminal list/show`, `status`, ...), browser tools (`orca tab create`,
+  `orca snapshot --interactive`, `orca click`, `orca screenshot`), plugin
+  commands and cleanup commands (`orca terminal close`,
+  `orca workspace cleanup preview|run`).
+
+## Completed work is piling up (lanes, worktrees, workers)
+
+- `lane_merge` now auto-releases the lane after a successful merge
+  (`release=false` keeps the worktree for inspection). A failed auto-release
+  logs `lane_release ok=false` and leaves the lane `merged`.
+- `main`/`user` can sweep leftovers with `housekeeping(apply=true)` or
+  `mpt-workflow housekeeping --apply` (dry-run without `--apply`): it reconciles
+  Orca workers, releases merged lanes (`state=merged`, or `committed` with a
+  `merged_sha` ancestor of HEAD), and runs GC.
+- Orca's own host-wide cleanup (`orca workspace cleanup rules/preview/run`)
+  removes inactive/merged/unchanged worktrees, bot workspaces and automation
+  terminals per the host rules; `preview` shows why each row is kept.
 
 ## `phase_update` is refused or changes a phase
 

@@ -157,18 +157,31 @@ plan:  milestone_accept or milestone_reject → drive commit_request
   close completed/idle todo/test terminals, keep main/plan/ops plus active
   lanes, and run `mpt-workflow gc --apply` for stale sessions, bindings,
   outbox copies and released lanes.
+- `lane_merge` auto-releases the lane (worktree/worker/terminal) after a
+  successful merge unless `release=false`. For leftovers (or a periodic
+  sweep), `main`/`user` run `housekeeping` (MCP) or
+  `mpt-workflow housekeeping --apply`: it reconciles Orca workers, releases
+  merged lanes and runs GC. `orca workspace cleanup preview|run` applies
+  Orca's own host-wide rules (inactive worktrees, merged branches, automation
+  runs) and is allowed for agents.
 - Report active lane/terminal counts and the cleanup numbers in the status
   card, not just prose.
 
 ## Hard rules
 
-- Never drive Orca mutations from Bash. Only `worker_done`,
-  `orchestration reply/check` and read-only queries are allowed; `send` of
-  other types, `worker-start/stop/release`, `worktree` changes and `repo add`
-  go through the mpt tools. This keeps the strict main→plan→todo ladder and
-  the approval queue intact. For a genuine exception, call
-  `orca_request(command, reason)` first and wait for `main`/`user` to approve
-  with `orca_approve`; the exact command is then allowed for 30 minutes.
+- Do not drive Orca mutations from Bash. The guard refuses `orca
+  orchestration send` (except `--type worker_done`),
+  `worker-start/stop/release/worker-keep-open`, `task-create/task-update/dispatch`,
+  `worktree create/rm/remove/set/...`, `repo add/remove/rm`, and
+  `agent/terminal/bot/chat send`; use the mpt tools (`send_message`,
+  `agent_spawn`, `agent_stop`, `lane_*`) for those so the ladder and approval
+  queue stay intact. Everything else is allowed: read-only queries, browser
+  tools (`orca tab create`, `orca snapshot --interactive`, `orca click`,
+  `orca screenshot`), plugin commands and cleanup commands. See
+  [references/cli.md](references/cli.md).
+- For a genuine exception, call `orca_request(command, reason)` first and wait
+  for `main`/`user` to approve with `orca_approve`; the exact command is then
+  allowed for 30 minutes (Bash and `evidence_run`).
 - Strict ladder: `todo`/`test` only reach `plan@same-repo`; `plan` reaches
   `main` or `todo`/`test@same-repo`; `ops` reaches `main`. Only a blocking or
   incident escalation may go `todo`/`test → main` directly.
@@ -183,6 +196,7 @@ plan:  milestone_accept or milestone_reject → drive commit_request
 ## References
 
 - [references/authority.md](references/authority.md)
+- [references/cli.md](references/cli.md)
 - [references/lanes.md](references/lanes.md)
 - [references/mail.md](references/mail.md)
 - [references/troubleshooting.md](references/troubleshooting.md)
