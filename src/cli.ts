@@ -6,7 +6,7 @@ import { agentSetupReport } from './core/agent-setup.js';
 import { findRoot } from './core/config.js';
 import { createDemoWorkspace } from './core/demo.js';
 import { migrateDocs } from './core/doc-migrate.js';
-import { formatGcReport, runGc } from './core/gc.js';
+import { formatBytes, formatGcReport, runGc } from './core/gc.js';
 import {
   readRoleLease,
   runPreCommit,
@@ -42,6 +42,7 @@ function usage(): string {
   mpt-workflow --version
   mpt-workflow status [--root DIR] [--json] [--lane LANE] [--full]
   mpt-workflow gc [--root DIR] [--max-messages N] [--older-than DAYS] [--evidence-days DAYS] [--apply] [--json]
+  mpt-workflow housekeeping [--apply] [--json] [--root DIR]
   mpt-workflow next [--root DIR]
   mpt-workflow doctor [--root DIR]
   mpt-workflow migrate [--root DIR] [--apply] [--docs]
@@ -523,6 +524,29 @@ async function main() {
         if (boolFlag(flags, 'json')) console.log(JSON.stringify(report, null, 2));
         else console.log(formatGcReport(report));
         if (report.failed.length) process.exitCode = 1;
+        return;
+      }
+
+      case 'housekeeping': {
+        const wf = resolveWorkflow(flags);
+        const apply = boolFlag(flags, 'apply');
+        const r = wf.housekeeping(apply, 'user');
+        if (boolFlag(flags, 'json')) {
+          console.log(JSON.stringify(r, null, 2));
+          return;
+        }
+        console.log(
+          `housekeeping ${apply ? '已执行' : 'dry-run'}: 已合并 lane ${r.mergedLanes.length}` +
+            `${apply ? `，已释放 ${r.released.length}` : ''}` +
+            `${r.skipped.length ? `，跳过 ${r.skipped.length}` : ''}`,
+        );
+        if (r.mergedLanes.length) console.log(`  待释放: ${r.mergedLanes.join(', ')}`);
+        for (const s of r.skipped) console.log(`  跳过 ${s.lane}: ${s.reason}`);
+        if (r.reconcile) console.log(`Orca reconcile:\n${r.reconcile}`);
+        console.log(
+          `runtime: ${formatBytes(r.gc.runtimeBytesBefore)} → ${formatBytes(r.gc.runtimeBytesAfter)}`,
+        );
+        if (apply) console.log(formatGcReport(r.gc));
         return;
       }
 

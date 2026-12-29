@@ -314,8 +314,50 @@ test('lane lifecycle: claim/evidence/accept/commit happen inside the lane', asyn
   assert.equal(wf.lanes.get(lane.lane_id)?.state, 'committed');
 
   const merged = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id });
-  assert.equal(merged.state, 'merged');
+  assert.equal(merged.state, 'released');
   assert.ok(merged.merged_sha);
+  assert.equal(fs.existsSync(lane.worktree_abs), false);
+});
+
+test('lane_merge release=false keeps the merged lane worktree', async () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): keep lane',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.approve(req.approval.id, 'user');
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+  const kept = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id, release: false });
+  assert.equal(kept.state, 'merged');
+  assert.ok(fs.existsSync(lane.worktree_abs));
+  // A repeated merge with the default releases the retained lane.
+  const released = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id });
+  assert.equal(released.state, 'released');
+  assert.equal(fs.existsSync(lane.worktree_abs), false);
+});
+
+test('housekeeping releases leftover merged lanes', () => {
+  const { root, repoAbs } = repoFixture();
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  const head = git(repoAbs, ['rev-parse', 'HEAD']).trim();
+  wf.lanes.update(lane.lane_id, { state: 'merged', merged_sha: head });
+  const dry = wf.housekeeping(false, 'main');
+  assert.deepEqual(dry.mergedLanes, [lane.lane_id]);
+  assert.ok(fs.existsSync(lane.worktree_abs));
+  const applied = wf.housekeeping(true, 'main');
+  assert.deepEqual(applied.released, [lane.lane_id]);
+  assert.equal(wf.lanes.get(lane.lane_id)?.state, 'released');
+  assert.equal(fs.existsSync(lane.worktree_abs), false);
+  assert.throws(() => wf.housekeeping(true, 'todo'), /main\/user/);
 });
 
 test('lane_merge requires a regression command unless forced', () => {
@@ -337,6 +379,7 @@ test('lane_merge requires a regression command unless forced', () => {
     laneId: lane.lane_id,
     force: true,
   });
+  // The lane worktree has an uncommitted TODO edit, so auto-release skips it.
   assert.equal(merged.state, 'merged');
 });
 
@@ -1410,7 +1453,7 @@ test('H2: lane_merge commits while a main lease is present (merge hook path)', (
     const merged = withEnv({ WF_ROLE: 'main', WF_SESSION: 'h2-main' }, () =>
       wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }),
     );
-    assert.equal(merged.state, 'merged');
+    assert.equal(merged.state, 'released');
   });
 });
 
@@ -1445,7 +1488,7 @@ test('H2b: lane_merge collects files across multiple lane commits', async () => 
   const merged = withEnv({ WF_ROLE: 'main', WF_SESSION: 'h2b-main' }, () =>
     wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }),
   );
-  assert.equal(merged.state, 'merged');
+  assert.equal(merged.state, 'released');
   assert.equal(fs.readFileSync(path.join(repoAbs, 'src/m1.txt'), 'utf8'), 'feature\n');
   assert.match(fs.readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8'), /follow-up/);
 });
@@ -1749,7 +1792,7 @@ test('lane_merge accepts a disjoint same-file auto-merge (RB-3)', async () => {
   git(repoAbs, ['add', '-A']);
   git(repoAbs, ['commit', '-qm', 'canonical line 20']);
   const merged = wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id });
-  assert.equal(merged.state, 'merged');
+  assert.equal(merged.state, 'released');
   const content = fs.readFileSync(path.join(repoAbs, 'src/m1.txt'), 'utf8');
   assert.match(content, /line 1 lane/);
   assert.match(content, /line 20 canonical/);

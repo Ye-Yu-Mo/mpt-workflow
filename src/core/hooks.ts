@@ -39,6 +39,7 @@ const USER_ONLY_CLI = new Set([
   'markdown-cancel',
   'orca-approve',
   'orca-cancel',
+  'housekeeping',
   'incident-open',
   'incident-close',
   'incident-abort',

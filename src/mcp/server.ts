@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { describeAcl } from '../core/acl.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
+import { formatBytes } from '../core/gc.js';
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
 import {
@@ -2135,7 +2136,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'lane_merge',
       description:
-        '把已提交的 lane 分支合并回 canonical（main/user）。local 先 merge --no-commit，跑 TODO 的「回归命令」/「测试命令」，通过才 commit；record 记录外部已合并的 SHA。',
+        '把已提交的 lane 分支合并回 canonical（main/user）。local 先 merge --no-commit，跑 TODO 的「回归命令」/「测试命令」，通过才 commit；record 记录外部已合并的 SHA。默认合并成功后自动释放 lane（worktree/worker/终端）；release=false 可保留现场。',
       roles: ['main', 'user'],
       schema: {
         lane: z.string().optional(),
@@ -2144,6 +2145,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         mode: z.enum(['local', 'record']).optional(),
         merged_sha: z.string().optional(),
         force: z.boolean().optional().describe('跳过回归（仅 main/user，需审计）'),
+        release: z.boolean().optional().describe('合并成功后是否自动 lane_release（默认 true）'),
       },
       handler: (args, ctx) => {
         const lane = ctx.wf.laneMerge({
@@ -2154,8 +2156,11 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           mode: args.mode as 'local' | 'record' | undefined,
           mergedSha: args.merged_sha as string | undefined,
           force: Boolean(args.force),
+          release: args.release === undefined ? undefined : Boolean(args.release),
         });
-        return `lane ${lane.lane_id} 已合并（${lane.merged_sha?.slice(0, 8) ?? '?'}）`;
+        return `lane ${lane.lane_id} 已合并（${lane.merged_sha?.slice(0, 8) ?? '?'}${
+          lane.state === 'released' ? '，worktree 已释放' : ''
+        }）`;
       },
     },
     {
@@ -2178,6 +2183,31 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           force: Boolean(args.force),
         });
         return `lane ${lane.lane_id} 已释放`;
+      },
+    },
+    {
+      name: 'housekeeping',
+      description:
+        '清理已完成的工作（main/user）：对账并释放 Orca 孤儿 worker、自动释放已合并 lane 的 worktree/worker/终端、按 GC 规则清理 runtime。默认 dry-run；apply=true 执行。',
+      roles: ['main', 'user'],
+      schema: {
+        apply: z.boolean().optional().describe('true 执行清理；默认 false 只报告'),
+      },
+      handler: (args, ctx) => {
+        const apply = Boolean(args.apply);
+        const r = ctx.wf.housekeeping(apply, ctx.role);
+        return [
+          `housekeeping ${apply ? '已执行' : 'dry-run'}`,
+          `待释放已合并 lane: ${r.mergedLanes.length}${r.mergedLanes.length ? `（${r.mergedLanes.join(', ')}）` : ''}`,
+          apply ? `已释放: ${r.released.length}` : '',
+          r.skipped.length
+            ? `跳过: ${r.skipped.map((s) => `${s.lane}: ${s.reason}`).join('；')}`
+            : '',
+          r.reconcile ? `Orca reconcile:\n${r.reconcile}` : '',
+          `runtime: ${formatBytes(r.gc.runtimeBytesBefore)} → ${formatBytes(r.gc.runtimeBytesAfter)}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
       },
     },
     {

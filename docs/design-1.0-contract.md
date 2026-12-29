@@ -80,8 +80,9 @@ output is human-facing and may be reworded; agents must not parse it.
 | `agent_spawn` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `objective`, `worktree`, `agent`, `model`, `effort`, `keep_open`, `dry_run`, `allow_overlap`, `tdd_phase`, `red_reviewed`, `handoff_note`, `environment` |
 | `agent_stop` | `main`, `plan`, `user` | `role`, `repo`, `milestone`, `lane`, `reason` |
 | `agent_status` | all | `refresh`, `reconcile` |
-| `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force` |
+| `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force`, `release` |
 | `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
+| `housekeeping` | `main`, `user` | `apply` |
 
 **Orca and TDD.** `test` is a first-class role and TDD is the 1.14 default flow
 for non-ops milestones. `plan` spawns `test` to write red tests, reviews the red

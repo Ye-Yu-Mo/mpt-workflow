@@ -566,6 +566,21 @@
         ]
       }
     },
+    "housekeeping": {
+      "roles": [
+        "main",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "apply": {
+            "description": "true 执行清理；默认 false 只报告",
+            "type": "boolean"
+          }
+        }
+      }
+    },
     "inbox": {
       "roles": [
         "main",
@@ -734,6 +749,10 @@
           },
           "force": {
             "description": "跳过回归（仅 main/user，需审计）",
+            "type": "boolean"
+          },
+          "release": {
+            "description": "合并成功后是否自动 lane_release（默认 true）",
             "type": "boolean"
           }
         }

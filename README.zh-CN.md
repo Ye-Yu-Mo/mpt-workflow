@@ -514,7 +514,8 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `commit_request` / `commit` | main/plan/todo/ops/user（root：main/user） | 提交审批与执行 |
 | `agent_spawn` | main/plan/user | 通过 Orca 启动受管 worker：main→plan/ops，plan→todo/test |
 | `agent_stop` | main/plan/user | 停止已注册下属（main 任意，plan 自己的 todo/test） |
-| `agent_status` / `lane_merge` / `lane_release` | 全部 / main,user / main,plan,user | 查看 Orca 绑定与 lane；合并/释放 worktree lane |
+| `agent_status` / `lane_merge` / `lane_release` | 全部 / main,user / main,plan,user | 查看 Orca 绑定与 lane；合并（默认自动释放，`release=false` 保留）与释放 worktree lane |
+| `housekeeping` | main/user | dry-run/执行清理：对账 worker、释放已合并 lane、GC runtime |
 | `commit_approvals` / `approve_commit` | main/user | 列出/批准 commit 请求（main 可自批） |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
