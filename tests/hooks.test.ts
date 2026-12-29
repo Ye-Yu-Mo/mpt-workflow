@@ -389,6 +389,31 @@ test('pretool blocks direct Orca mutations but allows worker_done/read', {
   }
 });
 
+test('approved orca_request exception lets a worker run only that command', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, a } = twoRepoFixture();
+  const command = 'orca terminal send --terminal term_x hello';
+  assert.equal(hookStatus('todo', 'repo-a', a, 'Bash', { command }).status, 2);
+  const wf = new Workflow(root);
+  const rec = wf.requestOrca({
+    command,
+    reason: 'message a terminal outside mpt',
+    role: 'todo',
+    repo: 'repo-a',
+  });
+  assert.equal(hookStatus('todo', 'repo-a', a, 'Bash', { command }).status, 2);
+  wf.approveOrca(rec.id, 'main');
+  assert.equal(hookStatus('todo', 'repo-a', a, 'Bash', { command }).status, 0);
+  // A different command stays blocked.
+  assert.equal(
+    hookStatus('todo', 'repo-a', a, 'Bash', {
+      command: 'orca terminal send --terminal term_y hello',
+    }).status,
+    2,
+  );
+});
+
 test('pretool checks real redirects but ignores heredoc code', {
   skip: !fs.existsSync(CLI),
 }, () => {

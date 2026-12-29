@@ -21,6 +21,7 @@ import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
 import { opsApprovalState, opsCommandAdvisory, opsResourcesOf } from './core/ops.js';
 import { listWorkers } from './core/orca.js';
+import { orcaRequestState } from './core/orca-allow.js';
 import { sessionDisplay } from './core/session.js';
 import { logEvent, resolveApproval } from './core/state.js';
 import { formatTimeboxLine } from './core/timeboxes.js';
@@ -64,10 +65,16 @@ function usage(): string {
   mpt-workflow ops-status <op-id> [--tail N] [--json] [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
   mpt-workflow timebox-list [--all] [--json] [--root DIR]
+  mpt-workflow timebox-done <id> [--note TEXT] [--root DIR]
+  mpt-workflow timebox-extend <id> --minutes N [--reason TEXT] [--root DIR]
+  mpt-workflow timebox-approve-extension <id> --approve|--deny [--note TEXT] [--root DIR]
   mpt-workflow timebox-tick [--once] [--interval MS] [--root DIR]
   mpt-workflow markdown-list [--root DIR]
   mpt-workflow markdown-approve <md-id> [--root DIR]
   mpt-workflow markdown-cancel <md-id> [--reason TEXT] [--root DIR]
+  mpt-workflow orca-list [--root DIR]
+  mpt-workflow orca-approve <orc-id> [--root DIR]
+  mpt-workflow orca-cancel <orc-id> [--reason TEXT] [--root DIR]
   mpt-workflow incident-list [--root DIR]
   mpt-workflow incident-open --kind dev|ops --summary TEXT [--severity S] [--ttl-minutes N]
   mpt-workflow incident-close <inc-id> [--summary TEXT] [--root DIR]
@@ -852,6 +859,56 @@ async function main() {
         return;
       }
 
+      case 'timebox-done': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow timebox-done <id> [--note TEXT]');
+        const v = wf.doneTimebox({
+          id,
+          caller: { role: 'user' },
+          note: typeof flags.note === 'string' ? flags.note : undefined,
+        });
+        console.log(formatTimeboxLine(v));
+        return;
+      }
+
+      case 'timebox-extend': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        const minutes = Number(flags.minutes);
+        if (!id || !Number.isFinite(minutes) || minutes <= 0) {
+          throw new Error('用法: mpt-workflow timebox-extend <id> --minutes N [--reason TEXT]');
+        }
+        const v = wf.extendTimebox({
+          id,
+          caller: { role: 'user' },
+          minutes,
+          reason: typeof flags.reason === 'string' ? flags.reason : undefined,
+        });
+        console.log(formatTimeboxLine(v));
+        return;
+      }
+
+      case 'timebox-approve-extension': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        const approved = boolFlag(flags, 'approve');
+        const denied = boolFlag(flags, 'deny');
+        if (!id || approved === denied) {
+          throw new Error(
+            '用法: mpt-workflow timebox-approve-extension <id> --approve|--deny [--note TEXT]',
+          );
+        }
+        const v = wf.approveTimeboxExtension({
+          id,
+          caller: { role: 'user' },
+          approved,
+          note: typeof flags.note === 'string' ? flags.note : undefined,
+        });
+        console.log(formatTimeboxLine(v));
+        return;
+      }
+
       case 'timebox-tick': {
         const wf = resolveWorkflow(flags);
         const once = boolFlag(flags, 'once');
@@ -1080,6 +1137,45 @@ async function main() {
         const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
         const r = wf.cancelMarkdown(id, 'user', reason);
         console.log(`已取消 Markdown 审批 ${r.id}。`);
+        return;
+      }
+
+      case 'orca-list': {
+        const wf = resolveWorkflow(flags);
+        const list = wf.orcaRequests();
+        if (!list.length) {
+          console.log('没有 Orca 例外申请。');
+          return;
+        }
+        for (const r of list) {
+          console.log(
+            `${r.id} [${orcaRequestState(r)}] ${r.requested_by}${r.repo ? `@${r.repo}` : ''}`,
+          );
+          console.log(`    command: ${r.command}`);
+          console.log(`    reason: ${r.reason}`);
+          if (r.approved_by) console.log(`    approved_by: ${r.approved_by}`);
+          if (r.grant_expires_at) console.log(`    有效至: ${r.grant_expires_at}`);
+          if (r.used_at) console.log(`    used_at: ${r.used_at}`);
+        }
+        return;
+      }
+
+      case 'orca-approve': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow orca-approve <orc-id>');
+        const r = wf.approveOrca(id, 'user');
+        console.log(`已批准 Orca 例外 ${r.id}（至 ${r.grant_expires_at}）：${r.command}`);
+        return;
+      }
+
+      case 'orca-cancel': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow orca-cancel <orc-id> [--reason TEXT]');
+        const reason = typeof flags.reason === 'string' ? flags.reason : undefined;
+        const r = wf.cancelOrca(id, 'user', reason);
+        console.log(`已取消 Orca 例外申请 ${r.id}。`);
         return;
       }
 

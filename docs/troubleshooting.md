@@ -43,6 +43,30 @@ The ACL is enforced by hooks, and the role is self-declared:
 - Bash writes are only best-effort checked (obvious `>` redirects). Use the
   pre-commit hook as the backstop.
 
+## Direct Orca CLI commands are refused
+
+The pre-tool hook and `evidence_run` refuse direct Orca mutations for roles
+other than `main`/`user`: `orca orchestration send` with any type other than
+`worker_done`, `worker-start/stop/release`, `worktree` mutations, `repo add`,
+and `orca agent/terminal/bot/chat send`. This is intentional (D-0001) so the
+strict ladder and approval queue cannot be bypassed.
+
+- To message another agent, use `send_message(to=..., kind="alert", ...)`
+  (strict ladder: `todo`/`test` → `plan@same-repo`, `plan` → `main` or
+  `todo`/`test@same-repo`, `ops` → `main`). mpt persists the message and
+  delivers it through Orca mail.
+- `main` and `user` are exempt and may run Orca CLI commands directly; ops
+  mutations still go through `ops_request` → approval → `ops_apply`.
+- Exception path: call `orca_request(command="<exact command>", reason="...")`,
+  have `main`/`user` approve with `orca_approve(approval=...)` (or the user
+  runs `mpt-workflow orca-approve <orc-id>`), then rerun the same command
+  within 30 minutes. Pending requests show up as a `main` next action;
+  `orca_approvals` / `mpt-workflow orca-list` show states, and
+  `orca-cancel` withdraws one.
+- Allowed for every role: `orca orchestration send --type worker_done`,
+  `orchestration reply/check` and read-only queries (`worker-list/show/read`,
+  `terminal list`, `status`, ...).
+
 ## `phase_update` is refused or changes a phase
 
 - Updating a phase (`phase_update(phase, status)`) no longer silently accepts

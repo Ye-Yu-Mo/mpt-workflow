@@ -37,6 +37,8 @@ const USER_ONLY_CLI = new Set([
   'ops-cancel',
   'markdown-approve',
   'markdown-cancel',
+  'orca-approve',
+  'orca-cancel',
   'incident-open',
   'incident-close',
   'incident-abort',
@@ -412,7 +414,9 @@ function guardBash(
     if (opsMut && !mainPush) return `${opsMutationMessage(opsMut.reason)}\n`;
     if (lease.role !== 'main') {
       const orcaMut = orcaMutationReason(rawCmd);
-      if (orcaMut) return `${orcaMutationMessage(orcaMut)}\n`;
+      if (orcaMut && !wf.orcaExceptionAllowed(rawCmd).allowed) {
+        return `${orcaMutationMessage(orcaMut)}\n`;
+      }
     }
   }
   // Scan every token after the binary, not just the token next to it: global
@@ -720,13 +724,26 @@ export function runPreCommit(): number {
     }
     let laneFiles: string[] = [];
     try {
+      // A lane may contain more than one approved/lane commit (e.g. the
+      // feature commit plus a TODO/evidence commit). Compare the merge base
+      // with the approved tip so every file changed by the lane is included;
+      // diffing only the tip commit would miss earlier commits and falsely
+      // reject the merge.
+      const mergeBase = execFileSync(
+        'git',
+        ['-C', repoAbs, 'merge-base', 'HEAD', lane.committed_sha],
+        { encoding: 'utf8' },
+      ).trim();
+      if (!mergeBase) {
+        process.stderr.write('[workflow] 无法找到 lane 与 canonical 的共同祖先；拒绝\n');
+        return 1;
+      }
       laneFiles = execFileSync(
         'git',
-        ['-C', repoAbs, 'diff-tree', '--no-commit-id', '--name-only', '-r', lane.committed_sha],
+        ['-C', repoAbs, 'diff', '--name-only', '-z', '--no-renames', mergeBase, lane.committed_sha],
         { encoding: 'utf8' },
       )
-        .split('\n')
-        .map((s) => s.trim())
+        .split('\0')
         .filter(Boolean)
         .sort();
     } catch {

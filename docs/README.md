@@ -23,6 +23,7 @@
 | [timebox.md](timebox.md) | Superior→subordinate time windows: MCP tools, checkpoints/escalation tick, extension approval, dashboard cards/Gantt |
 | [incidents.md](incidents.md) | Incident windows, emergency ops and the required postmortem |
 | [skills.md](skills.md) | Claude Code plugin/skills that pair with the MCP server |
+| [orca-plugin.md](orca-plugin.md) | Orca plugin adapter: contributed MCP server, status bar, settings and dev workflow |
 | [../examples/README.md](../examples/README.md) | Runnable minimal, multi-repo, Rust and ops workspaces |
 
 The user-facing documentation lives in the repository root:

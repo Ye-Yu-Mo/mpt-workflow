@@ -1414,6 +1414,42 @@ test('H2: lane_merge commits while a main lease is present (merge hook path)', (
   });
 });
 
+test('H2b: lane_merge collects files across multiple lane commits', async () => {
+  const CLI = path.resolve('dist/cli.js');
+  if (!fs.existsSync(CLI)) return; // CLI tests need a build
+  const { root, repoAbs } = repoFixture();
+  init({ root, program: 'orca-test', repos: ['repo-a'], adopt: true, installHooks: true });
+  const wf = new Workflow(root);
+  const lane = addLane(wf, root, repoAbs, 'M1');
+  // First lane commit: feature file (approved flow).
+  fs.writeFileSync(path.join(lane.worktree_abs, 'src/m1.txt'), 'feature\n');
+  wf.claim('repo-a', 'M1', 'todo');
+  await wf.runEvidence({ repoId: 'repo-a', milestone: 'M1', command: 'true', role: 'todo' });
+  wf.complete('repo-a', 'M1', 'todo');
+  wf.accept('repo-a', 'M1', 'plan');
+  const req = wf.requestCommit({
+    repoId: 'repo-a',
+    message: 'feat(M1): feature commit',
+    role: 'todo',
+    milestone: 'M1',
+  });
+  wf.approve(req.approval.id, 'user');
+  wf.commitApproved({ repoId: 'repo-a', approvalId: req.approval.id, role: 'user' });
+  // Second lane commit (e.g. TODO/evidence follow-up); tip becomes the
+  // committed_sha approved for merge.
+  fs.appendFileSync(path.join(lane.worktree_abs, 'TODO-M1.md'), '\n<!-- follow-up -->\n');
+  git(lane.worktree_abs, ['add', '-A']);
+  git(lane.worktree_abs, ['commit', '--no-verify', '-qm', 'docs(M1): follow-up TODO']);
+  const tip = git(lane.worktree_abs, ['rev-parse', 'HEAD']).trim();
+  wf.lanes.update(lane.lane_id, { state: 'committed', committed_sha: tip });
+  const merged = withEnv({ WF_ROLE: 'main', WF_SESSION: 'h2b-main' }, () =>
+    wf.laneMerge({ caller: { role: 'user' }, laneId: lane.lane_id }),
+  );
+  assert.equal(merged.state, 'merged');
+  assert.equal(fs.readFileSync(path.join(repoAbs, 'src/m1.txt'), 'utf8'), 'feature\n');
+  assert.match(fs.readFileSync(path.join(repoAbs, 'TODO-M1.md'), 'utf8'), /follow-up/);
+});
+
 test('H3: lane_merge refuses a branch tip that moved after approval', async () => {
   const { root, repoAbs } = repoFixture();
   const wf = new Workflow(root);

@@ -518,6 +518,33 @@ test('CLI timebox-list and timebox-tick --once work', { skip: !fs.existsSync(CLI
   assert.match(tick, /timebox tick: pushed=/);
 });
 
+test('CLI timebox actions approve extensions, extend and complete', {
+  skip: !fs.existsSync(CLI),
+}, () => {
+  const { root, wf } = fixture();
+  const box = wf.assignTimebox({
+    caller: { role: 'main' },
+    to: 'plan@repo-a',
+    title: 'CLI actions',
+    windowMin: 10,
+    checkpointsMin: [],
+  });
+  wf.requestTimeboxExtension({
+    id: box.id,
+    caller: { role: 'plan', repo: 'repo-a' },
+    minutes: 3,
+    reason: 'need more',
+  });
+  const run = (...args: string[]) =>
+    execFileSync(process.execPath, [CLI, ...args, '--root', root], { encoding: 'utf8' });
+  assert.match(run('timebox-approve-extension', box.id, '--approve'), /CLI actions/);
+  assert.match(run('timebox-extend', box.id, '--minutes', '5', '--reason', 'more'), /CLI actions/);
+  assert.match(run('timebox-done', box.id, '--note', 'done via cli'), /CLI actions/);
+  const fresh = new Workflow(root).getTimebox(box.id);
+  assert.equal(fresh.status, 'done');
+  assert.equal(fresh.extensions.length, 2);
+});
+
 test('lane sessions and repo-level targets match timebox owners consistently', () => {
   const { wf } = fixture();
   // plan running from a lane worktree still canonicalizes to plan@repo

@@ -166,7 +166,9 @@ plan:  milestone_accept or milestone_reject → drive commit_request
   `orchestration reply/check` and read-only queries are allowed; `send` of
   other types, `worker-start/stop/release`, `worktree` changes and `repo add`
   go through the mpt tools. This keeps the strict main→plan→todo ladder and
-  the approval queue intact.
+  the approval queue intact. For a genuine exception, call
+  `orca_request(command, reason)` first and wait for `main`/`user` to approve
+  with `orca_approve`; the exact command is then allowed for 30 minutes.
 - Strict ladder: `todo`/`test` only reach `plan@same-repo`; `plan` reaches
   `main` or `todo`/`test@same-repo`; `ops` reaches `main`. Only a blocking or
   incident escalation may go `todo`/`test → main` directly.

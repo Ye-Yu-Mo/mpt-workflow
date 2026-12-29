@@ -234,8 +234,9 @@ On Orca, messages and questions follow the **strict** ladder:
 message is allowed only as a blocking or incident escalation. Strict is the
 default whenever Orca is enabled; `orca.hierarchy: legacy` is the explicit
 opt-out. Direct Orca CLI mutations are refused for agents; only `worker_done`,
-`orchestration reply/check` and read-only queries are allowed, so the ladder
-and approval queue cannot be bypassed from Bash.
+`orchestration reply/check` and read-only queries are allowed (or one exact
+command covered by an `orca_request` exception approved by `main`/`user` for
+30 minutes), so the ladder and approval queue cannot be bypassed from Bash.
 
 The role is **self-declared**: the MCP process is per-session (stdio), so
 `bootstrap(role, repo)` scopes that process. It prevents accidental
@@ -359,6 +360,8 @@ if the volume ever justifies it.
   `orchestration reply/check` and read-only queries. `send` of any other type,
   `worker-start/stop/release`, `worktree` mutations and `repo add` are refused
   by the Bash hook and by `evidence_run`; the mpt tools are the only path.
+  Explicit exceptions go through `orca_request` → `main`/`user` `orca_approve`,
+  which grants the exact command for 30 minutes and logs first use.
 - **One kind.** `send_message`/`broadcast` accept only `alert`. Workflow
   transitions do not emit messages.
 - **Idempotency** is keyed by an explicit `idempotency_key`.

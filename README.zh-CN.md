@@ -153,7 +153,9 @@ MCP 工具：`inbox` / `read_message` / `ack_message` / `wait_message` /
   任何角色都不能给 user 发消息。`orca.hierarchy: legacy` 可显式退回旧行为。
 - **直接 Orca CLI 受限**：agent 只允许 `worker_done`、`orchestration reply/check`
   和只读查询；其他 send、worker-start/stop/release、worktree 变更、repo add
-  必须走 mpt 工具，避免绕过阶梯和审批。
+  必须走 mpt 工具，避免绕过阶梯和审批。确需例外时用
+  `orca_request(command, reason)` 申请，由 main/user 用 `orca_approve` 批准后，
+  该精确命令 30 分钟内可在 Bash 与 `evidence_run` 中执行。
 - **唤醒另一个 agent**：交互式 Claude Code 会话无法被本进程注入文本。用看板
   **中转站**：它按收件人汇总未处理的 alert，并生成含 bootstrap、消息 ID、ack
   步骤的提示词，复制到对应会话即可。
@@ -516,6 +518,7 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `commit_approvals` / `approve_commit` | main/user | 列出/批准 commit 请求（main 可自批） |
 | `commit_whitelist` | main/user | 查看/编辑伞仓提交白名单 |
 | `markdown_allow` | main/user | 查看 Markdown 权限，申请 30 分钟写权限或白名单变更 |
+| `orca_request` / `orca_approvals` / `orca_approve` | 全部 / 全部 / main,user | 申请/查看/批准单条被拦截 Orca CLI 命令的 30 分钟例外 |
 | `incident_open` / `incident_close` / `incident_abort` | main/user | 事故窗口；main 开事故后可直接执行运维 |
 | `incident_status` | 全部 | 列出事故状态和文档路径 |
 | `ops_request` | todo/ops/main | 请求 main/user 批准部署/重启/回滚 |
