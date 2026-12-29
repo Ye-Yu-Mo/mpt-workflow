@@ -64,6 +64,9 @@ function usage(): string {
   mpt-workflow ops-status <op-id> [--tail N] [--json] [--root DIR]
   mpt-workflow ops-cancel <op-id> [--reason TEXT] [--root DIR]
   mpt-workflow timebox-list [--all] [--json] [--root DIR]
+  mpt-workflow timebox-done <id> [--note TEXT] [--root DIR]
+  mpt-workflow timebox-extend <id> --minutes N [--reason TEXT] [--root DIR]
+  mpt-workflow timebox-approve-extension <id> --approve|--deny [--note TEXT] [--root DIR]
   mpt-workflow timebox-tick [--once] [--interval MS] [--root DIR]
   mpt-workflow markdown-list [--root DIR]
   mpt-workflow markdown-approve <md-id> [--root DIR]
@@ -849,6 +852,56 @@ async function main() {
         for (const v of list) console.log(formatTimeboxLine(v));
         const health = wf.timeboxTickHealth();
         if (health) console.log(`WARN: ${health}`);
+        return;
+      }
+
+      case 'timebox-done': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        if (!id) throw new Error('用法: mpt-workflow timebox-done <id> [--note TEXT]');
+        const v = wf.doneTimebox({
+          id,
+          caller: { role: 'user' },
+          note: typeof flags.note === 'string' ? flags.note : undefined,
+        });
+        console.log(formatTimeboxLine(v));
+        return;
+      }
+
+      case 'timebox-extend': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        const minutes = Number(flags.minutes);
+        if (!id || !Number.isFinite(minutes) || minutes <= 0) {
+          throw new Error('用法: mpt-workflow timebox-extend <id> --minutes N [--reason TEXT]');
+        }
+        const v = wf.extendTimebox({
+          id,
+          caller: { role: 'user' },
+          minutes,
+          reason: typeof flags.reason === 'string' ? flags.reason : undefined,
+        });
+        console.log(formatTimeboxLine(v));
+        return;
+      }
+
+      case 'timebox-approve-extension': {
+        const wf = resolveWorkflow(flags);
+        const id = positional[1];
+        const approved = boolFlag(flags, 'approve');
+        const denied = boolFlag(flags, 'deny');
+        if (!id || approved === denied) {
+          throw new Error(
+            '用法: mpt-workflow timebox-approve-extension <id> --approve|--deny [--note TEXT]',
+          );
+        }
+        const v = wf.approveTimeboxExtension({
+          id,
+          caller: { role: 'user' },
+          approved,
+          note: typeof flags.note === 'string' ? flags.note : undefined,
+        });
+        console.log(formatTimeboxLine(v));
         return;
       }
 

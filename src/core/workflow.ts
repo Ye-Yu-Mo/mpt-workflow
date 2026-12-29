@@ -1794,13 +1794,26 @@ export class Workflow {
               // A squash/rebase merge creates a new commit without the approved
               // parent. Accept it only when every approved path's blob is in the
               // merged tree (content equivalence), not merely any ancestor.
-              const diff = gitCmd(canonical, [
-                'diff-tree',
-                '--no-commit-id',
-                '--name-status',
-                '-r',
-                approved,
-              ]);
+              // Diff from the lane base when available so multi-commit lanes
+              // include all changed files, not only the tip commit.
+              const baseUsable =
+                lane.base_head &&
+                gitCmd(canonical, ['cat-file', '-e', `${lane.base_head}^{commit}`]).ok;
+              const diff = baseUsable
+                ? gitCmd(canonical, [
+                    'diff',
+                    '--name-status',
+                    '--no-renames',
+                    lane.base_head,
+                    approved,
+                  ])
+                : gitCmd(canonical, [
+                    'diff-tree',
+                    '--no-commit-id',
+                    '--name-status',
+                    '-r',
+                    approved,
+                  ]);
               if (!diff.ok) throw new Error(`无法读取 lane 提交 ${approved} 的文件清单`);
               for (const line of diff.out.split('\n').filter(Boolean)) {
                 const [status, ...paths] = line.split('\t');

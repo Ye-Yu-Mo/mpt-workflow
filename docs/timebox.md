@@ -125,11 +125,15 @@ runs are safe thanks to per-timebox locks and message idempotency keys):
 * * * * * /abs/path/to/mpt-workflow timebox-tick --once --root /path/to/program
 ```
 
-CLI read helpers:
+CLI read helpers and user actions:
 
 ```bash
 mpt-workflow timebox-list --root /path/to/program
 mpt-workflow timebox-list --all --json --root /path/to/program
+mpt-workflow timebox-approve-extension <id> --approve --root /path/to/program
+mpt-workflow timebox-approve-extension <id> --deny --note "..." --root /path/to/program
+mpt-workflow timebox-extend <id> --minutes 5 --reason "..." --root /path/to/program
+mpt-workflow timebox-done <id> [--note "..."] --root /path/to/program
 ```
 
 ## Web dashboard

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Orca plugin adapter** (`orca-plugin/`): `orca-plugin.json` contributes the
+  `workflow` MCP server, a read-only dashboard panel (status, next, user inbox,
+  questions, pending/stale approvals and timeboxes with approve/cancel/answer/
+  read/ack/timebox actions), a status bar item, the refresh command and
+  `workspace.changed` refresh. The trusted worker shells out to the
+  `mpt-workflow` CLI with argv arrays. Documentation: `docs/orca-plugin.md`;
+  the release checklist keeps the plugin manifest version in sync.
+- User-level timebox CLI actions: `mpt-workflow timebox-done`,
+  `timebox-extend --minutes N` and `timebox-approve-extension --approve|--deny`
+  (also used by the Orca plugin panel).
+
+### Fixed
+
+- `lane_merge` now validates the full lane diff from the merge base instead of
+  only the tip commit (pre-commit hook and `record` squash-check), so lanes with
+  multiple commits (for example a feature commit plus a TODO/evidence follow-up)
+  merge without false "unapproved file" rejections.
+
 ## [1.20.2] - 2026-12-17
 
 ### Fixed

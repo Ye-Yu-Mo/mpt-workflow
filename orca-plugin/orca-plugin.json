@@ -1,0 +1,86 @@
+{
+  "manifestVersion": 2,
+  "id": "mpt-workflow",
+  "name": "mpt-workflow",
+  "version": "1.20.2",
+  "description": "mpt-workflow for Orca: offers the workflow MCP server, a read-only dashboard panel and status bar status for Orca workspaces.",
+  "author": {
+    "name": "Ye-Yu-Mo"
+  },
+  "repository": "https://github.com/Ye-Yu-Mo/mpt-workflow",
+  "homepage": "https://github.com/Ye-Yu-Mo/mpt-workflow",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "dashboard",
+        "title": "mpt-workflow",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "workflow",
+        "command": "mpt-workflow",
+        "args": [
+          "mcp"
+        ]
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "icon": "layers",
+        "text": "mpt",
+        "tooltip": "mpt-workflow",
+        "command": "refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "refresh",
+        "title": "mpt-workflow: 刷新状态",
+        "when": "workspace"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "command",
+        "title": "mpt-workflow 命令",
+        "description": "运行 mpt-workflow CLI 的命令名或绝对路径（MCP server 贡献仍使用 PATH 上的 mpt-workflow）。",
+        "type": "string",
+        "default": "mpt-workflow"
+      },
+      {
+        "key": "refreshSeconds",
+        "title": "状态栏刷新间隔（秒）",
+        "description": "定时刷新 mpt-workflow 状态的间隔（大工作区 status 较慢，建议 15 秒以上）。",
+        "type": "integer",
+        "default": 15,
+        "minimum": 2,
+        "maximum": 60
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
