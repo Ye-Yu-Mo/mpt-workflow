@@ -145,6 +145,7 @@ import {
   opsDir,
   opsInFlight,
   opsParallelConfirmed,
+  opsReadOnlyViolation,
   opsResourceOverlap,
   opsResourcesOf,
   readOpsJob,
@@ -2263,6 +2264,11 @@ export class Workflow {
       gc: runGc(this.root, { apply: false }),
     };
     if (!apply) return report;
+    try {
+      this.reconcileOpsJobs();
+    } catch {
+      /* stale ops reconciliation is best-effort */
+    }
     if (this.orcaIsEnabled()) {
       try {
         report.reconcile = this.agentStatus(true, true);
@@ -5253,6 +5259,8 @@ export class Workflow {
     timeoutMs?: number;
     /** Additional resource keys (target is always included). */
     resources?: string[];
+    /** Read-only diagnostic/verify command: auto-approved after static checks. */
+    readOnly?: boolean;
   }): OpsApproval {
     if (input.role !== 'todo' && input.role !== 'ops' && input.role !== 'main') {
       throw new Error(`只有 ops agent(todo)/main 能请求运维操作；当前角色 ${input.role}`);
@@ -5265,6 +5273,16 @@ export class Workflow {
     if (!command) throw new Error('ops command 不能为空');
     if (!reason) throw new Error('ops reason 不能为空；用户需要知道为什么现在执行');
     if (command.length > 8000) throw new Error('ops command 过长（上限 8000 字符）');
+    const readOnly = Boolean(input.readOnly);
+    if (readOnly) {
+      const violation = opsReadOnlyViolation(command);
+      if (violation) {
+        throw new Error(
+          `read_only=true 请求未通过只读校验（${violation}）；` +
+            '请移除写入命令/改用只读标记（--dry-run/--check/--precheck），或走普通 ops_request 由 main/user 审批',
+        );
+      }
+    }
     if (input.resources !== undefined && !Array.isArray(input.resources)) {
       throw new Error('ops resources 必须是字符串数组');
     }
@@ -5291,6 +5309,7 @@ export class Workflow {
       resources,
       requested_by: input.role,
       incident_id: incident?.id,
+      read_only: readOnly || undefined,
     });
     if (incident) {
       const conflicts = opsConflicts(
@@ -5306,6 +5325,10 @@ export class Workflow {
         a.parallel_confirmed_with = [...new Set(conflicts.map((c) => c.id))];
       }
       writeOpsApproval(this.root, a);
+    } else if (readOnly) {
+      a.approved_at = isoNow();
+      a.approved_by = 'auto:read-only';
+      writeOpsApproval(this.root, a);
     }
     logEvent(this.root, {
       role: input.role,
@@ -5318,6 +5341,7 @@ export class Workflow {
         resources,
         artifact: a.artifact,
         incident: a.incident_id,
+        read_only: readOnly || undefined,
       },
     });
     this.notifyEvent({
@@ -5620,7 +5644,7 @@ export class Workflow {
       if (!fresh) throw new Error(`运维审批 ${input.id} 不存在`);
       const blocked: { id: string; resources: string[] }[] = [];
       for (const other of listOpsApprovals(this.root)) {
-        if (other.id === fresh.id || !opsApprovalConflictActive(other)) continue;
+        if (other.id === fresh.id || other.read_only || !opsApprovalConflictActive(other)) continue;
         const overlap = opsResourceOverlap(fresh, other);
         if (!overlap.length) continue;
         if (!opsParallelConfirmed(fresh, other)) {
@@ -5911,7 +5935,50 @@ export class Workflow {
     if (job.state !== 'running' || !job.log_file) return job;
     const logAbs = path.resolve(this.root, job.log_file);
     const exitFile = `${logAbs}.exit`;
-    if (!exists(exitFile)) return job;
+    if (!exists(exitFile)) {
+      // The parent/runner died without writing .exit (crash, reboot, SIGKILL).
+      // Once the recorded PID is gone and a short grace has passed, mark the
+      // job failed/timed-out instead of leaving it "running" forever.
+      const started = Date.parse(job.started_at);
+      const now = Date.now();
+      const pid = job.pid;
+      let alive = false;
+      if (pid) {
+        try {
+          process.kill(pid, 0);
+          alive = true;
+        } catch (e) {
+          alive = (e as NodeJS.ErrnoException).code === 'EPERM';
+        }
+      }
+      if (alive || !Number.isFinite(started) || now - started < 60_000) return job;
+      const timedOut = now - started > (job.timeout_ms ?? 600_000) + 300_000;
+      try {
+        fs.appendFileSync(
+          logAbs,
+          `\n[stale: pid ${pid ?? '?'} is no longer running; marked ${timedOut ? 'timeout' : 'failed'} by reconcile]\n`,
+        );
+      } catch {
+        /* best-effort */
+      }
+      try {
+        const refAbs = this.repoRef(a.repo).abs;
+        const result = this.finalizeOpsJob({
+          approval: a,
+          role: a.requested_by,
+          refAbs,
+          logAbs,
+          logRel: job.log_file,
+          job,
+          code: timedOut ? 124 : -1,
+          timedOut,
+          started,
+        });
+        return result.job ?? job;
+      } catch {
+        return job;
+      }
+    }
     let code: number = Number.NaN;
     try {
       code = Number(readText(exitFile).trim());
@@ -5937,6 +6004,26 @@ export class Workflow {
     } catch {
       return job;
     }
+  }
+
+  /** Reconcile every running ops job whose process is gone; returns new states. */
+  reconcileOpsJobs(): string[] {
+    const marked: string[] = [];
+    for (const a of listOpsApprovals(this.root)) {
+      const job = readOpsJob(this.root, a.id);
+      if (!job || job.state !== 'running') continue;
+      const next = this.reconcileOpsJob(a, job);
+      if (next.state !== 'running') marked.push(a.id);
+    }
+    if (marked.length) {
+      logEvent(this.root, {
+        role: 'system',
+        tool: 'ops_reconcile',
+        ok: true,
+        detail: { marked },
+      });
+    }
+    return marked;
   }
 
   /** Latest live/complete view of one ops run for agents, CLI and the UI. */

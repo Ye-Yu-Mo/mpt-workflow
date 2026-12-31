@@ -62,11 +62,11 @@ output is human-facing and may be reworded; agents must not parse it.
 | `incident_status` | all | — |
 | `incident_close` | `main`, `user` | `id`, `summary` |
 | `incident_abort` | `main`, `user` | `id`, `reason` |
-| `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms`, `resources` |
+| `ops_request` | `todo`, `ops`, `main` | `target`, `command`, `summary`, `reason`, `artifact`, `rollback`, `repo`, `timeout_ms`, `resources`, `read_only` |
 | `ops_approve` | `main`, `user` | `approval`, `approvals`, `confirm_parallel`, `parallel_reason` |
 | `ops_apply` | `todo`, `ops`, `main`, `user` | `approval`, `repo`, `wait_ms` |
 | `ops_status` | `todo`, `ops`, `main`, `user` | `approval`, `tail_lines` |
-| `ops_approvals` | `todo`, `ops`, `main`, `user` | — |
+| `ops_approvals` | `todo`, `ops`, `main`, `user` | `all` |
 | `timebox_assign` | all (authority enforced) | `to`, `title`, `window_min`, `checkpoints_min`, `description`, `start_at`, `on_miss` |
 | `timebox_status` | all | `id`, `all` |
 | `timebox_checkin` | all (owner) | `id`, `note`, `eta_min` |

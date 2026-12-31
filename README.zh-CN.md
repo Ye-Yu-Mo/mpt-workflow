@@ -523,11 +523,11 @@ PLAN 需要有 `# PLAN` 标题和至少一个 `M1` 形式的里程碑；TODO 需
 | `orca_request` / `orca_approvals` / `orca_approve` | 全部 / 全部 / main,user | 申请/查看/批准单条被拦截 Orca CLI 命令的 30 分钟例外 |
 | `incident_open` / `incident_close` / `incident_abort` | main/user | 事故窗口；main 开事故后可直接执行运维 |
 | `incident_status` | 全部 | 列出事故状态和文档路径 |
-| `ops_request` | todo/ops/main | 请求 main/user 批准部署/重启/回滚 |
+| `ops_request` | todo/ops/main | 请求 main/user 批准部署/重启/回滚；`read_only=true` 的受校验只读/预检命令自动批准 |
 | `ops_approve` | main/user | 批准运维请求（main 可自批） |
 | `ops_apply` | todo/ops/main/user | 执行已批准、未过期的一次性运维操作（长任务返回 running，不阻塞） |
 | `ops_status` | todo/ops/main/user | 查看运维执行状态、日志尾部和证据路径 |
-| `ops_approvals` | todo/ops/main/user | 列出运维审批状态 |
+| `ops_approvals` | todo/ops/main/user | 列出 active + 最近运维审批（`all=true` 看全部历史） |
 | `timebox_assign` / `timebox_status` | 全部（内部校验上下级） | 上级给下级指派时间窗口/检查点；查看时间盒 |
 | `timebox_checkin` / `timebox_request_extension` | owner | 回报进度；预期超长向上级申请延期 |
 | `timebox_approve_extension` / `timebox_extend` / `timebox_push` / `timebox_done` / `timebox_cancel` | assigner/上级/main | 批准/直接延期、催办、完成或取消时间盒 |

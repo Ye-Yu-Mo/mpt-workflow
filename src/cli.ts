@@ -20,7 +20,14 @@ import { formatInitResult, init, mcpLaunch } from './core/init.js';
 import { markdownRequestState } from './core/markdown-allow.js';
 import { formatMessage, sameActor } from './core/messages.js';
 import { migrateConfig, SCHEMA_VERSION } from './core/migrate.js';
-import { opsApprovalState, opsCommandAdvisory, opsResourcesOf } from './core/ops.js';
+import {
+  opsApprovalPendingOrActive,
+  opsApprovalState,
+  opsCommandAdvisory,
+  opsInFlight,
+  opsResourceAdvisory,
+  opsResourcesOf,
+} from './core/ops.js';
 import { listWorkers } from './core/orca.js';
 import { orcaRequestState } from './core/orca-allow.js';
 import { sessionDisplay } from './core/session.js';
@@ -61,7 +68,7 @@ function usage(): string {
   mpt-workflow approve <approval-id> [more-ids...] [--root DIR]
   mpt-workflow cancel <approval-id> [--reason TEXT] [--root DIR]
   mpt-workflow approvals [--all] [--cleanup] [--json] [--root DIR]
-  mpt-workflow ops-list [--root DIR]
+  mpt-workflow ops-list [--all] [--root DIR]
   mpt-workflow ops-approve <op-id> [more-ids...] [--confirm-parallel] [--parallel-reason TEXT] [--root DIR]
   mpt-workflow ops-run <op-id> [--wait-ms N] [--root DIR]
   mpt-workflow ops-status <op-id> [--tail N] [--json] [--root DIR]
@@ -985,19 +992,32 @@ async function main() {
 
       case 'ops-list': {
         const wf = resolveWorkflow(flags);
-        const list = wf.opsApprovals();
-        if (!list.length) {
+        wf.reconcileOpsJobs();
+        const all = wf.opsApprovals();
+        if (!all.length) {
           console.log('没有运维审批。');
           return;
         }
+        const showAll = boolFlag(flags, 'all');
+        const active = all.filter((a) => opsApprovalPendingOrActive(a));
+        const recent = all.filter((a) => !active.includes(a)).slice(0, 10);
+        const list = showAll ? all : [...active, ...recent];
+        if (!showAll && all.length > list.length) {
+          console.log(
+            `显示 active ${active.length} 条 + 最近历史 ${recent.length} 条（共 ${all.length} 条；--all 查看全部）`,
+          );
+        }
         for (const a of list) {
-          const inFlight = !!a.started_at && !a.used_at && !a.canceled_at;
+          const inFlight = opsInFlight(a);
           const state = inFlight ? 'running' : opsApprovalState(a);
           console.log(
-            `${safeText(a.id)} [${state}] ${safeText(a.target)} · ${safeText(a.repo)} · ${safeText(a.requested_by)}`,
+            `${safeText(a.id)} [${state}${a.read_only ? ',read_only' : ''}] ${safeText(a.target)} · ${safeText(a.repo)} · ${safeText(a.requested_by)}`,
           );
           if (a.summary) console.log(`    做什么: ${safeText(a.summary)}`);
-          const advisory = opsCommandAdvisory(a.command);
+          const advisory = [
+            ...opsCommandAdvisory(a.command),
+            ...opsResourceAdvisory(a.target, a.resources),
+          ];
           if (advisory.length) {
             console.log('    命令规范提示:');
             for (const w of advisory) console.log(`      - ${safeText(w)}`);

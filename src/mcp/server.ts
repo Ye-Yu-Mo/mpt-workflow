@@ -23,7 +23,14 @@ import {
   formatMessage,
   sameActor,
 } from '../core/messages.js';
-import { opsApprovalState, opsInFlight, opsRequestAdvisory, opsResourcesOf } from '../core/ops.js';
+import {
+  opsApprovalPendingOrActive,
+  opsApprovalState,
+  opsInFlight,
+  opsRequestAdvisory,
+  opsResourceAdvisory,
+  opsResourcesOf,
+} from '../core/ops.js';
 import { orcaRequestState } from '../core/orca-allow.js';
 import { QUESTION_STATUS_HELP } from '../core/questions.js';
 import { ensureSessionKey, sessionLabel, setRoleLease } from '../core/session.js';
@@ -1616,7 +1623,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_request',
       description:
-        '请求一次不可逆运维操作（部署/重启/回滚）。由 main/user 批准（main 可自批）；evidence_run/Bash 的远端变更会被拒绝。返回 op id；批准后用 ops_apply 执行。',
+        '请求一次运维操作（部署/重启/回滚）。由 main/user 批准（main 可自批）；evidence_run/Bash 的远端变更会被拒绝。read_only=true 的只读/预检/验证命令通过静态校验后自动批准（无需等待审批，仍可被 main/user 取消）；返回 op id 后用 ops_apply 执行。',
       roles: ['todo', 'ops', 'main'],
       schema: {
         target: z.string().describe('目标环境/主机，例如 staging / prod / host-1'),
@@ -1634,7 +1641,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .array(z.string())
           .optional()
           .describe(
-            '资源键（默认 target）；可加主机/服务/端口等。与活跃 ops 资源重叠时，main 批准必须显式确认可并行',
+            '短资源键（默认 target），如 host:leaf / path:/... / dataset:cn / svc:name；避免长句说明。与活跃 ops 资源重叠时，main 批准必须显式确认可并行',
+          ),
+        read_only: z
+          .boolean()
+          .optional()
+          .describe(
+            '命令只读（如 shasum/stat/只读 ssh/python --dry-run/--check）；通过只读校验后自动批准并跳过资源冲突确认',
           ),
       },
       handler: (args, ctx) => {
@@ -1654,11 +1667,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           resources: Array.isArray(args.resources)
             ? (args.resources as unknown[]).map((x) => String(x))
             : undefined,
+          readOnly: Boolean(args.read_only),
         });
         const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
-        const advisory = opsRequestAdvisory(a);
+        const advisory = [...opsRequestAdvisory(a), ...opsResourceAdvisory(a.target, a.resources)];
         return [
-          `运维审批已创建: ${a.id}`,
+          `运维审批已创建: ${a.id}${a.read_only ? '（read_only 已自动批准）' : ''}`,
           `仓库: ${repo}  目标: ${a.target}  过期: ${a.expires_at}`,
           `资源: ${opsResourcesOf(a).join(', ')}`,
           conflicts.length
@@ -1676,15 +1690,20 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             : '注意：未提供 summary。看板无法说明命令用途，建议取消后带 summary 重新 request。',
           a.artifact ? `artifact: ${a.artifact}` : '',
           '',
-          ...(a.incident_id
+          ...(a.read_only
             ? [
-                `事故模式 ${a.incident_id}：已由 main 自动批准（看板显示事故窗口）。`,
-                `直接调用 ops_apply(approval="${a.id}")；事故结束后写 ${`docs/incidents/${a.incident_id}.md`} 并 incident_close。`,
+                `read_only=true：已通过只读校验并自动批准（approved_by=${a.approved_by}）。`,
+                `直接调用 ops_apply(approval="${a.id}") 执行；main/user 可随时 ops-cancel 取消。`,
               ]
-            : [
-                `请用户执行: mpt-workflow ops-approve ${a.id}`,
-                '（或在前端看板点“批准运维操作”）批准后再调用 ops_apply。',
-              ]),
+            : a.incident_id
+              ? [
+                  `事故模式 ${a.incident_id}：已由 main 自动批准（看板显示事故窗口）。`,
+                  `直接调用 ops_apply(approval="${a.id}")；事故结束后写 ${`docs/incidents/${a.incident_id}.md`} 并 incident_close。`,
+                ]
+              : [
+                  `请用户执行: mpt-workflow ops-approve ${a.id}`,
+                  '（或在前端看板点“批准运维操作”）批准后再调用 ops_apply。',
+                ]),
         ]
           .filter(Boolean)
           .join('\n');
@@ -2014,28 +2033,37 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
     {
       name: 'ops_approvals',
       description:
-        '列出运维审批及其状态（pending/approved/running/expired/used/canceled）；running 表示已启动但结果尚未写回。',
+        '列出运维审批及其状态（pending/approved/running/expired/used/canceled）；read_only 表示自动批准的只读命令。默认只显示 active + 最近 10 条历史；all=true 查看全部。',
       roles: ['todo', 'ops', 'main', 'user'],
-      schema: {},
-      handler: (_args, ctx) => {
-        const list = ctx.wf.opsApprovals();
-        if (!list.length) return '没有运维审批。';
-        return list
-          .map((a) => {
-            const inFlight = opsInFlight(a);
-            const state = inFlight ? 'running' : opsApprovalState(a);
-            const what = a.summary || a.command.split('\n')[0].slice(0, 120);
-            const resources = opsResourcesOf(a).join(', ');
-            const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
-            const conflictText = conflicts.length
-              ? ` · 资源冲突: ${conflicts.map((c) => `${c.id}(${c.resources.join('/')})`).join(', ')}`
-              : '';
-            const confirmed = a.parallel_confirmed_at
-              ? ` · 已确认并行 by ${a.parallel_confirmed_by ?? '?'}${a.parallel_confirm_reason ? `: ${a.parallel_confirm_reason}` : ''}`
-              : '';
-            return `${a.id} [${state}] ${a.target} (${resources}) · ${a.requested_by} · ${what}${conflictText}${confirmed}`;
-          })
-          .join('\n');
+      schema: {
+        all: z.boolean().optional().describe('包含全部历史审批（默认 active + 最近 10 条）'),
+      },
+      handler: (args, ctx) => {
+        ctx.wf.reconcileOpsJobs();
+        const all = ctx.wf.opsApprovals();
+        if (!all.length) return '没有运维审批。';
+        const showAll = Boolean(args.all);
+        const active = all.filter((a) => opsApprovalPendingOrActive(a));
+        const recent = all.filter((a) => !active.includes(a)).slice(0, 10);
+        const list = showAll ? all : [...active, ...recent];
+        const lines = list.map((a) => {
+          const inFlight = opsInFlight(a);
+          const state = inFlight ? 'running' : opsApprovalState(a);
+          const what = a.summary || a.command.split('\n')[0].slice(0, 120);
+          const resources = opsResourcesOf(a).join(', ');
+          const conflicts = ctx.wf.opsConflictsFor(a, { includePending: true });
+          const conflictText = conflicts.length
+            ? ` · 资源冲突: ${conflicts.map((c) => `${c.id}(${c.resources.join('/')})`).join(', ')}`
+            : '';
+          const confirmed = a.parallel_confirmed_at
+            ? ` · 已确认并行 by ${a.parallel_confirmed_by ?? '?'}${a.parallel_confirm_reason ? `: ${a.parallel_confirm_reason}` : ''}`
+            : '';
+          return `${a.id} [${state}${a.read_only ? ',read_only' : ''}] ${a.target} (${resources}) · ${a.requested_by} · ${what}${conflictText}${confirmed}`;
+        });
+        if (!showAll && all.length > list.length) {
+          lines.push(`… 另有 ${all.length - list.length} 条历史审批未显示（all=true 查看全部）`);
+        }
+        return lines.join('\n');
       },
     },
     {
