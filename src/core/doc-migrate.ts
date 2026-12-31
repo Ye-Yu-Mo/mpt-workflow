@@ -21,14 +21,7 @@ import {
 import { withLock } from './state.js';
 
 export type DocMigrationActionKind =
-  | 'mkdir'
-  | 'move'
-  | 'split-question'
-  | 'write-index'
-  | 'set-config'
-  | 'noop'
-  | 'warn'
-  | 'conflict';
+  'mkdir' | 'move' | 'split-question' | 'write-index' | 'set-config' | 'noop' | 'warn' | 'conflict';
 
 export interface DocMigrationAction {
   repo: string;

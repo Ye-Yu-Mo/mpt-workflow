@@ -14,13 +14,7 @@ export function isRole(value: unknown): value is Role {
 }
 
 export type MilestoneStatus =
-  | 'planned'
-  | 'todo_ready'
-  | 'implementing'
-  | 'review'
-  | 'accepted'
-  | 'rejected'
-  | 'committed';
+  'planned' | 'todo_ready' | 'implementing' | 'review' | 'accepted' | 'rejected' | 'committed';
 
 export type QuestionStatus = 'open' | 'answered' | 'applied' | 'closed' | 'canceled';
 
