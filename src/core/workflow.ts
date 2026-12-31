@@ -45,6 +45,7 @@ import {
   setTodoStatus,
   statusLabel,
 } from './docs.js';
+import { canMainActOnRepo, domainReposForLease, mainActorForRepo } from './domains.js';
 import {
   ensureDir,
   exists,
@@ -477,6 +478,7 @@ export class Workflow {
     id?: string;
     lane?: string;
     mailbox?: string;
+    domain?: string;
   } | null {
     const lease = readRoleLease(this.root);
     if (!lease || !isRole(lease.role)) return null;
@@ -486,7 +488,18 @@ export class Workflow {
       id: sessionDisplay(lease.session),
       lane: lease.lane,
       mailbox: lease.mailbox,
+      domain: lease.domain,
     };
+  }
+
+  /** Main actor (global or domain) that owns a repo. */
+  mainActorForRepo(repo?: string): Actor {
+    return mainActorForRepo(this.cfg.orca, repo);
+  }
+
+  /** Does this main actor own the repo (global main/user always yes)? */
+  canMainActOnRepo(caller: Actor, repo?: string): boolean {
+    return canMainActOnRepo(this.cfg.orca, caller, repo);
   }
 
   /**
@@ -774,6 +787,11 @@ export class Workflow {
       role: input.actor.role as Role,
       repo: input.actor.repo,
       milestone: input.actor.lane,
+      domain: input.actor.domain,
+      repos:
+        input.actor.role === 'main' && input.actor.domain
+          ? (domainReposForLease(this.cfg.orca, input.actor.domain) ?? undefined)
+          : undefined,
       mailbox: input.mailbox,
       kind: input.kind,
       dispatch: input.dispatch,
@@ -841,7 +859,7 @@ export class Workflow {
    */
   private mailboxFor(actor: Actor): {
     to: string;
-    kind: 'dispatch' | 'terminal' | 'chat';
+    kind: 'dispatch' | 'terminal' | 'chat' | 'bot';
     mailbox?: string;
     environment?: string;
   } | null {
@@ -859,7 +877,11 @@ export class Workflow {
       }
     }
     if (binding.mailbox) {
-      const kind = binding.mailbox.startsWith('term_') ? 'terminal' : 'chat';
+      const kind = binding.mailbox.startsWith('term_')
+        ? 'terminal'
+        : binding.mailbox.startsWith('bot:')
+          ? 'bot'
+          : 'chat';
       return {
         to: binding.mailbox,
         kind,
@@ -898,6 +920,7 @@ export class Workflow {
       role: recipient.role,
       repo: recipient.repo,
       lane: recipient.lane,
+      domain: recipient.domain,
       repoPath: repoAbs,
       messages: [message],
       channel: 'orca',
@@ -1071,7 +1094,17 @@ export class Workflow {
     target: 'plan' | 'todo' | 'ops' | 'test',
     repo: string,
   ): void {
-    if (caller.role === 'user' || caller.role === 'main') return;
+    if (caller.role === 'user') return;
+    if (caller.role === 'main') {
+      if (!caller.domain) return;
+      if (target === 'ops') {
+        throw new Error(`域 main@${caller.domain} 不能 spawn ops；ops 只能由全局 main 管理`);
+      }
+      if (!canMainActOnRepo(this.cfg.orca, caller, repo)) {
+        throw new Error(`域 main@${caller.domain} 只能 spawn 本域仓库的 worker；${repo} 不在本域`);
+      }
+      return;
+    }
     if (caller.role === 'plan') {
       if (target !== 'todo' && target !== 'test') {
         throw new Error('plan 只能 spawn todo/test');
@@ -1677,6 +1710,15 @@ export class Workflow {
     if (!role) throw new Error('agent_stop 需要 laneId 或 role/repo');
     if (input.caller.role === 'main' || input.caller.role === 'user') {
       if (role === 'main' || role === 'user') throw new Error('不能停止 main/user');
+      if (
+        input.caller.role === 'main' &&
+        input.caller.domain &&
+        !canMainActOnRepo(this.cfg.orca, input.caller, repoId)
+      ) {
+        throw new Error(
+          `域 main@${input.caller.domain} 只能停止本域仓库的 worker；${repoId ?? '?'} 不在本域`,
+        );
+      }
     } else if (input.caller.role === 'plan') {
       if (
         (role !== 'todo' && role !== 'test') ||
@@ -1777,6 +1819,15 @@ export class Workflow {
         ? this.laneFor(input.repoId, input.milestone)
         : null;
     if (!lane) throw new Error('找不到 lane');
+    if (
+      input.caller.role === 'main' &&
+      input.caller.domain &&
+      !canMainActOnRepo(this.cfg.orca, input.caller, lane.repo)
+    ) {
+      throw new Error(
+        `域 main@${input.caller.domain} 只能合并本域仓库的 lane；${lane.repo} 不在本域`,
+      );
+    }
     if (lane.state === 'merged') {
       return this.autoReleaseMergedLane(lane.lane_id, input.caller, input.release);
     }
@@ -2017,6 +2068,15 @@ export class Workflow {
         ? this.laneFor(input.repoId, input.milestone)
         : null;
     if (!lane) throw new Error('找不到 lane');
+    if (
+      input.caller.role === 'main' &&
+      input.caller.domain &&
+      !canMainActOnRepo(this.cfg.orca, input.caller, lane.repo)
+    ) {
+      throw new Error(
+        `域 main@${input.caller.domain} 只能释放本域仓库的 lane；${lane.repo} 不在本域`,
+      );
+    }
     if (input.caller.role === 'plan') {
       if (callerRepo(input.caller) !== lane.repo) throw new Error('plan 只能释放自己仓的 lane');
     } else if (input.caller.role !== 'main' && input.caller.role !== 'user') {
@@ -2088,6 +2148,74 @@ export class Workflow {
       detail: { lane: lane.lane_id, force },
     });
     return released;
+  }
+
+  /**
+   * Sync canonical PLAN/TODO (or explicit files) into a lane worktree, so an
+   * expanded TODO reaches the lane commit without manual cherry-pick.
+   */
+  laneSync(input: {
+    caller: Actor;
+    laneId?: string;
+    repoId?: string;
+    milestone?: string;
+    files?: string[];
+  }): { lane: LaneState; copied: string[]; unchanged: string[]; missing: string[] } {
+    const lane = input.laneId
+      ? this.lanes.get(input.laneId)
+      : input.repoId && input.milestone
+        ? this.laneFor(input.repoId, input.milestone)
+        : null;
+    if (!lane) throw new Error('找不到 lane');
+    const allowed =
+      input.caller.role === 'user' ||
+      (input.caller.role === 'main' && canMainActOnRepo(this.cfg.orca, input.caller, lane.repo)) ||
+      (input.caller.role === 'plan' && callerRepo(input.caller) === lane.repo);
+    if (!allowed) {
+      throw new Error(`角色 ${actorKey(input.caller)} 不能同步 ${lane.repo} 的 lane 文档`);
+    }
+    if (!lane.worktree_abs || !exists(lane.worktree_abs)) {
+      throw new Error(`lane ${lane.lane_id} 的 worktree 不存在：${lane.worktree_abs || '(empty)'}`);
+    }
+    const canonical = this.repoRef(lane.repo).abs;
+    const docs = this.docPaths(lane.repo);
+    const candidates = input.files?.length
+      ? input.files
+      : [docs.planRel, docs.todoRel(lane.milestone)];
+    const copied: string[] = [];
+    const unchanged: string[] = [];
+    const missing: string[] = [];
+    for (const raw of candidates) {
+      const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
+        throw new Error(`非法同步路径: ${raw}`);
+      }
+      const src = path.join(canonical, rel);
+      const dst = path.join(lane.worktree_abs, rel);
+      if (!within(canonical, src) || !within(lane.worktree_abs, dst)) {
+        throw new Error(`同步路径逃出仓库: ${raw}`);
+      }
+      if (!exists(src)) {
+        missing.push(rel);
+        continue;
+      }
+      const content = fs.readFileSync(src, 'utf8');
+      if (exists(dst) && fs.readFileSync(dst, 'utf8') === content) {
+        unchanged.push(rel);
+        continue;
+      }
+      ensureDir(path.dirname(dst));
+      writeAtomic(dst, content);
+      copied.push(rel);
+    }
+    logEvent(this.root, {
+      role: input.caller.role as Role,
+      tool: 'lane_sync',
+      repo: lane.repo,
+      ok: true,
+      detail: { lane: lane.lane_id, copied, unchanged, missing },
+    });
+    return { lane, copied, unchanged, missing };
   }
 
   /**
@@ -3180,7 +3308,7 @@ export class Workflow {
     for (const req of listOrcaRequests(this.root)) {
       if (orcaRequestState(req) !== 'pending') continue;
       out.push({
-        actor: 'main',
+        actor: actorKey(mainActorForRepo(this.cfg.orca, req.repo)),
         action: '批准 Orca CLI 例外',
         detail: `${req.id}（${req.requested_by}）：${req.command.slice(0, 120)} — ${req.reason.slice(0, 120)}`,
         repo: req.repo,
@@ -3231,7 +3359,7 @@ export class Workflow {
         if (lane.state === 'stopping') {
           out.push({
             ...base,
-            actor: 'main',
+            actor: actorKey(mainActorForRepo(this.cfg.orca, repoId)),
             action: '确认 lane 已停止',
             detail: `${repoId}/${m.id} lane ${lane.lane_id} 正在停止`,
           });
@@ -3297,7 +3425,7 @@ export class Workflow {
           }
           out.push({
             ...base,
-            actor: 'main',
+            actor: actorKey(mainActorForRepo(this.cfg.orca, repoId)),
             action: `评审并 commit ${m.id}`,
             detail: `${repoId}/${m.id} lane ${lane.lane_id}：${
               waiting ? '已有待批准 commit_request；' : '等待 todo commit_request 后'
@@ -3350,7 +3478,7 @@ export class Workflow {
           case 'committed':
             out.push({
               ...base,
-              actor: 'main',
+              actor: actorKey(mainActorForRepo(this.cfg.orca, repoId)),
               action: `合并 lane ${m.id}`,
               detail: `${repoId}/${m.id} lane ${lane.lane_id} 已提交；lane_merge 合入 canonical`,
             });
@@ -3362,7 +3490,7 @@ export class Workflow {
       );
       if (pendingCommit.length) {
         out.push({
-          actor: 'main',
+          actor: actorKey(mainActorForRepo(this.cfg.orca, repoId)),
           action: '评审并 commit',
           detail: `${pendingCommit.map((x) => x.id).join(', ')} 已验收，等待 review diff 后批准提交；main 可自批，user 仅例外`,
           repo: repoId,
@@ -7214,8 +7342,10 @@ export function nextForRole(
   });
 }
 
-/** Map a question's from/to label (PLAN, TODO@repo, system, …) to a Role. */
-function nextActor(label: string): Role {
+/** Map a question's from/to label (PLAN, TODO@repo, system, main@data, …). */
+function nextActor(label: string): Role | string {
+  const lower = String(label).toLowerCase();
+  if (lower.startsWith('main@')) return lower;
   const [role, repo] = String(label).split('@');
   const actor = actorFromRole(role, repo);
   return actor.role === 'system' ? 'main' : actor.role;

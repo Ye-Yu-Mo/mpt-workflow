@@ -13,6 +13,7 @@ import {
 } from './command-guard.js';
 import { findRootDetailed, ROOT_REPO_ID } from './config.js';
 import { parseTodo, validatePlanText, validateTodoText } from './docs.js';
+import { botHomeForMailbox, domainByToken } from './domains.js';
 import { exists, realPath, within } from './fsutil.js';
 import { gitInfo, stagedFiles, stagedTreeOid } from './git.js';
 import { matchGlob } from './glob.js';
@@ -116,8 +117,32 @@ function leaseBoundRepo(wf: Workflow, lease: RoleLease): { id: string; abs: stri
   return canonical;
 }
 
+function leaseDomain(wf: Workflow, lease: RoleLease | null) {
+  if (!lease || lease.role !== 'main' || !lease.domain) return null;
+  return domainByToken(wf.cfg.orca, lease.domain);
+}
+
+function leaseAclOptions(
+  wf: Workflow,
+  lease: RoleLease | null,
+  docLayout: ReturnType<Workflow['docLayout']>,
+): {
+  docLayout: ReturnType<Workflow['docLayout']>;
+  mainRepos?: string[];
+  botHome?: string;
+} {
+  if (!lease || lease.role !== 'main' || !lease.domain) return { docLayout };
+  const dom = leaseDomain(wf, lease);
+  if (!dom) return { docLayout, mainRepos: [] };
+  const botHome = lease.botHome || botHomeForMailbox(lease.mailbox);
+  return { docLayout, mainRepos: dom.repos, botHome };
+}
+
 function leaseError(wf: Workflow, lease: RoleLease): string | null {
   if (!isRole(lease.role)) return `无效角色 ${String(lease.role)}；允许 main/plan/todo/ops/user`;
+  if (lease.role === 'main' && lease.domain && !leaseDomain(wf, lease)) {
+    return `未知域 main ${lease.domain}；请在 program.yaml orca.domains 中配置`;
+  }
   if (
     lease.role === 'plan' ||
     lease.role === 'todo' ||
@@ -250,9 +275,16 @@ function runPretoolInner(): number {
     const ownedRef = bound ?? repoFor(wf, abs, lease);
     const repoId = ownedRef?.id ?? '';
     const repoAbs = ownedRef?.abs ?? path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow(), {
-      docLayout: wf.docLayout(repoId),
-    });
+    const d = checkAcl(
+      lease.role,
+      abs,
+      wf.root,
+      repoId,
+      repoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+      leaseAclOptions(wf, lease, wf.docLayout(repoId)),
+    );
     const grantAbs = realPath(abs);
     const owned = refForPath(wf, abs);
     const ownedReal = owned ? realPath(owned.abs) : '';
@@ -268,6 +300,7 @@ function runPretoolInner(): number {
     }
     const markdownGrant =
       lease.role === 'main' &&
+      !lease.domain &&
       owned !== null &&
       isMarkdownPath(rel) &&
       !hardLinked &&
@@ -414,7 +447,7 @@ function guardBash(
       : '[workflow] 不要用 Bash 执行 git commit；请走 MCP commit 工具（需 main/user 批准）。\n';
   }
   if (lease.role !== 'user') {
-    const mainPush = lease.role === 'main' && mutation === 'push';
+    const mainPush = lease.role === 'main' && !lease.domain && mutation === 'push';
     const opsMut = opsMutationReason(rawCmd);
     if (opsMut && !mainPush) return `${opsMutationMessage(opsMut.reason)}\n`;
     if (lease.role !== 'main') {
@@ -441,8 +474,9 @@ function guardBash(
     }
     if (cliOp) break;
   }
-  if (lease.role !== 'user' && lease.role !== 'main' && cliOp) {
-    return '[workflow] approve/commit/init/migrate/ops-* 是用户操作；agent 不能自己批准、提交、初始化或迁移工作区。\n';
+  const isGlobalMain = lease.role === 'main' && !lease.domain;
+  if (lease.role !== 'user' && !isGlobalMain && cliOp) {
+    return '[workflow] approve/commit/init/migrate/ops-* 是用户操作；agent 不能自己批准、提交、初始化或迁移工作区（域 main 也不可）。\n';
   }
 
   // Best-effort redirect target check. Quoted text and heredoc bodies are data.
@@ -454,9 +488,16 @@ function guardBash(
     const ownedRef = bound ?? repoFor(wf, abs, lease);
     const repoId = ownedRef?.id ?? '';
     const repoAbs = ownedRef?.abs ?? path.join(wf.root, '.no-such-repo');
-    const d = checkAcl(lease.role, abs, wf.root, repoId, repoAbs, repos, wf.mainMarkdownAllow(), {
-      docLayout: wf.docLayout(repoId),
-    });
+    const d = checkAcl(
+      lease.role,
+      abs,
+      wf.root,
+      repoId,
+      repoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+      leaseAclOptions(wf, lease, wf.docLayout(repoId)),
+    );
     const grantTargetAbs = realPath(abs);
     const ownedTarget = refForPath(wf, abs);
     const ownedTargetReal = ownedTarget ? realPath(ownedTarget.abs) : '';
@@ -472,6 +513,7 @@ function guardBash(
     }
     const markdownGrant =
       lease.role === 'main' &&
+      !lease.domain &&
       ownedTarget !== null &&
       isMarkdownPath(relTarget) &&
       !targetHardLinked &&
@@ -838,9 +880,16 @@ export function runPreCommit(): number {
   for (const f of files) {
     if (skipped(f)) continue;
     const abs = path.join(owned.abs, f);
-    const d = checkAcl(role, abs, wf.root, aclRepoId, aclRepoAbs, repos, wf.mainMarkdownAllow(), {
-      docLayout: wf.docLayout(aclRepoId),
-    });
+    const d = checkAcl(
+      role,
+      abs,
+      wf.root,
+      aclRepoId,
+      aclRepoAbs,
+      repos,
+      wf.mainMarkdownAllow(),
+      leaseAclOptions(wf, lease, wf.docLayout(aclRepoId)),
+    );
     if (!d.allowed) violations.push(`${f}: ${d.reason}`);
   }
 

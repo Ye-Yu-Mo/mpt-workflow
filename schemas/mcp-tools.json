@@ -304,6 +304,10 @@
             "description": "绑定的仓库 id（plan/todo 必填）",
             "type": "string"
           },
+          "domain": {
+            "description": "域 main 的域 id 或本域仓库 id（role=\"main\" 时使用；对应 orca.domains）",
+            "type": "string"
+          },
           "milestone": {
             "description": "lane 的里程碑 id（如 M3）",
             "type": "string"
@@ -778,6 +782,35 @@
           },
           "force": {
             "type": "boolean"
+          }
+        }
+      }
+    },
+    "lane_sync": {
+      "roles": [
+        "main",
+        "plan",
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "lane": {
+            "description": "lane id",
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "milestone": {
+            "type": "string"
+          },
+          "files": {
+            "description": "要同步的仓库相对路径；默认 canonical PLAN 与当前 milestone TODO",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

@@ -700,15 +700,19 @@ export function relayPrompt(input: {
   role: MsgRole;
   repo?: string;
   lane?: string;
+  /** Domain id for a domain main (`main@<domain>`). */
+  domain?: string;
   repoPath: string;
   branch?: string;
   messages: Message[];
   /** Orca delivery shares the same body with a short transport header. */
   channel?: 'relay' | 'orca';
 }): string {
-  const who = input.repo
-    ? `${input.role}@${input.repo}${input.lane ? `/${input.lane}` : ''}`
-    : input.role;
+  const who = input.domain
+    ? `${input.role}@${input.domain}`
+    : input.repo
+      ? `${input.role}@${input.repo}${input.lane ? `/${input.lane}` : ''}`
+      : input.role;
   const lines = [
     ...(input.channel === 'orca'
       ? [
@@ -716,8 +720,8 @@ export function relayPrompt(input: {
           '',
         ]
       : []),
-    `你在 ${input.repoPath} 扮演 ${who} agent${input.repo ? '' : '（主 agent）'}。`,
-    `先调用 bootstrap(role="${input.role}"${input.repo ? `, repo="${input.repo}"` : ''}${input.lane ? `, milestone="${input.lane}"` : ''})，再用 status / next 了解上下文；读完材料前不要改文件。`,
+    `你在 ${input.repoPath} 扮演 ${who} agent${input.domain ? '（域 main）' : input.repo ? '' : '（主 agent）'}。`,
+    `先调用 bootstrap(role="${input.role}"${input.domain ? `, domain="${input.domain}"` : input.repo ? `, repo="${input.repo}"` : ''}${input.lane ? `, milestone="${input.lane}"` : ''})，再用 status / next 了解上下文；读完材料前不要改文件。`,
   ];
   if (input.branch) lines.push(`当前分支：${input.branch}`);
   lines.push('', `待处理消息（${input.messages.length} 条）：`);

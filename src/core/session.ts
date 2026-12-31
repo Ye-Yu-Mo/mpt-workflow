@@ -22,9 +22,15 @@ export interface RoleLease {
   /** Orca dispatch id when this session is a supervised worker. */
   dispatch?: string;
   /** Orca agent binding kind. */
-  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual' | 'bot';
   /** Reservation token issued by agent_spawn. */
   reservation?: string;
+  /** Domain id for a domain main (`main@<domain>`). */
+  domain?: string;
+  /** Repos a domain main may write/approve. */
+  repos?: string[];
+  /** Bot home directory for a domain main bot (e.g. ~/.orca/bots/<name>). */
+  botHome?: string;
 }
 
 /**
@@ -116,7 +122,16 @@ export function setRoleLease(
 }
 
 export function readRoleLease(root: string, explicit?: string): RoleLease | null {
-  const envRole = process.env.WF_ROLE as Role | undefined;
+  const rawEnvRole = process.env.WF_ROLE?.trim();
+  let envRole = rawEnvRole as Role | undefined;
+  let envDomain: string | undefined;
+  if (rawEnvRole && rawEnvRole.includes('@')) {
+    const [base, ...rest] = rawEnvRole.split('@');
+    if (base === 'main') {
+      envRole = 'main';
+      envDomain = rest.join('@') || undefined;
+    }
+  }
   const envRepo = process.env.WF_REPO;
   // An explicit key (hook input) is authoritative: never fall back to a
   // different environment session, or one hook could read another's role.
@@ -133,6 +148,13 @@ export function readRoleLease(root: string, explicit?: string): RoleLease | null
       worktree: process.env.WF_WORKTREE?.trim() || undefined,
       mailbox: process.env.WF_MAILBOX?.trim() || undefined,
       dispatch: process.env.WF_DISPATCH?.trim() || undefined,
+      domain: process.env.WF_DOMAIN?.trim() || envDomain || undefined,
+      repos: process.env.WF_REPOS
+        ? process.env.WF_REPOS.split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
+        : undefined,
+      botHome: process.env.WF_BOT_HOME?.trim() || undefined,
     };
   }
   for (const key of keys) {
@@ -169,5 +191,6 @@ export function sessionDisplay(key?: string): string {
 export function sessionLabel(lease: RoleLease | null, _width = 8): string {
   if (!lease) return '未声明（bootstrap 或 WF_ROLE）';
   const lane = lease.lane ? `/${lease.lane}` : '';
-  return `${lease.role}${lease.repo ? `@${lease.repo}${lane}` : lane}（${sessionDisplay(lease.session)}）`;
+  const scope = lease.domain ? `@${lease.domain}` : lease.repo ? `@${lease.repo}${lane}` : lane;
+  return `${lease.role}${scope}（${sessionDisplay(lease.session)}）`;
 }

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Multi-domain main actors (`orca.domains`)**: optional `main@<domain>` mains
+  (accepting `main@<repo>` aliases) with per-domain repo scopes and Orca bot
+  mailboxes (`bot:<name>` / `orca_session_id:...`). Messages, questions,
+  approvals, `next` and worker parent/reporting route by repo to the owning
+  domain main; the global `main` keeps infra/ops and root policy. Domain mains
+  get main-level Orca command access but are confined to their repo roots,
+  lanes, PLAN/TODO/docs and their bot home; `ops_request`/`ops_apply`,
+  program.yaml and root files stay global-main/user only. Adds `bootstrap.domain`,
+  `mpt-workflow role main@<domain>`, `WF_DOMAIN`/`WF_ROLE=main@domain`, and the
+  `lane_sync` tool to copy expanded canonical PLAN/TODO into a lane worktree.
+  No `orca.domains` config preserves the single-main behavior; see
+  `docs/multi-domain-main.md`.
 - **Orca plugin adapter** (`orca-plugin/`): `orca-plugin.json` contributes the
   `workflow` MCP server, a read-only dashboard panel (status, next, user inbox,
   questions, pending/stale approvals and timeboxes with approve/cancel/answer/

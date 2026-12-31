@@ -82,7 +82,23 @@ export function normalizeOrca(cfg: OrcaConfig | undefined): OrcaConfig | undefin
     const value = rawAgents[role];
     if (typeof value === 'string' && value.trim()) agents[role] = value.trim();
   }
+  const domains: { id: string; mailbox?: string; repos: string[] }[] = [];
+  const rawDomains = Array.isArray(cfg.domains) ? cfg.domains : [];
+  for (const raw of rawDomains) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as { id?: unknown; mailbox?: unknown; repos?: unknown };
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const repos = Array.isArray(rec.repos)
+      ? [...new Set(rec.repos.map((x) => String(x).trim()).filter(Boolean))]
+      : [];
+    if (!id || !repos.length) continue;
+    if (!/^[A-Za-z0-9._-]+$/.test(id)) continue;
+    const mailbox =
+      typeof rec.mailbox === 'string' && rec.mailbox.trim() ? rec.mailbox.trim() : undefined;
+    domains.push({ id, mailbox, repos });
+  }
   return {
+    domains: domains.length ? domains : undefined,
     enabled,
     cli: typeof cfg.cli === 'string' && cfg.cli.trim() ? cfg.cli.trim() : undefined,
     environment:

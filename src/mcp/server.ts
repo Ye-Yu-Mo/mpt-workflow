@@ -4,7 +4,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { describeAcl } from '../core/acl.js';
+import { actorFromRole } from '../core/actors.js';
 import { loadConfig, ROOT_REPO_ID } from '../core/config.js';
+import {
+  botHomeForMailbox,
+  canMainActOnRepo,
+  domainByToken,
+  mainTargetForRepo,
+} from '../core/domains.js';
 import { formatBytes } from '../core/gc.js';
 import { incidentState } from '../core/incidents.js';
 import { markdownRequestState } from '../core/markdown-allow.js';
@@ -41,10 +48,12 @@ interface Ctx {
   wf: Workflow;
   role: Role;
   repo: string | null;
+  /** Domain id for a domain main (`main@<domain>`). */
+  domain?: string | null;
   /** Milestone lane (e.g. M3) when this session works a worktree lane. */
   lane?: string | null;
   mailbox?: string;
-  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual' | 'bot';
   environment?: string;
   dispatch?: string;
   reservation?: string;
@@ -279,6 +288,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       schema: {
         role: z.enum(['main', 'plan', 'todo', 'ops', 'test', 'user']).describe('本会话角色'),
         repo: z.string().optional().describe('绑定的仓库 id（plan/todo 必填）'),
+        domain: z
+          .string()
+          .optional()
+          .describe('域 main 的域 id 或本域仓库 id（role="main" 时使用；对应 orca.domains）'),
         milestone: z.string().optional().describe('lane 的里程碑 id（如 M3）'),
         mailbox: z.string().optional().describe('Orca 邮箱（默认自动探测）'),
         environment: z
@@ -294,7 +307,23 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         if ((role === 'plan' || role === 'todo' || role === 'ops' || role === 'test') && !repo) {
           return err(`角色 ${role} 必须指定 repo`);
         }
-        if (repo) ctx.wf.repoRef(repo);
+        let domain: ReturnType<typeof domainByToken> = null;
+        if (role === 'main') {
+          const explicit = (args.domain as string | undefined)?.trim() || '';
+          const repoArg = (args.repo as string | undefined)?.trim() || '';
+          const rawDomain = explicit || repoArg;
+          if (rawDomain) {
+            domain = domainByToken(ctx.wf.cfg.orca, rawDomain);
+            if (!domain && explicit) {
+              return err(
+                `未知域 ${explicit}；请在 program.yaml orca.domains 中配置（域 id 或域内 repo）`,
+              );
+            }
+          }
+        } else if (args.domain) {
+          return err('domain 只适用于 role="main"');
+        }
+        if (repo && !domain) ctx.wf.repoRef(repo);
         ensureSessionKey();
         const session = process.env.WF_SESSION?.trim();
         // A lane worker runs inside its worktree; infer it from cwd/registry
@@ -344,10 +373,17 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             );
           }
         }
-        const identity = ctx.wf.orcaIdentity();
-        const mailbox = (args.mailbox as string | undefined) || identity?.mailbox;
+        const identity = domain ? null : ctx.wf.orcaIdentity();
+        const mailbox =
+          (args.mailbox as string | undefined)?.trim() || domain?.mailbox || identity?.mailbox;
+        const botHome = botHomeForMailbox(mailbox);
         const laneState = lane && repo ? ctx.wf.laneFor(repo, lane) : null;
-        const me: Actor = { role, repo: repo ?? undefined, lane: lane ?? undefined };
+        const me: Actor = {
+          role,
+          repo: domain ? undefined : (repo ?? undefined),
+          lane: lane ?? undefined,
+          domain: domain?.id,
+        };
         const environment =
           (args.environment as string | undefined)?.trim() ||
           reservation?.environment ||
@@ -358,7 +394,9 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         const binding = ctx.wf.registerBinding({
           actor: me,
           mailbox,
-          kind: identity?.kind ?? (mailbox ? 'manual' : undefined),
+          kind:
+            identity?.kind ??
+            (mailbox?.startsWith('bot:') ? 'bot' : mailbox ? 'manual' : undefined),
           dispatch: reservation?.dispatch ?? laneState?.dispatch_id,
           parent: laneState?.parent ?? reservation?.parent,
           session,
@@ -370,19 +408,23 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ctx.wf.root,
           {
             role,
-            repo: repo ?? undefined,
+            repo: domain ? undefined : (repo ?? undefined),
             lane,
             worktree: laneState?.worktree_abs,
             mailbox: binding.mailbox,
             dispatch: binding.dispatch,
             kind: binding.kind,
             reservation: reservationId,
+            domain: domain?.id,
+            repos: domain?.repos,
+            botHome,
             at: new Date().toISOString(),
           },
           session,
         );
         ctx.role = role;
-        ctx.repo = repo;
+        ctx.repo = domain ? null : repo;
+        ctx.domain = domain?.id ?? null;
         ctx.lane = lane ?? null;
         ctx.mailbox = binding.mailbox;
         ctx.environment = binding.environment;
@@ -408,10 +450,16 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           tool: 'bootstrap',
           repo: repo ?? undefined,
           ok: true,
-          detail: { lane, mailbox: binding.mailbox, dispatch: binding.dispatch },
+          detail: {
+            lane,
+            mailbox: binding.mailbox,
+            dispatch: binding.dispatch,
+            domain: domain?.id,
+          },
         });
+        const roleLabel = domain ? `main@${domain.id}` : role;
         return [
-          `已绑定角色 ${role}${repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}。会话 ${sessionLabel(lease)}`,
+          `已绑定角色 ${roleLabel}${domain ? `（域仓库：${domain.repos.join(', ')}）` : repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}。会话 ${sessionLabel(lease)}`,
           binding.mailbox
             ? `Orca 邮箱：${binding.mailbox}${binding.dispatch ? `（dispatch ${binding.dispatch}）` : ''}${delivered ? `；补投递 ${delivered} 条` : ''}`
             : 'Orca 邮箱：未探测到（消息会留在 mpt 队列/看板 relay）',
@@ -422,7 +470,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             ? `lane ${laneState.lane_id}：${laneState.worktree_abs}（${laneState.branch}）`
             : '',
           '',
-          describeAcl(role),
+          describeAcl(role, domain ? { domain: domain.id, repos: domain.repos, botHome } : {}),
           '',
           unread
             ? `未读 ${unread} 条${blocking.length ? `（blocking ${blocking.length}）` : ''}：`
@@ -491,7 +539,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           for (const m of blocking) lines.push(`  ${m.id}  ${m.subject}`);
           lines.push('');
         }
-        const scoped = nextForRole(st.next, ctx.role, ctx.repo, ctx.lane);
+        let scoped = nextForRole(st.next, ctx.role, ctx.repo, ctx.lane);
+        if (ctx.role === 'main' && ctx.domain) {
+          const dom = domainByToken(ctx.wf.cfg.orca, ctx.domain);
+          const repos = new Set(dom?.repos ?? []);
+          const self = actorKey(meActor(ctx));
+          scoped = scoped.filter((n) => (n.repo ? repos.has(n.repo) : n.actor === self));
+        }
         if (!scoped.length) {
           lines.push('没有识别到待办；检查程序配置。');
           return lines.join('\n');
@@ -593,13 +647,22 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         ) {
           return err(`角色 ${ctx.role} 绑定在 ${ctx.repo ?? '(未绑定)'}，不能向 ${repoId} 提问`);
         }
+        if (
+          ctx.role === 'main' &&
+          ctx.domain &&
+          repoId &&
+          !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), repoId)
+        ) {
+          return err(`域 main@${ctx.domain} 不能对 ${repoId} 提问；${repoId} 不在本域`);
+        }
         if (repoId) ctx.wf.repoRef(repoId);
         const toActor: Actor =
           to === 'PLAN'
             ? { role: 'plan', repo: repoId || undefined }
             : to === 'main'
-              ? { role: 'main' }
+              ? mainTargetForRepo(ctx.wf.cfg.orca, { role: 'main' }, repoId || undefined)
               : { role: 'user' };
+        const toLabel = to === 'main' ? actorKey(toActor) : to;
         const acl = canAsk(meActor(ctx), toActor, {
           strict: ctx.wf.cfg.orca?.hierarchy === 'strict',
           blocking: Boolean(args.blocking),
@@ -612,8 +675,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         });
         const lane = ctx.lane ?? undefined;
         const asked = ctx.wf.askQuestion({
-          to,
-          from: ctx.role,
+          to: toLabel,
+          from: ctx.domain ? `main@${ctx.domain}` : ctx.role,
           repoId: repoId || undefined,
           lane,
           blocking: Boolean(args.blocking),
@@ -630,13 +693,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           repo: repoId ?? undefined,
           question: id,
           ok: true,
-          detail: { to, blocking: Boolean(args.blocking) },
+          detail: { to: toLabel, blocking: Boolean(args.blocking) },
         });
         // The question file is the only notification channel; agents see it via
         // questions/next, and no message is emitted.
         ctx.wf.msgs.ping(meActor(ctx));
         return [
-          `已创建 ${id} → ${to}（${path.relative(ctx.wf.root, file)}）。`,
+          `已创建 ${id} → ${toLabel}（${path.relative(ctx.wf.root, file)}）。`,
           args.blocking ? 'blocking: yes —— 现在停下等待回答，不要继续实现。' : '',
           '用户可以在看板里直接回答；对方 agent 用 questions/next 查看。',
           to === 'user'
@@ -673,11 +736,21 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             `角色 ${ctx.role} 绑定在 ${ctx.repo ?? '(未绑定)'}，不能回答 ${q.repo} 的问题`,
           );
         }
-        const to = String(q.to).toLowerCase();
+        if (
+          ctx.role === 'main' &&
+          ctx.domain &&
+          q.repo &&
+          !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), q.repo)
+        ) {
+          return err(`域 main@${ctx.domain} 不能回答 ${q.repo} 的问题；${q.repo} 不在本域`);
+        }
+        const toActor = actorFromRole(String(q.to), q.repo);
         const allowed =
           ctx.role === 'user' ||
-          (to === 'plan' && ctx.role === 'plan') ||
-          (to === 'main' && ctx.role === 'main');
+          (toActor.role === 'plan' && ctx.role === 'plan') ||
+          (toActor.role === 'main' &&
+            ctx.role === 'main' &&
+            (!toActor.domain || !ctx.domain || toActor.domain === ctx.domain));
         if (!allowed) return err(`问题 ${q.id} 是问 ${q.to} 的，你不能回答`);
         if (q.status === 'closed') return err(`问题 ${q.id} 已关闭`);
         ctx.wf.answerQuestion(
@@ -725,7 +798,21 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             `角色 ${ctx.role} 绑定在 ${ctx.repo ?? '(未绑定)'}，不能关闭 ${q.repo} 的问题`,
           );
         }
-        const isAsker = String(q.from).toLowerCase() === ctx.role;
+        if (
+          ctx.role === 'main' &&
+          ctx.domain &&
+          q.repo &&
+          !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), q.repo)
+        ) {
+          return err(`域 main@${ctx.domain} 不能关闭 ${q.repo} 的问题；${q.repo} 不在本域`);
+        }
+        const fromActor = actorFromRole(String(q.from), q.repo);
+        const isAsker =
+          actorKey(fromActor) === actorKey(meActor(ctx)) ||
+          (!fromActor.domain &&
+            fromActor.role === ctx.role &&
+            ctx.role !== 'main' &&
+            ctx.role !== 'user');
         if (!isAsker && ctx.role !== 'user' && ctx.role !== 'main') {
           return err(`只有提问方（${q.from}）或用户/主 agent 能关闭 ${q.id}`);
         }
@@ -771,12 +858,27 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         if (args.kind !== 'alert') return err('消息只允许 alert 类型');
-        const target = resolveActor(
+        let target = resolveActor(
           String(args.to),
           args.to_repo as string | undefined,
           ctx,
           args.to_milestone as string | undefined,
         );
+        if (target.role === 'main') {
+          const routeRepo = (args.to_repo as string | undefined) || ctx.repo || undefined;
+          target = mainTargetForRepo(ctx.wf.cfg.orca, target, routeRepo);
+          if (target.domain && !routeRepo) {
+            // Domain main sending to main without a repo: route to the
+            // domain that owns the caller's context, or global main.
+          }
+        }
+        if (ctx.role === 'main' && ctx.domain && target.role !== 'main' && target.role !== 'user') {
+          if (!target.repo || !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), target.repo)) {
+            return err(
+              `域 main@${ctx.domain} 只能给本域仓库的 agent 发消息；${target.repo ?? '?'} 不在本域`,
+            );
+          }
+        }
         if (
           (target.role === 'plan' ||
             target.role === 'todo' ||
@@ -804,7 +906,7 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             idempotency_key: args.idempotency_key
               ? `${args.idempotency_key}:${actorKey(to)}`
               : undefined,
-            repo: (args.to_repo as string) || ctx.repo || undefined,
+            repo: (args.to_repo as string) || ctx.repo || target.repo || undefined,
           });
           const delivery = ctx.wf.deliverMessage(message);
           sent.push({
@@ -1174,6 +1276,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         const repo = commitRepo(args, ctx);
+        if (
+          ctx.role === 'main' &&
+          ctx.domain &&
+          !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), repo)
+        ) {
+          return err(`域 main@${ctx.domain} 不能在 ${repo} 请求提交；${repo} 不在本域`);
+        }
         const r = ctx.wf.requestCommit({
           repoId: repo,
           message: String(args.message),
@@ -1203,6 +1312,13 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         const repo = commitRepo(args, ctx);
+        if (
+          ctx.role === 'main' &&
+          ctx.domain &&
+          !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), repo)
+        ) {
+          return err(`域 main@${ctx.domain} 不能提交 ${repo}；${repo} 不在本域`);
+        }
         if (ctx.lane) {
           const a = ctx.wf.approvalFor(String(args.approval));
           const laneBound = ctx.repo ? ctx.wf.laneFor(ctx.repo, ctx.lane) : null;
@@ -1237,7 +1353,12 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       handler: (_args, ctx) => {
         const open = ctx.wf
           .approvals()
-          .filter((a) => !a.used_at && !a.canceled_at && !a.superseded_at);
+          .filter((a) => !a.used_at && !a.canceled_at && !a.superseded_at)
+          .filter(
+            (a) =>
+              !(ctx.role === 'main' && ctx.domain) ||
+              canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), a.repo),
+          );
         const live: typeof open = [];
         const stale: typeof open = [];
         for (const a of open) {
@@ -1278,6 +1399,18 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
             ? [String(args.approval)]
             : [];
         if (!ids.length) return err('需要 approval 或 approvals');
+        if (ctx.role === 'main' && ctx.domain) {
+          const byId = new Map(ctx.wf.approvals().map((a) => [a.id, a]));
+          const bad = ids.filter((id) => {
+            const a = byId.get(id);
+            return !a || !a.repo || !canMainActOnRepo(ctx.wf.cfg.orca, meActor(ctx), a.repo);
+          });
+          if (bad.length) {
+            return err(
+              `域 main@${ctx.domain} 只能批准本域仓库的提交；以下审批不在本域或不存在: ${bad.join(', ')}`,
+            );
+          }
+        }
         return ctx.wf
           .approveMany(ids, ctx.role)
           .map((r) => (r.ok ? `已批准 ${r.id}` : `失败 ${r.id}: ${r.error}`))
@@ -1301,6 +1434,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         const action = String(args.action || 'list');
+        if (action !== 'list') {
+          const denied = denyDomainMain(ctx, '编辑伞仓提交白名单');
+          if (denied) return denied;
+        }
         const current = ctx.wf.rootCommitAllow();
         const paths = args.paths as string[] | undefined;
         if (action === 'list') {
@@ -1350,6 +1487,10 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
       handler: (args, ctx) => {
         const action = String(args.action || 'list');
+        if (action !== 'list') {
+          const denied = denyDomainMain(ctx, '申请或修改 Markdown 权限');
+          if (denied) return denied;
+        }
         if (action === 'list') {
           const globs = ctx.wf.mainMarkdownAllow();
           const pending = ctx.wf
@@ -1497,6 +1638,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           ),
       },
       handler: (args, ctx) => {
+        const denied = denyDomainMain(ctx, '请求运维操作');
+        if (denied) return denied;
         const repo = requireRepo(args, ctx);
         const a = ctx.wf.requestOps({
           repoId: repo,
@@ -1561,6 +1704,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .describe('本次同步等待的毫秒数（默认 10000，0 表示立即返回后台任务）'),
       },
       handler: async (args, ctx) => {
+        const denied = denyDomainMain(ctx, '执行运维操作');
+        if (denied) return denied;
         let repo: string | undefined;
         if (ctx.role === 'todo' || ctx.role === 'ops') {
           if (!ctx.repo) return err('todo 还没有绑定仓库；先 bootstrap(todo, repo)');
@@ -1911,6 +2056,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .describe('确认并行时的理由（会写入审批记录；confirm_parallel=true 时必填）'),
       },
       handler: (args, ctx) => {
+        const denied = denyDomainMain(ctx, '批准运维请求');
+        if (denied) return denied;
         const ids = Array.isArray(args.approvals)
           ? (args.approvals as string[])
           : args.approval
@@ -1941,6 +2088,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         ttl_minutes: z.number().optional().describe('窗口时长，默认 120 分钟，最大 480'),
       },
       handler: (args, ctx) => {
+        const denied = denyDomainMain(ctx, '开启事故窗口');
+        if (denied) return denied;
         const inc = ctx.wf.openIncident({
           kind: args.kind as 'dev' | 'ops',
           summary: String(args.summary),
@@ -2186,6 +2335,38 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
       },
     },
     {
+      name: 'lane_sync',
+      description:
+        '把 canonical 的 PLAN/TODO（或指定文件）同步进 lane worktree，解决 expanded TODO 进不了 lane commit 的问题（main/域 main/同仓 plan/user）。',
+      roles: ['main', 'plan', 'user'],
+      schema: {
+        lane: z.string().optional().describe('lane id'),
+        repo: z.string().optional(),
+        milestone: z.string().optional(),
+        files: z
+          .array(z.string())
+          .optional()
+          .describe('要同步的仓库相对路径；默认 canonical PLAN 与当前 milestone TODO'),
+      },
+      handler: (args, ctx) => {
+        const r = ctx.wf.laneSync({
+          caller: meActor(ctx),
+          laneId: args.lane as string | undefined,
+          repoId: args.repo as string | undefined,
+          milestone: args.milestone as string | undefined,
+          files: Array.isArray(args.files) ? (args.files as string[]) : undefined,
+        });
+        return [
+          `已同步 lane ${r.lane.lane_id}（${r.lane.repo}/${r.lane.milestone}）：` +
+            `复制 ${r.copied.length}，未变 ${r.unchanged.length}，缺失 ${r.missing.length}`,
+          ...r.copied.map((f) => `  + ${f}`),
+          ...r.unchanged.map((f) => `  = ${f}`),
+          ...r.missing.map((f) => `  ? ${f}（canonical 不存在）`),
+          '文件已写入 lane worktree；由 lane worker 或后续 commit_request 纳入提交。',
+        ].join('\n');
+      },
+    },
+    {
       name: 'housekeeping',
       description:
         '清理已完成的工作（main/user）：对账并释放 Orca 孤儿 worker、自动释放已合并 lane 的 worktree/worker/终端、按 GC 规则清理 runtime。默认 dry-run；apply=true 执行。',
@@ -2194,6 +2375,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
         apply: z.boolean().optional().describe('true 执行清理；默认 false 只报告'),
       },
       handler: (args, ctx) => {
+        const denied = denyDomainMain(ctx, '执行全局 housekeeping');
+        if (denied) return denied;
         const apply = Boolean(args.apply);
         const r = ctx.wf.housekeeping(apply, ctx.role);
         return [
@@ -2227,6 +2410,8 @@ function buildTools(_opts: ServerOptions): ToolSpec[] {
           .describe('激活新阶段时把旧 active 阶段显式改为 accepted'),
       },
       handler: (args, ctx) => {
+        const denied = denyDomainMain(ctx, '更新全局阶段');
+        if (denied) return denied;
         const phase = String(args.phase);
         const status =
           (args.status as 'planned' | 'active' | 'accepted' | 'done' | undefined) || 'active';
@@ -2300,10 +2485,25 @@ function commitRepo(args: Record<string, unknown>, ctx: Ctx): string {
 }
 
 function meActor(ctx: Ctx): Actor {
-  return { role: ctx.role, repo: ctx.repo ?? undefined, lane: ctx.lane ?? undefined };
+  return {
+    role: ctx.role,
+    repo: ctx.repo ?? undefined,
+    lane: ctx.lane ?? undefined,
+    domain: ctx.domain ?? undefined,
+  };
+}
+
+function denyDomainMain(ctx: Ctx, action: string): ToolReturn | null {
+  if (ctx.role === 'main' && ctx.domain) {
+    return err(`域 main@${ctx.domain} 不能${action}；该操作只由全局 main/user 负责`);
+  }
+  return null;
 }
 
 function resolveActor(role: string, repo: string | undefined, ctx: Ctx, milestone?: string): Actor {
+  if (role === 'main') {
+    return mainTargetForRepo(ctx.wf.cfg.orca, { role: 'main' }, repo || ctx.repo || undefined);
+  }
   if (role === 'plan' || role === 'todo' || role === 'ops' || role === 'test') {
     const opsRepo = ctx.wf.cfg.repos.find((r) => r.id === 'ops' || r.id === 'infra')?.id;
     return {
@@ -2332,14 +2532,40 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
   const envRole = process.env.WF_ROLE;
   const envRepo = process.env.WF_REPO;
   const requested = opts.role ?? envRole;
-  if (requested !== undefined && !isRole(requested)) {
-    process.stderr.write(
-      `[workflow] 无效的 role ${requested}；允许：main, plan, todo, ops, user\n`,
-    );
-    process.exit(1);
+  let envDomain: string | null = null;
+  let role: Role = 'user';
+  if (requested !== undefined) {
+    const raw = String(requested).trim();
+    if (raw.startsWith('main@')) {
+      role = 'main';
+      envDomain = raw.slice('main@'.length).trim() || null;
+    } else if (isRole(raw)) {
+      role = raw;
+    } else {
+      process.stderr.write(
+        `[workflow] 无效的 role ${requested}；允许：main, main@<domain>, plan, todo, ops, test, user\n`,
+      );
+      process.exit(1);
+    }
   }
-  const role: Role = (requested as Role | undefined) ?? 'user';
-  const repo = opts.repo ?? envRepo ?? null;
+  const envDomainFlag = process.env.WF_DOMAIN?.trim();
+  if (envDomainFlag) {
+    if (role !== 'main') {
+      process.stderr.write('[workflow] WF_DOMAIN 只适用于 main 角色\n');
+      process.exit(1);
+    }
+    envDomain = envDomainFlag;
+  }
+  let repo = opts.repo ?? envRepo ?? null;
+  if (role === 'main' && envDomain) {
+    const dom = domainByToken(wf.cfg.orca, envDomain);
+    if (!dom) {
+      process.stderr.write(`[workflow] 未知域 ${envDomain}；请配置 orca.domains\n`);
+      process.exit(1);
+    }
+    envDomain = dom.id;
+    repo = null;
+  }
   if (repo) {
     try {
       wf.repoRef(repo);
@@ -2360,6 +2586,7 @@ export async function runMcpServer(opts: ServerOptions): Promise<void> {
     wf,
     role,
     repo,
+    domain: envDomain,
     lane: initialLane?.milestone ?? null,
     session: process.env.WF_SESSION,
     environment: wf.cfg.orca?.environment || 'local',

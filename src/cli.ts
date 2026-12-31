@@ -6,6 +6,7 @@ import { agentSetupReport } from './core/agent-setup.js';
 import { findRoot } from './core/config.js';
 import { createDemoWorkspace } from './core/demo.js';
 import { migrateDocs } from './core/doc-migrate.js';
+import { botHomeForMailbox, domainByToken } from './core/domains.js';
 import { formatBytes, formatGcReport, runGc } from './core/gc.js';
 import {
   readRoleLease,
@@ -1314,20 +1315,36 @@ async function main() {
 
       case 'role': {
         const wf = resolveWorkflow(flags);
-        const role = (positional[1] || '') as Role;
+        const rawRole = String(positional[1] || '');
+        let role = rawRole as Role;
+        let domainToken = typeof flags.domain === 'string' ? flags.domain.trim() : '';
+        if (rawRole.startsWith('main@')) {
+          role = 'main';
+          domainToken = rawRole.slice('main@'.length).trim();
+        }
         if (!['main', 'plan', 'todo', 'ops', 'test', 'user'].includes(role)) {
           throw new Error(
-            '用法: mpt-workflow role <main|plan|todo|ops|test|user> [--repo NAME] [--lane M3] [--mailbox term_...] [--session ID]',
+            '用法: mpt-workflow role <main|main@domain|plan|todo|ops|test|user> [--domain NAME] [--repo NAME] [--lane M3] [--mailbox term_|bot:...] [--session ID]',
           );
         }
-        const repo = typeof flags.repo === 'string' ? flags.repo : undefined;
+        let domain: ReturnType<typeof domainByToken> = null;
+        if (domainToken) {
+          if (role !== 'main') throw new Error('domain 只适用于 main');
+          domain = domainByToken(wf.cfg.orca, domainToken);
+          if (!domain) {
+            throw new Error(`未知域 ${domainToken}；请在 program.yaml orca.domains 中配置`);
+          }
+        }
+        const repo = domain ? undefined : typeof flags.repo === 'string' ? flags.repo : undefined;
         const session = typeof flags.session === 'string' ? flags.session : undefined;
         const lane = typeof flags.lane === 'string' ? flags.lane : undefined;
-        const mailbox = typeof flags.mailbox === 'string' ? flags.mailbox : undefined;
+        const mailbox =
+          (typeof flags.mailbox === 'string' ? flags.mailbox : undefined) ?? domain?.mailbox;
         if (lane && role !== 'todo' && role !== 'test') {
           throw new Error('--lane 只适用于 todo/test');
         }
         const laneState = repo && lane ? wf.laneFor(repo, lane) : null;
+        const botHome = botHomeForMailbox(mailbox);
         const lease = setRoleLease(
           wf.root,
           {
@@ -1336,19 +1353,25 @@ async function main() {
             lane,
             mailbox,
             worktree: laneState?.worktree_abs,
+            domain: domain?.id,
+            repos: domain?.repos,
+            botHome,
             at: new Date().toISOString(),
           },
           session,
         );
+        const roleLabel = domain ? `main@${domain.id}` : role;
         console.log(
-          `会话角色 = ${role}${repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}（session ${sessionDisplay(lease.session)}）`,
+          `会话角色 = ${roleLabel}${domain ? `（${domain.repos.join(', ')}）` : repo ? ` @ ${repo}` : ''}${lane ? ` / ${lane}` : ''}（session ${sessionDisplay(lease.session)}）`,
         );
         try {
-          wf.nameSession({ role, repo, lane }, lease.mailbox);
+          wf.nameSession({ role, repo, lane, domain: domain?.id }, lease.mailbox);
         } catch {
           /* naming is cosmetic */
         }
-        console.log(describeAcl(role));
+        console.log(
+          describeAcl(role, domain ? { domain: domain.id, repos: domain.repos, botHome } : {}),
+        );
         return;
       }
 
