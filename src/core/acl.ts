@@ -198,6 +198,10 @@ export function resolveScope(
 export interface AclOptions {
   /** Map docs-layout PLAN/TODO/questions paths onto the frozen flat rules. */
   docLayout?: DocLayout;
+  /** Domain main scope: only these repos are writable (main role only). */
+  mainRepos?: string[];
+  /** Writable bot home directory for a domain main (absolute path). */
+  botHome?: string;
 }
 
 export function checkAcl(
@@ -214,6 +218,34 @@ export function checkAcl(
   const { scope, normalized, ownerRepo } = resolveScope(absPath, root, repoId, repoAbs, allRepos);
 
   const base = { role, path: absPath, scope, normalized, ownerRepo };
+
+  // Domain main (`main@<domain>`): scoped to its repos plus its own bot home.
+  if (role === 'main' && opts.mainRepos !== undefined) {
+    if (opts.botHome) {
+      try {
+        if (within(realPath(opts.botHome), realPath(absPath))) {
+          return { ...base, allowed: true, reason: '允许域 main 写自己的 bot home' };
+        }
+      } catch {
+        /* fall through to normal scope checks */
+      }
+    }
+    if (scope === 'outside') {
+      return { ...base, allowed: false, reason: `路径不在工作区或 bot home 内：${absPath}` };
+    }
+    if (scope === 'root') {
+      return { ...base, allowed: false, reason: `域 main 不能写伞仓根目录文件：${normalized}` };
+    }
+    const owner = ownerRepo ?? repoId;
+    if (owner && opts.mainRepos.includes(owner)) {
+      return { ...base, allowed: true, reason: `允许域 main 写本域仓 ${owner}/${normalized}` };
+    }
+    return {
+      ...base,
+      allowed: false,
+      reason: `域 main 只能写本域仓库（${opts.mainRepos.join(', ') || '无'}），不能写 ${owner || '?'}/${normalized}`,
+    };
+  }
 
   if (scope === 'outside') {
     return { ...base, allowed: false, reason: `路径不在工作区内：${absPath}` };
@@ -280,7 +312,21 @@ export function checkAcl(
   };
 }
 
-export function describeAcl(role: Role): string {
+export function describeAcl(
+  role: Role,
+  opts: { domain?: string; repos?: string[]; botHome?: string } = {},
+): string {
+  if (role === 'main' && opts.domain) {
+    return [
+      `角色 main@${opts.domain} 可写:`,
+      ...(opts.repos ?? []).map((r) => `  + <repo:${r}>/**`),
+      ...(opts.botHome ? [`  + ${opts.botHome}/**`] : []),
+      `禁止:`,
+      '  - <root>/**（含 .workflow/program.yaml、根 .gitignore）',
+      '  - 其它域仓库、.git/**、.claude/**、.mcp.json',
+      '  - ops_request / ops_apply 与远端 ops 命令',
+    ].join('\n');
+  }
   const acl = ACL[role];
   const fmt = (r: AclRule) => (r.base === 'repo' ? `<repo>/${r.glob}` : `<root>/${r.glob}`);
   return [

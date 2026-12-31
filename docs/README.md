@@ -24,6 +24,7 @@
 | [incidents.md](incidents.md) | Incident windows, emergency ops and the required postmortem |
 | [skills.md](skills.md) | Claude Code plugin/skills that pair with the MCP server |
 | [orca-plugin.md](orca-plugin.md) | Orca plugin adapter: contributed MCP server, status bar, settings and dev workflow |
+| [multi-domain-main.md](multi-domain-main.md) | Optional domain mains (`main@<domain>` / bot mailboxes): config, routing, ACL boundaries and `lane_sync` |
 | [../examples/README.md](../examples/README.md) | Runnable minimal, multi-repo, Rust and ops workspaces |
 
 The user-facing documentation lives in the repository root:

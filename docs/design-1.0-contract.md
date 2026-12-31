@@ -27,7 +27,7 @@ output is human-facing and may be reworded; agents must not parse it.
 
 | Tool | Roles | Input fields |
 |---|---|---|
-| `bootstrap` | all | `role`, `repo`, `milestone`, `mailbox`, `environment`, `takeover`, `reservation` |
+| `bootstrap` | all | `role`, `repo`, `domain`, `milestone`, `mailbox`, `environment`, `takeover`, `reservation` |
 | `status` | all | `repo`, `full` |
 | `next` | all | — |
 | `doctor` | all | — |
@@ -82,6 +82,7 @@ output is human-facing and may be reworded; agents must not parse it.
 | `agent_status` | all | `refresh`, `reconcile` |
 | `lane_merge` | `main`, `user` | `lane`, `repo`, `milestone`, `mode`, `merged_sha`, `force`, `release` |
 | `lane_release` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `force` |
+| `lane_sync` | `main`, `plan`, `user` | `lane`, `repo`, `milestone`, `files` |
 | `housekeeping` | `main`, `user` | `apply` |
 
 **Orca and TDD.** `test` is a first-class role and TDD is the 1.14 default flow

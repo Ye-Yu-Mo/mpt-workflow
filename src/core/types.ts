@@ -74,7 +74,18 @@ export interface OrcaMailConfig {
   timeout_ms?: number;
 }
 
+export interface OrcaDomainConfig {
+  /** Domain id, e.g. data / ft / console / air. */
+  id: string;
+  /** Orca mailbox for this domain's main actor (bot:<name> or orca_session_id:<id>). */
+  mailbox?: string;
+  /** Repos owned by this domain main. */
+  repos: string[];
+}
+
 export interface OrcaConfig {
+  /** Optional multi-domain mains: main@<domain> owns the listed repos. */
+  domains?: OrcaDomainConfig[];
   /** `auto` enables when Orca env vars are present and the CLI works. */
   enabled?: boolean | 'auto';
   cli?: string;
@@ -157,7 +168,11 @@ export interface AgentBinding {
   repo?: string;
   milestone?: string;
   mailbox?: string;
-  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual';
+  kind?: 'terminal' | 'chat' | 'dispatch' | 'manual' | 'bot';
+  /** Domain id for a domain main binding (main@<domain>). */
+  domain?: string;
+  /** Repo scope for a domain main binding. */
+  repos?: string[];
   dispatch?: string;
   run?: string;
   parent?: string;
@@ -321,7 +336,7 @@ export interface RepoState {
 }
 
 export interface NextAction {
-  actor: Role;
+  actor: Role | string;
   action: string;
   detail: string;
   repo?: string;

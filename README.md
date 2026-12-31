@@ -713,6 +713,7 @@ leases (the current session is kept).
 | `agent_stop` | main, plan, user | stop a registered subordinate (main any, plan its todo/test) |
 | `agent_status` / `lane_merge` / `lane_release` | all / main,user / main,plan,user | Orca bindings and lanes; `refresh`/`reconcile` worker health; merge (auto-releases unless `release=false`) and release worktree lanes |
 | `housekeeping` | main, user | dry-run/apply cleanup: reconcile workers, release merged lanes, GC runtime |
+| `lane_sync` | main, plan, user | copy canonical PLAN/TODO (or listed files) into a lane worktree so expanded TODOs reach the lane commit |
 | `commit_approvals` / `approve_commit` | main, user | list/approve commit requests (main may self-approve) |
 | `commit_whitelist` | main, user | list/edit the umbrella root commit whitelist |
 | `markdown_allow` | main, user | list Markdown access, request a 30-minute write grant or a whitelist change |

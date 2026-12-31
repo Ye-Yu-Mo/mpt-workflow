@@ -17,7 +17,16 @@ const CLI = path.resolve(process.cwd(), 'dist/cli.js');
 const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   bootstrap: {
     roles: 'main,plan,todo,ops,test,user',
-    inputs: ['role', 'repo', 'milestone', 'mailbox', 'environment', 'takeover', 'reservation'],
+    inputs: [
+      'role',
+      'repo',
+      'domain',
+      'milestone',
+      'mailbox',
+      'environment',
+      'takeover',
+      'reservation',
+    ],
   },
   status: { roles: 'main,plan,todo,ops,test,user', inputs: ['repo', 'full'] },
   next: { roles: 'main,plan,todo,ops,test,user', inputs: [] },
@@ -159,6 +168,10 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
   lane_release: {
     roles: 'main,plan,user',
     inputs: ['lane', 'repo', 'milestone', 'force'],
+  },
+  lane_sync: {
+    roles: 'main,plan,user',
+    inputs: ['lane', 'repo', 'milestone', 'files'],
   },
   housekeeping: { roles: 'main,user', inputs: ['apply'] },
   phase_update: { roles: 'main,user', inputs: ['phase', 'status', 'accept_previous'] },
