@@ -16,21 +16,10 @@ export type { Actor, MsgRole } from './actors.js';
 export { actorFromRole, actorKey, actorMatches, parseActor, sameActor } from './actors.js';
 
 export type MessageKind =
-  | 'question'
-  | 'answer'
-  | 'event'
-  | 'handoff'
-  | 'alert'
-  | 'approval_request';
+  'question' | 'answer' | 'event' | 'handoff' | 'alert' | 'approval_request';
 
 export type MessageStatus =
-  | 'queued'
-  | 'unread'
-  | 'read'
-  | 'acked'
-  | 'expired'
-  | 'failed'
-  | 'canceled';
+  'queued' | 'unread' | 'read' | 'acked' | 'expired' | 'failed' | 'canceled';
 
 export interface DeliveryRecord {
   transport: 'orca';
