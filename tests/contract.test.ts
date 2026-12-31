@@ -109,6 +109,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
       'repo',
       'timeout_ms',
       'resources',
+      'read_only',
     ],
   },
   ops_apply: { roles: 'todo,ops,main,user', inputs: ['approval', 'repo', 'wait_ms'] },
@@ -116,7 +117,7 @@ const TOOL_CONTRACT: Record<string, { roles: string; inputs: string[] }> = {
     roles: 'main,user',
     inputs: ['approval', 'approvals', 'confirm_parallel', 'parallel_reason'],
   },
-  ops_approvals: { roles: 'todo,ops,main,user', inputs: [] },
+  ops_approvals: { roles: 'todo,ops,main,user', inputs: ['all'] },
   ops_status: { roles: 'todo,ops,main,user', inputs: ['approval', 'tail_lines'] },
   timebox_assign: {
     roles: 'main,plan,todo,ops,test,user',

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { approvalsDir, eventsPath, evidenceDir, locksDir, runtimeDir } from './config.js';
 import { exists, writeAtomic } from './fsutil.js';
-import { opsApprovalsDir } from './ops.js';
+import { opsApprovalsDir, opsDir } from './ops.js';
 import { resolveSessionKey, sessionLeasePath } from './session.js';
 
 export interface GcOptions {
@@ -39,6 +39,7 @@ export interface GcReport {
   messages: GcGroup & { total: number; max: number };
   approvals: GcGroup & { total: number };
   opsApprovals: GcGroup & { total: number };
+  opsRuns: GcGroup & { total: number };
   presence: GcGroup;
   locks: GcGroup;
   sessions: GcGroup & { total: number };
@@ -125,6 +126,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
   const messages: GcReport['messages'] = { total: 0, removable: [], bytes: 0, max: maxMessages };
   const approvals: GcReport['approvals'] = { total: 0, removable: [], bytes: 0 };
   const opsApprovals: GcReport['opsApprovals'] = { total: 0, removable: [], bytes: 0 };
+  const opsRuns: GcReport['opsRuns'] = { total: 0, removable: [], bytes: 0 };
   const presence: GcGroup = { removable: [], bytes: 0 };
   const locks: GcGroup = { removable: [], bytes: 0 };
   const sessions: GcReport['sessions'] = { total: 0, removable: [], bytes: 0 };
@@ -207,6 +209,40 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       if (olderThan(done, cutoffMs)) {
         opsApprovals.removable.push(p);
         opsApprovals.bytes += fileSize(p);
+      }
+    }
+  }
+
+  const opsRunDir = opsDir(root);
+  if (exists(opsRunDir)) {
+    for (const name of fs.readdirSync(opsRunDir)) {
+      if (!/\.(?:job\.json|log|log\.exit)$/.test(name)) continue;
+      const p = path.join(opsRunDir, name);
+      opsRuns.total++;
+      if (name.endsWith('.job.json')) {
+        const j = readJson<{ state?: string; finished_at?: string; started_at?: string }>(p);
+        if (!j || j.state === 'running') continue;
+        if (olderThan(j.finished_at || j.started_at, cutoffMs)) {
+          opsRuns.removable.push(p);
+          opsRuns.bytes += fileSize(p);
+        }
+      } else {
+        // Runtime logs are matched to their approval job; never delete logs of
+        // a still-running job.
+        const approvalId = name.replace(/-[0-9]+\.log(?:\.exit)?$/, '');
+        const jobPath = path.join(opsRunDir, `${approvalId}.job.json`);
+        const job = exists(jobPath) ? readJson<{ state?: string }>(jobPath) : null;
+        if (job?.state === 'running') continue;
+        let mtimeIso = '';
+        try {
+          mtimeIso = new Date(fs.statSync(p).mtimeMs).toISOString();
+        } catch {
+          continue;
+        }
+        if (olderThan(mtimeIso, cutoffMs)) {
+          opsRuns.removable.push(p);
+          opsRuns.bytes += fileSize(p);
+        }
       }
     }
   }
@@ -366,6 +402,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
       ...messages.removable,
       ...approvals.removable,
       ...opsApprovals.removable,
+      ...opsRuns.removable,
       ...presence.removable,
       ...locks.removable,
       ...sessions.removable,
@@ -403,6 +440,7 @@ export function runGc(root: string, opts: GcOptions = {}): GcReport {
     messages,
     approvals,
     opsApprovals,
+    opsRuns,
     presence,
     locks,
     sessions,
@@ -421,6 +459,7 @@ export function formatGcReport(r: GcReport): string {
     `消息: ${r.messages.removable.length}/${r.messages.total} 个可退役 (${formatBytes(r.messages.bytes)})，上限 ${r.messages.max}`,
     `审批: ${r.approvals.removable.length}/${r.approvals.total} 个可删除 (${formatBytes(r.approvals.bytes)})`,
     `运维审批: ${r.opsApprovals.removable.length}/${r.opsApprovals.total} 个可删除 (${formatBytes(r.opsApprovals.bytes)})`,
+    `运维 job/log: ${r.opsRuns.removable.length}/${r.opsRuns.total} 个可删除 (${formatBytes(r.opsRuns.bytes)})`,
     `在线状态: ${r.presence.removable.length} 个 (${formatBytes(r.presence.bytes)})`,
     `锁: ${r.locks.removable.length} 个 (${formatBytes(r.locks.bytes)})`,
     `Session lease: ${r.sessions.removable.length}/${r.sessions.total} 个可删除 (${formatBytes(r.sessions.bytes)})`,

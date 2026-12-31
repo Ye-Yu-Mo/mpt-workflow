@@ -1015,7 +1015,12 @@
       ],
       "input": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "all": {
+            "description": "包含全部历史审批（默认 active + 最近 10 条）",
+            "type": "boolean"
+          }
+        }
       }
     },
     "ops_approve": {
@@ -1090,11 +1095,15 @@
             "type": "number"
           },
           "resources": {
-            "description": "资源键（默认 target）；可加主机/服务/端口等。与活跃 ops 资源重叠时，main 批准必须显式确认可并行",
+            "description": "短资源键（默认 target），如 host:leaf / path:/... / dataset:cn / svc:name；避免长句说明。与活跃 ops 资源重叠时，main 批准必须显式确认可并行",
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "read_only": {
+            "description": "命令只读（如 shasum/stat/只读 ssh/python --dry-run/--check）；通过只读校验后自动批准并跳过资源冲突确认",
+            "type": "boolean"
           }
         },
         "required": [

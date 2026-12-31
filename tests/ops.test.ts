@@ -8,9 +8,12 @@ import { init } from '../src/core/init.js';
 import {
   opsApprovalsDir,
   opsCommandAdvisory,
+  opsReadOnlyViolation,
   opsRequestAdvisory,
+  opsResourceAdvisory,
   readOpsApproval,
   readOpsJob,
+  writeOpsJob,
 } from '../src/core/ops.js';
 import { readRoleLease } from '../src/core/session.js';
 import { Workflow } from '../src/core/workflow.js';
@@ -554,4 +557,92 @@ test('MCP ops_request/ops_apply and the dashboard approval API', async () => {
   const out = typeof applied === 'string' ? applied : applied.content.map((c) => c.text).join('\n');
   assert.match(out, /exit=0/);
   assert.match(out, /mcp-ops/);
+});
+
+test('ops_request(read_only=true) auto-approves safe reads and rejects writes', async () => {
+  const { wf } = fixture();
+  const tools = buildTools({ root: wf.root });
+  const ctx = { wf, role: 'ops' as const, repo: 'ops', declared: true };
+  const out = await invokeTool(
+    tools,
+    'ops_request',
+    {
+      target: 'leaf',
+      command: 'echo read-only-ok',
+      summary: 'read-only smoke',
+      reason: 'verify read-only auto approval',
+      repo: 'ops',
+      read_only: true,
+    },
+    ctx,
+  );
+  const text = typeof out === 'string' ? out : out.content.map((c) => c.text).join('\n');
+  assert.match(text, /read_only/);
+  const id = /op-[A-Za-z0-9-]+/.exec(text)?.[0];
+  assert.ok(id, text);
+  const a = readOpsApproval(wf.root, id)!;
+  assert.equal(a.read_only, true);
+  assert.equal(a.approved_by, 'auto:read-only');
+  assert.ok(a.approved_at);
+  // No separate main approval is needed.
+  const applied = await wf.applyOps({ id, role: 'ops', repo: 'ops' });
+  assert.equal(applied.exitCode, 0);
+  assert.match(applied.output, /read-only-ok/);
+
+  for (const command of [
+    'systemctl restart foo',
+    'rm -rf /tmp/x',
+    'echo hi > /tmp/x',
+    'python3 /tmp/x.py',
+    'cp a b',
+    'bash -c "echo x" --apply',
+  ]) {
+    assert.ok(opsReadOnlyViolation(command), command);
+    assert.throws(
+      () =>
+        wf.requestOps({
+          repoId: 'ops',
+          target: 'staging',
+          command,
+          reason: 'x',
+          role: 'ops',
+          readOnly: true,
+        }),
+      /read_only/,
+      command,
+    );
+  }
+  assert.equal(opsReadOnlyViolation('python3 /tmp/x.py --check'), null);
+  assert.equal(opsReadOnlyViolation('ssh leaf "shasum -a 256 /tmp/x"'), null);
+});
+
+test('opsResourceAdvisory flags prose keys and ignores the target', () => {
+  assert.deepEqual(opsResourceAdvisory('leaf 192.168.0.109', ['leaf', 'host:leaf']), []);
+  const warnings = opsResourceAdvisory('leaf', [
+    'leaf',
+    'M48 12-29 switch to 1000/ratio=1: build/deploy new bin + configs',
+  ]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /短资源键|短 key/);
+});
+
+test('reconcileOpsJobs marks dead-pid running jobs failed or timeout', () => {
+  const { root, wf } = fixture();
+  const a = request(wf, 'echo stale');
+  wf.approveOps(a.id);
+  const logRel = path.join('.workflow', 'runtime', 'ops', `${a.id}-1.log`);
+  fs.mkdirSync(path.dirname(path.join(root, logRel)), { recursive: true });
+  fs.writeFileSync(path.join(root, logRel), '$ echo stale\n');
+  writeOpsJob(root, {
+    approval_id: a.id,
+    state: 'running',
+    started_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    pid: 999999,
+    timeout_ms: 60_000,
+    log_file: logRel,
+  });
+  const marked = wf.reconcileOpsJobs();
+  assert.deepEqual(marked, [a.id]);
+  assert.equal(readOpsJob(root, a.id)?.state, 'timeout');
+  assert.ok(readOpsApproval(root, a.id)?.used_at);
 });

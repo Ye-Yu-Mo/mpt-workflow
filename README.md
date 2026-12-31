@@ -720,11 +720,11 @@ leases (the current session is kept).
 | `orca_request` / `orca_approvals` / `orca_approve` | all / all / main, user | request/list/approve a 30-minute exception for one otherwise-refused Orca CLI command |
 | `incident_open` / `incident_close` / `incident_abort` | main, user | incident window; main may run ops directly after explicit open |
 | `incident_status` | all | list incident state and postmortem path |
-| `ops_request` | todo, ops, main | request main/user approval for a deploy/restart/rollback |
+| `ops_request` | todo, ops, main | request main/user approval for a deploy/restart/rollback; `read_only=true` auto-approves guarded read-only/precheck commands |
 | `ops_approve` | main, user | approve ops requests (main may self-approve) |
 | `ops_apply` | todo, ops, main, user | execute an approved, unexpired ops action once (long runs return `running`) |
 | `ops_status` | todo, ops, main, user | live job state, log tail and evidence path for an ops run |
-| `ops_approvals` | todo, ops, main, user | list pending/approved/expired ops approvals |
+| `ops_approvals` | todo, ops, main, user | list active + recent ops approvals (`all=true` for full history) |
 | `timebox_assign` / `timebox_status` | all (authority enforced) | assign superior→subordinate time windows; list/show timeboxes |
 | `timebox_checkin` / `timebox_request_extension` | owner | report progress; ask the assigner for more time |
 | `timebox_approve_extension` / `timebox_extend` / `timebox_push` / `timebox_done` / `timebox_cancel` | assigner/supervisor/main | approve direct extend, nudge, finish or cancel timeboxes |

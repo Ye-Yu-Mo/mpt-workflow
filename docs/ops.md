@@ -83,10 +83,20 @@ not interfere:
   repo. An unmilestoned ops spawn keeps the legacy single-worker `ops@ops`
   identity. Each run must use a distinct milestone (single writer per actor).
 - `ops_request` accepts optional `resources: string[]`. The `target` is always
-  one of the resource keys; add host/service/port keys when several runs touch
-  shared infrastructure (for example `["staging", "host:web-1",
-  "service:api"]`). Resource keys are matched case-insensitively and are bound
-  into the approval content hash.
+  one of the resource keys; add short host/service/port keys when several runs
+  touch shared infrastructure (for example `["staging", "host:web-1",
+  "service:api"]`). Do not pass prose summaries as resource keys; the request
+  returns a resource-key advisory when an entry contains spaces or is very
+  long. Resource keys are matched case-insensitively and are bound into the
+  approval content hash.
+- `ops_request(..., read_only=true)` is the fast path for diagnostics/prechecks:
+  the command is statically checked (`opsReadOnlyViolation`) and, when it has
+  no mutations/redirection/`--apply`/write-capable script without a read-only
+  marker (`--dry-run`/`--check`/`--precheck`/`--read-only`/`只读`), the approval
+  is auto-approved (`approved_by="auto:read-only"`) and skips resource-conflict
+  checks. It still runs through `ops_apply`, writes evidence/logs, and main/user
+  can cancel it; write commands are rejected with a hint to use normal
+  `ops_request` approval.
 - Overlapping active ops (approved-and-waiting or in-flight) conflict by
   default. `ops_approve` refuses the overlap; main/user must pass
   `confirm_parallel=true` and a non-empty `parallel_reason` to approve it in
@@ -135,6 +145,12 @@ ops_apply(approval="op-...", repo="ops")
   poll `ops_status(approval="op-...")` (CLI: `ops-status <op-id>`) for state,
   exit code, log tail and the evidence path. Do not call `ops_apply` again
   while the status is `running`.
+- Stale ops jobs whose PID is gone and even the shell `.exit` file is missing
+  are reconciled to `failed`/`timeout` by `ops_status`, `ops-list`,
+  `ops_approvals` and `housekeeping`; `ops_approvals` / `ops-list` default to
+  active + recent 10 rows (`all=true` / `--all` for full history), and
+  `mpt-workflow gc --apply` removes old finished ops job/log files as well as
+  old ops approvals.
 - Exit code, HEAD/tree, dirty flag and a truncated output are appended to
   `docs/evidence/OPS.jsonl` when the job finishes; the full log stays in
   `.workflow/runtime/ops/`. The shell wrapper also records `.exit` so a later

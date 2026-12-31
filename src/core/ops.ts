@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gitMutationReason, opsMutationReason } from './command-guard.js';
 import { runtimeDir } from './config.js';
 import { ensureDir, exists, readText, writeAtomic } from './fsutil.js';
 import type { Role } from './types.js';
@@ -23,6 +24,8 @@ export interface OpsApproval {
   timeout_ms?: number;
   /** Resource keys this action touches (defaults to [target]). */
   resources?: string[];
+  /** Auto-approved read-only diagnostic/verify command (no mutations). */
+  read_only?: boolean;
   /** Set when main/user explicitly confirmed a resource overlap (parallel ops). */
   parallel_confirmed_at?: string;
   parallel_confirmed_by?: string;
@@ -181,7 +184,7 @@ export function opsResourcesOf(a: Pick<OpsApproval, 'target' | 'resources'>): st
   return a.resources?.length ? a.resources : [a.target];
 }
 
-/** Overlapping resource keys (case-insensitive). */
+/** Overlapping resource keys (case-insensitive). Read-only ops never conflict. */
 export function opsResourceOverlap(
   a: Pick<OpsApproval, 'target' | 'resources'>,
   b: Pick<OpsApproval, 'target' | 'resources'>,
@@ -193,6 +196,55 @@ export function opsResourceOverlap(
     if (hit && !out.includes(hit)) out.push(hit);
   }
   return out;
+}
+
+/**
+ * Conservative static check for `ops_request(read_only=true)`: returns a
+ * refusal reason when the command may mutate state, or null when it looks
+ * read-only. This is a guardrail for auto-approval, not a sandbox: scripts
+ * must carry an explicit read-only marker (--dry-run/--check/precheck/只读).
+ */
+export function opsReadOnlyViolation(command: string): string | null {
+  const cmd = command.trim();
+  if (!cmd) return '命令为空';
+  const opsMut = opsMutationReason(cmd);
+  if (opsMut) return opsMut.reason;
+  const gitMut = gitMutationReason(cmd);
+  if (gitMut) return `git ${gitMut}`;
+  if (/(^|\s)--apply\b/i.test(cmd)) return '包含 --apply 写入开关';
+  if (/(^|[^<>=!-])>{1,2}(?!&)/.test(cmd)) return '包含 shell 输出重定向';
+  if (
+    /\b(?:rm|rmdir|mv|cp|install|touch|mkdir|chmod|chown|chgrp|ln|truncate|dd|tee|kill|pkill|killall|systemctl|service|crontab|ufw|iptables|nft|mount|umount|reboot|shutdown|docker|podman|kubectl|helm|scp|rsync|sftp)\b/i.test(
+      cmd,
+    )
+  ) {
+    return '包含写文件/进程/服务/容器等变更命令';
+  }
+  if (/\b(?:sed|perl)\s+-i\b/i.test(cmd)) return '包含原地编辑（sed/perl -i）';
+  if (
+    /\b(?:python3?|node|bash|sh|zsh|ruby|perl)\b/i.test(cmd) &&
+    !/(--dry-run|--check|--precheck|--verify|--read-only|--readonly|--plan\b|dry[-_]?run|precheck|read[-_]?only|只读|PHASE=(?:precheck|dry|verify|readonly))/i.test(
+      cmd,
+    )
+  ) {
+    return '脚本命令缺少只读标记（--dry-run / --check / --precheck / --read-only / 只读）';
+  }
+  return null;
+}
+
+/** Short resource-key hints (advisory): prose keys make parallel conflicts noisy. */
+export function opsResourceAdvisory(target: string, resources?: string[]): string[] {
+  const out: string[] = [];
+  const extras = (resources ?? []).filter((r) => r !== target);
+  for (const r of extras) {
+    if (/[\r\n]/.test(r) || r.length > 64 || /\s/.test(r)) {
+      out.push(
+        `resource 看起来是说明而不是短资源键（${r.length} 字符，含空格/换行）：请用 host:leaf / path:/... / dataset:cn / svc:name 这类短 key；当前值: "${r.slice(0, 60)}"`,
+      );
+    }
+  }
+  if (extras.length > 8) out.push(`额外 resources 数量 ${extras.length} 过多（建议 ≤ 8 个短 key）`);
+  return [...new Set(out)];
 }
 
 /** True while an ops approval is executing (started, not finished, within timeout+grace). */
@@ -238,8 +290,9 @@ export function opsConflicts(
 ): OpsConflict[] {
   const now = opts.now ?? Date.now();
   const out: OpsConflict[] = [];
+  if (a.read_only) return out;
   for (const o of others) {
-    if (o.id === a.id) continue;
+    if (o.id === a.id || o.read_only) continue;
     if (opts.includePending) {
       if (!opsApprovalPendingOrActive(o, now)) continue;
     } else if (!opsApprovalConflictActive(o, now)) {

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ops workflow optimizations**:
+  - `ops_request(read_only=true)` auto-approves statically checked read-only
+    commands (`opsReadOnlyViolation`: rejects mutations, redirection, `--apply`,
+    write scripts without `--dry-run/--check/--precheck/--read-only/只读`);
+    auto-approved ops skip resource-conflict checks, still execute via
+    `ops_apply` with evidence/logs, and remain cancelable.
+  - Resource-key advisory flags prose/overlong/over-numeric resource entries
+    (short keys such as `host:leaf`/`path:/...`/`dataset:cn` recommended).
+  - Stale `running` ops jobs (dead PID, no `.exit`) are reconciled to
+    `failed`/`timeout` by `ops_status`, CLI `ops-list`, MCP `ops_approvals` and
+    `housekeeping`; `ops-list`/`ops_approvals` default to active + recent 10
+    rows with `--all` / `all=true` for full history; GC now also prunes old
+    finished ops job/log files.
 - **Multi-domain main actors (`orca.domains`)**: optional `main@<domain>` mains
   (accepting `main@<repo>` aliases) with per-domain repo scopes and Orca bot
   mailboxes (`bot:<name>` / `orca_session_id:...`). Messages, questions,
